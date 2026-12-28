@@ -4,14 +4,14 @@ The [simulation runner](SIMULATION.md) exercises the assistant with a disposable
 
 | Run | Evidence |
 | --- | --- |
-| `voice` | Scripted transcripts and tagged output clips pass through the conversation, dispatcher, coordinator, playback queues and temporary vault. No speech models are loaded. |
-| `voice --real-voice` | Generated speech from four US and UK voices enters the real listener in 20 ms frames. WebRTC and Silero detect speech, Parakeet recognises it and Kokoro renders replies. Accelerated input is suitable for regression. |
+| `voice` | Scripted transcripts and tagged output clips pass through the conversation, Study Along host, dispatcher, coordinator, playback queues and temporary vault. No speech models are loaded. |
+| `voice --real-voice` | Generated speech from five US and UK voices enters the real listener in 20 ms frames. WebRTC and Silero detect speech, Parakeet recognises it and Kokoro renders replies. Input is accelerated except while a final decode is pending. |
 | `voice --real-voice --realtime` | Pace input and output at their sample rates, including normal playback retry delays. Use this mode for timing. Run it alone. |
 
 Example from the checkout in PowerShell
 
 ```powershell
-.\.venv\Scripts\python.exe -m scripts.simulate voice --real-voice --realtime --seconds 360 --seed 41
+.\.venv\Scripts\python.exe -m scripts.simulate voice --real-voice --realtime --seconds 480 --seed 41
 ```
 
 ### What gets checked
@@ -23,6 +23,30 @@ Example from the checkout in PowerShell
 
 General questions use fixed local response recordings through the application's streaming path. This tests turn handling independently of provider latency and answer quality. Voice commands execute the real local actions in the sandbox. Hardware echo, Bluetooth drivers and a person's judgement of naturalness remain separate checks.
 
+### Course interruption and recovery
+
+The [course cases](../brain/course_voice_trials.py) run under the same worker lock and I/O guard. Each starts a fresh disposable vault. A simulated panel reports a captioned video moving from 24 to 27 seconds at 1.5× and pausing. The Python host receives microphone events, interprets submissions, constructs prompts and streams fixed answers to the in-memory speaker. The trial redelivers each question packet, counts calls at the transport, checks for unexpected actions and reopens the saved activity to compare question text, time and speed.
+
+| Case | Expected outcome |
+| --- | --- |
+| Interruption and reconnect | After the first sentence about ink, a correction about paper interrupts a partial write. Four failed writes on the corrected answer leave its cursor at one. “Resume speech” finishes sentence two. “Repeat the last sentence” repeats only that sentence. Two tutor calls and two saved questions remain. |
+| Reconnect with Emma | Repeat the same scenario with Emma instead of Michael saying “Resume speech”. An added word during recognition can accidentally start another discussion. |
+| Quiet speech and overlap | A media voice asks to save an idea before wake. It leaks into a quiet, two-part question after wake. Expect one wake cue, one complete question and no note, bookmark or pending approval. |
+| Printing press, 2, 5 and 12 seconds | After “For the next print to look different”, keep the thought local through the gap. Submit one combined question when the learner finishes. A perfect transcript split between two requests still fails. |
+
+Scripted mode exercises the first row at the transcript boundary. The local model runs add the other rows, two simulated desk impacts and an exhale during the blocked write, and a quiet copy of the consumed fragment over the correction. Each input track is synthetic. The retry fault, blocked device and course clock are simulated. No live browser, headset, microphone, system audio or Bluetooth route participates.
+
+In the JSON report, inspect `results[0].cases` for names beginning with `course`. Each step counts listener submissions and fixture requests independently. A split can produce an extra request without duplicating identical text. `intact` checks the essential words in order. `voice_at_input_ms` and `before_continuation_ms` are offsets on the generated input track. They remain useful during acceleration. Only paced runs report wall-clock reaction times.
+
+| Paced metric | Interval |
+| --- | --- |
+| `course_answer_ms`, `held_answer_ms` | Last audible sample of the clean learner track to first meaningful reply at the virtual output. Ordinary and long-pause questions are separate. |
+| `wake_to_cue_ms` | Wake detection to the first audible sample of “Yes?” |
+| `speech_to_stop_ms`, `onset_to_stop_ms` | Start of the learner's correction or confirmed listener onset to cancellation of the blocked output |
+| `replay_ms` | End of a spoken navigation command to first local replay audio |
+
+The timing uses monotonic timestamps and sample offsets. Input uses an absolute amplitude threshold of 300 in 16-bit PCM before attenuation and mixing. Output uses 0.01 on the synthesiser's floating-point scale. The assigned noise, gain and signal-to-noise ratio describe digital tracks only. The worker summary gives counts, medians and nearest-rank p95 for the available timings. Check case failures and sample counts before comparing runs.
+
 ### Reading the report
 
 The events list records the seven synthetic capability requests, including pending and cancelled actions, for the overall coverage and manual intervention counts. Other speech cases have their own results and timing. Optional human samples never become capability requests.
@@ -32,6 +56,20 @@ Word errors count substitutions, omissions and insertions after lowercasing and 
 Real-time trials report median and p95 delay from the final audible input sample to the first non-silent reply sample reaching the virtual output. The presence reply is measured separately. Timing includes endpoint detection, decoding, local turn handling and synthesis. It excludes physical device buffers, UI scheduling and cloud generation. The interruption metric starts when the listener confirms onset. A blocked virtual output represents an incomplete write.
 
 On 27 December 2026, the real-time sandbox run with seed 41 passed seven synthetic scenarios in 107 seconds and peaked at 1,409 MiB of resident memory. Across 11 answers the median was 1,441 ms and the p95 was 2,030 ms. The single presence reply took 929 ms. All 64 scored input words matched. This small, controlled sample gives a regression baseline. It cannot establish how well the assistant recognises a particular person's voice.
+
+### Course baseline on 28 December 2026
+
+The [#30](https://github.com/Joheb133/personal-assistant/issues/30) paced run used seed 41, the application at `ec6978a`, full Kokoro, Parakeet v3 and the Natural endpoint. Nine of 13 cases passed. The entire worker ran for 255 seconds and peaked at 1,979 MiB. Five ordinary course answers reached the virtual sink in a median 1,271 ms and a p95 of 1,324 ms. That sample includes the two answers before a failed recovery. The single wake cue took 51 ms. Both corrections stopped the blocked write 66 ms after the first learner speech sample. The time from confirmed onset to stop rounded to zero milliseconds.
+
+The quiet question measured −38.3 dBFS RMS with a digital signal-to-noise ratio of 22.3 dB. It produced one correct request. Neither desk noise nor breathing interrupted playback. The successful recovery took 939 ms to resume and 917 ms to repeat. The saved position stayed at 27 seconds and 1.5× throughout. The trial observed no unintended dispatcher actions or extra notes.
+
+Four cases failed. In each printing press trial all 46 words matched, yet the listener submitted the opening after about one second of silence. The host saved two questions. In the alternate recovery, Emma's “Resume speech” became “Resume speech, yeah.” The host made a third tutor request and saved another question. Michael's control resumed locally. These four extra requests came from different recognised phrases. Redelivering the same packet caused no duplicate requests.
+
+A paced replay substituted the listener and spoken draft from `77c69b3` in a disposable worker. All five selected cases passed. Michael's recovery, quiet speech and the three pauses produced six intact tutor requests. For three ordinary answers the median was 1,286 ms and p95 was 1,340 ms. For the three held questions the median was 1,352 ms and p95 was 1,369 ms after the final word. The wake cue took 51 ms. This small sample excludes Emma's recovery.
+
+An accelerated compatibility replay also loaded the Python playback parser from `fac686a`. All 13 cases passed. The added “yeah” remained the only word error in 254 words. Each pause produced one intact request and each recovery left two questions at 27 seconds. The browser panel and other client changes still need integrated checks.
+
+Headset output, microphone capture, Bluetooth reconnect and multipoint handover are untested. The trial leaves system routing untouched. Natural learner pauses, comprehension, live provider latency and a physical player's exact return position still need separate evidence.
 
 ### Optional human samples
 
