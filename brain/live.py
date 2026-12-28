@@ -12,10 +12,18 @@ from threading import Event, Thread
 
 from . import client_actions, coordinator, research
 from . import windows as win
-from .capabilities import review_reply
 from .conversation import Conversation, Plan
 from .desktop_context import DesktopContext
-from .intents import intent
+from .intents import (
+    MIC_STOPS,
+    SCREEN_APPROVALS,
+    SEARCH_APPROVALS,
+    control_phrase,
+    help_request,
+    intent,
+    isolated_control,
+    review_reply,
+)
 from .live_session import (
     LiveSession,
     LocalChat,
@@ -27,23 +35,18 @@ from .playback import playback_command
 from .voice import Listener, Speaker, audio_options, save_audio
 
 
-def _trial_words(text):
-    """Normalise polite forms only for exact local controls."""
-    key = text.casefold().strip(" !.,?")
-    key = re.sub(
-        r"^(?:(?:hey )?jarvis[, ]+)?(?:(?:can|could|would) you )?(?:please[, ]+)?",
-        "",
-        key,
-    )
-    return re.sub(r",? please$", "", key)
+def _desktop_decision(text):
+    """Keep button labels local without turning them into verbal approvals."""
+    key = control_phrase(text)
+    if key in ("interrupt", "stop answering"):
+        return "cancel"
+    if key in ("approve", "save once"):
+        return "button"
+    if isolated_control(text):
+        return review_reply(text) or "local"
 
 
-def _trial_reply(key):
-    aliases = {"interrupt": "stop", "stop answering": "stop", "approve": "confirm"}
-    return review_reply(aliases.get(key, key))
-
-
-def _trial_playback(text):
+def _desktop_playback(text):
     command = playback_command(text, desktop=True)
     # "About" accepts an open-ended topic. A second clause is a discussion
     # request and must reach the selected route with all the user's words.
@@ -528,6 +531,7 @@ class Client:
             command=lambda: None if self.preload.get() else self.warmup.cancel(),
         ).pack(side="left")
         self.review = tk.BooleanVar()
+        self.heard_review = self.recording_review = None
         ttk.Checkbutton(bar, text="Review speech", variable=self.review).pack(
             side="left"
         )
@@ -717,6 +721,8 @@ class Client:
             self.send()
             self.editor.delete("1.0", "end")
             self.editor.focus_set()
+        else:
+            self.discard_proposals()
         return "break"
 
     def start_message(self, text):
@@ -733,6 +739,7 @@ class Client:
         self.output.configure(state="disabled")
 
     def dismiss_side(self):
+        self.discard_proposals()
         self.coordinator.cancel_side()
         self.speaker.suspend()
         self.show_side("")
@@ -757,6 +764,10 @@ class Client:
         import tkinter as tk
         from tkinter import ttk
 
+        self.discard_proposals()
+        if _desktop_decision(query):
+            self.status.set("Cancelled. Enter a public search topic.")
+            return
         if not research.available():
             self.status.set("Online research disabled in this session.")
             return
@@ -772,8 +783,15 @@ class Client:
             text=f"Only this topic goes to English Wikipedia. The topic and up to three article introductions go to {provider}. No notes, frames or history are attached.",
             wraplength=450,
         ).pack(anchor="w")
-        entry = ttk.Entry(box, width=68)
-        entry.insert(0, " ".join(query.split()))
+
+        # A spoken approval belongs to the topic that was visible at onset.
+        def changed(*_):
+            self.lookup_review = object()
+
+        topic = tk.StringVar(box)
+        topic.trace_add("write", changed)
+        topic.set(" ".join(query.split()))
+        entry = ttk.Entry(box, width=68, textvariable=topic)
         entry.pack(fill="x", pady=12)
         entry.focus_set()
         warning = ttk.Label(
@@ -783,7 +801,9 @@ class Client:
         warning.pack(anchor="w")
 
         def submit():
-            value = entry.get().strip()
+            if self.lookup_window is not dialog or not dialog.winfo_exists():
+                return
+            value = topic.get().strip()
             if not 0 < len(value) <= research.QUERY_LIMIT:
                 warning.configure(text="Enter a shorter, nonempty topic.")
                 return
@@ -809,11 +829,13 @@ class Client:
         ttk.Button(box, text="Cancel", command=dialog.destroy).pack(side="right")
         dialog.bind("<Escape>", lambda _: dialog.destroy())
 
-    def show_work(self):
+    def show_work(self, *, refresh=False):
         import tkinter as tk
         import webbrowser
         from tkinter import ttk
 
+        if not refresh:
+            self.discard_proposals()
         work = self.coordinator.work
         if not work:
             self.work_status.set("No background task.")
@@ -849,12 +871,22 @@ class Client:
         )
 
     def task(self, action, query=None, *, aloud=False):
+        # A task is a different submission even if validation fails. It can
+        # neither answer a preview nor turn a local decision into a new topic.
+        self.discard_proposals()
         coord = self.coordinator
         coord.listening = False
         if action == "continue" and not self.check_native():
             return
         if query is None:
             query = self.editor.get("1.0", "end").strip()
+        if action in ("side", "think", "research", "pair", "review"):
+            if _desktop_decision(query):
+                self.status.set("Cancelled. Enter a question to start a task.")
+                return
+            if help_request(query):
+                self.send(spoken=query)
+                return
         if action == "review":
             self.review_lookup(query)
             return
@@ -919,9 +951,10 @@ class Client:
         else:
             self.work_status.set(job.error or "Ready · open Results")
             if self.work_window and self.work_window.winfo_exists():
-                self.show_work()
+                self.show_work(refresh=True)
 
     def playback(self, command):
+        self.discard_proposals()
         if not self.check_native():
             return
         self.coordinator.cancel_side()
@@ -929,6 +962,7 @@ class Client:
         self.playback_status.set(self.speaker.replay(command))
 
     def audio_settings(self):
+        self.discard_proposals()
         import tkinter as tk
         from tkinter import ttk
 
@@ -1012,6 +1046,7 @@ class Client:
         dialog.grab_set()
 
     def set_terms(self):
+        self.discard_proposals()
         try:
             self.listener.set_terms(
                 [s.strip() for s in self.terms.get().split(",") if s.strip()]
@@ -1021,19 +1056,39 @@ class Client:
             self.status.set(str(exc))
 
     def discard_heard(self):
+        self.heard_review = None
         self.heard.delete(0, "end")
         self.review_bar.grid_remove()
 
     def discard_review(self):
+        self.discard_proposals()
         self.discard_heard()
         if self.check_native():
             self.coordinator.empty(self.speaker, self.speak.get())
 
+    def current_review(self):
+        if self.native_dialog:
+            return self.native_dialog
+        if self.lookup_window and self.lookup_window.winfo_exists():
+            return self.lookup_review
+        return self.context.dialog or self.actions.pending or self.actions.players
+
+    def stale_decision(self, text, review):
+        if not _desktop_decision(text) or review is self.current_review():
+            return False
+        self.discard_review()
+        self.status.set("The review changed. Ask again for a new prompt.")
+        return True
+
     def submit_heard(self):
         text = self.heard.get().strip()
+        if self.stale_decision(text, self.heard_review):
+            return
         if text:
             self.discard_heard()
             self.send("Discuss", spoken=text)
+        else:
+            self.discard_review()
 
     def write(self, text, clear=False):
         self.output.configure(state="normal")
@@ -1066,6 +1121,7 @@ class Client:
         self.picker.set("")
 
     def stop_screen(self):
+        self.actions.cancel_pending()
         self.capture_stopped.set()
         self.context.clear()
         if self.next_sample is not None:
@@ -1208,11 +1264,13 @@ class Client:
             self.speaker.replay("pause")
 
     def change_mode(self, event=None):
-        self.native_onset = None
+        self.native_onset = self.recording_review = None
         self.mic_activity = time.monotonic()
         mode = ("off", "wake", "chat", "conversation")[self.mode.current()]
         self.mic_mode = mode
         if mode == "off":
+            if event is not None:
+                self.discard_proposals()
             self.meter["value"] = 0
             self.mic_name.set("")
             self.warmup.cancel()
@@ -1226,16 +1284,20 @@ class Client:
             self.status.set("Use headphones · Ctrl+Shift+M to stop the mic")
 
     def cancel_request(self):
-        self.discard_proposals()
         effects = self.interrupt()
+        self.discard_proposals()
         self.status.set("Interrupted" + (" · " + effects if effects else ""))
 
     def stop_and_cancel(self):
         # Internal mode changes and typed turns also call stop().
-        self.discard_proposals()
         self.stop()
+        self.discard_proposals()
 
     def discard_proposals(self):
+        # A replacement must retire a native preview too, including one the
+        # worker has offered but Tk has not displayed yet.
+        if self.native and self.native.review:
+            self.interrupt()
         self.actions.cancel_pending()
         if self.lookup_window and self.lookup_window.winfo_exists():
             self.lookup_window.destroy()
@@ -1392,6 +1454,8 @@ class Client:
                 }[text]
             )
         elif key == "onset":
+            # A preview can change while recognition is still running.
+            self.recording_review = self.current_review()
             self.context.voice_start = time.monotonic()
             self.mic_activity = time.monotonic()
             self.native_onset = None
@@ -1419,7 +1483,8 @@ class Client:
                 self.warmup.start(chat, enabled=True)
             self.mic_label.set("Listening...")
         elif key == "empty":
-            self.native_onset = None
+            self.native_onset = self.recording_review = None
+            self.discard_proposals()
             if self.check_native():
                 self.coordinator.empty(self.speaker, self.speak.get())
         elif key == "decoding":
@@ -1432,20 +1497,14 @@ class Client:
         elif key == "voice":
             interrupted = self.native_onset is tag
             self.native_onset = None
-            key = (
-                _trial_words(text)
-                if interrupted or self.native
-                else text.casefold().strip(" .!?")
-            )
-            if self.mode.current() and key in (
-                "stop listening",
-                "microphone off",
-            ):
+            review, self.recording_review = self.recording_review, None
+            if self.mode.current() and control_phrase(text) in MIC_STOPS:
                 self.stop_and_cancel()
                 return
             # Onset already revoked the worker. Never send its stop or review
             # response to the ordinary discussion provider after transcription.
-            if interrupted and _trial_reply(key):
+            if interrupted and _desktop_decision(text):
+                self.stale_decision(text, review)
                 return
             if self.mode.current() == 0:
                 self.change_mode()
@@ -1458,15 +1517,16 @@ class Client:
             elif self.review.get():
                 self.mode.current(0)
                 self.change_mode()
+                self.heard_review = review
                 self.heard.insert(0, text)
                 self.review_bar.grid()
                 self.heard.focus_set()
                 self.status.set("Mic off · edit or discard before discussing")
-            else:
+            elif not self.stale_decision(text, review):
                 self.send("Discuss", spoken=text)
 
     def manual_action(self, name, **args):
-        self.actions.cancel_pending()
+        self.discard_proposals()
         self.write("", clear=True)
         client_actions.run_action(self, (name, args, False), manual=True)
 
@@ -1488,10 +1548,20 @@ class Client:
         """Only trusted host code can supply a native issuer for this submission."""
         text = spoken or self.editor.get("1.0", "end").strip()
         if not text:
+            self.discard_proposals()
             self.status.set("Enter or dictate some text first.")
             return
         trial = self.native is not None or native is not None
-        key = _trial_words(text) if trial else text.casefold().strip(".!? ")
+        key = control_phrase(text)
+        decision = _desktop_decision(text)
+        if action != "Discuss":
+            self.discard_proposals()
+            if decision:
+                self.status.set("Cancelled. Enter the text to save or find.")
+                return
+        elif key in MIC_STOPS:
+            self.stop_and_cancel()
+            return
         if action == "Discuss" and key in (
             "pause all",
             "clear the session",
@@ -1502,17 +1572,13 @@ class Client:
             self.pause()
             return
         if action == "Discuss" and trial:
-            if key in ("stop listening", "microphone off"):
-                self.stop_and_cancel()
-                return
-            decision = _trial_reply(key)
             if decision == "cancel":
                 self.cancel_request()
                 return
             if self.native and self.native.review and decision:
                 self.status.set("Use the buttons on the current preview.")
                 return
-            if command := _trial_playback(key):
+            if command := _desktop_playback(key):
                 self.playback(command)
                 return
             control = coordinator.command(
@@ -1530,16 +1596,15 @@ class Client:
                 return
             if native is not None:
                 self.discard_proposals()
+                if decision:
+                    self.status.set("No pending action. Ask again for a new review.")
+                    return
         if (
             action == "Discuss"
             and self.lookup_window
             and self.lookup_window.winfo_exists()
         ):
-            if key in (
-                "approve the search",
-                "search that topic",
-                "approve this search",
-            ):
+            if text.casefold().strip(".!? ") in SEARCH_APPROVALS:
                 self.submit_lookup()
                 return
             self.lookup_window.destroy()
@@ -1556,7 +1621,7 @@ class Client:
         context.voice_start = None
         if context.pending:
             key = text.casefold().strip(".!? ")
-            if key in ("use this once", "share this once", "send this once"):
+            if key in SCREEN_APPROVALS:
                 context.approve()
                 return
             context.cancel_review()
@@ -1598,11 +1663,7 @@ class Client:
                     request = self.actions.execute(*request)
                 client_actions.run_action(self, request)
                 return
-        if (
-            action == "Discuss"
-            and not trial
-            and (command := playback_command(text, desktop=True))
-        ):
+        if action == "Discuss" and not trial and (command := _desktop_playback(key)):
             self.playback(command)
             return
         hint = ""
@@ -1611,6 +1672,18 @@ class Client:
                 text, self.speaker, self.speak.get()
             ):
                 self.task(*request)
+                return
+            if decision:
+                self.discard_proposals()
+                self.start_message(text)
+                client_actions.run_action(
+                    self,
+                    client_actions.Result(
+                        "help",
+                        "cancelled",
+                        "No pending action. Ask again for a new review.",
+                    ),
+                )
                 return
             hint = self.coordinator.context(self.speaker)
         if spoken:

@@ -71,8 +71,8 @@ def _lesson(host, chat, spec):
     if visual and not host.cloud:
         chat = LocalChat(LOCAL_VISION_MODEL, budget=host.budget)
     question = DISCUSSION.example if spec.manual else spec.example
-    mode = activity.mode
-    plan = settings.plan(question, mode=mode, image=visual)
+    mode = host.selected_mode or activity.mode
+    plan = host.lesson_plan(settings, question, mode, visual)
     if spec.name == "detour":
         mode = "teach"
     if host.cloud and not visual and mode == "follow":

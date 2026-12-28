@@ -81,6 +81,8 @@ The desktop and Study Along can each keep one main discussion, one side question
 
 Side questions can use recent discussion, the current question and progress through the last reply. The assistant distinguishes generated text from completed playback. It cannot know whether you heard a phrase. An aside uses no new frame, lesson passage or note search. The latest side exchange and a requested background result can inform a follow-up. Neither is filed as another course question. Study Along still records the original question and its completed answer.
 
+Answer an action preview directly using **Send**, Enter or voice. Starting a side question, background task or lookup retires the preview, even if the task cannot start. A standalone “Yes”, “No” or “Cancel” in a task or search field stays local. If a reviewed voice draft belongs to an earlier preview, request a fresh preview before confirming.
+
 **Think in background** and **Brief + detail** use the standalone text you submit. **Search Wikipedia** sends the reviewed topic to the English Wikipedia API, even when using Ollama. Only that topic and up to three public article introductions go to the main discussion model. This is a limited reference search. Check the linked articles for relevance and verify important claims independently. Neither the query nor the summary is automatically saved to the vault. Clearing the session or seeking in Study Along drops the tasks and results. The idle worker remains separate and never starts these requests.
 
 ## Try it

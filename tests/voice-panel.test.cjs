@@ -470,7 +470,7 @@ test("an ordinary spoken reply still uses the selected lesson evidence", () => {
     const { host, source, get } = panel(null, { coordination: true });
     get("reviewSpeech").checked = review;
     host.receive({ op: "mic", key: "onset", mode: "chat" });
-    host.receive({ op: "mic", key: "voice", mode: "chat", text: "Yes" });
+    host.receive({ op: "mic", key: "voice", mode: "chat", text: "Explain this." });
     if (review) {
       assert.equal(host.log.at(-1).mode, "off");
       get("submitHeard").onclick();
@@ -482,7 +482,117 @@ test("an ordinary spoken reply still uses the selected lesson evidence", () => {
     const evidence = source.log.at(-1);
     source.receive({ op: "evidence", epoch: 0, request: evidence.request });
     assert.equal(host.log.at(-1).op, "ask");
-    assert.equal(host.log.at(-1).question, "Yes");
+    assert.equal(host.log.at(-1).question, "Explain this.");
+  }
+});
+
+function submit({ host, get }, text) {
+  get("question").value = text;
+  get("ask").onclick();
+  return host.log.at(-1);
+}
+
+function showDeletion(view) {
+  const { host, source } = view;
+  const turn = submit(view, "Forget that note");
+  host.receive({ op: "ordinary", id: turn.id });
+  source.receive({ op: "evidence", epoch: 0, request: source.log.at(-1).request });
+  host.receive({ op: "answer", id: turn.id, review: "preview", text: "Delete the note?" });
+  assert.equal(view.get("answer").textContent, "Delete the note?");
+}
+
+test("replacement retires interpretation, evidence and delayed previews immediately", () => {
+  for (const phase of ["interpret", "evidence", "answer"]) {
+    const view = panel("main", { coordination: true });
+    const { host, source, get } = view;
+    get("evidence").value = "current";
+    const old = submit(view, "Forget that note");
+    if (phase !== "interpret") host.receive({ op: "ordinary", id: old.id });
+    const request = source.log.at(-1).request;
+    const evidence = { op: "evidence", epoch: 0, request, image: "old frame" };
+    if (phase === "answer") source.receive(evidence);
+    const pause = submit(view, "Pause");
+    const before = host.log.length;
+    host.receive({ op: "ordinary", id: old.id });
+    source.receive(evidence);
+    host.receive({ op: "answer", id: old.id, review: "unseen", text: "Delete?" });
+    assert.ok(!host.log.slice(before).some((m) => m.op === "ask"), phase);
+    assert.notEqual(get("answer").textContent, "Delete?");
+    host.receive({ op: "ordinary", id: pause.id });
+    const yes = submit(view, "Yes");
+    assert.ok(!yes.review);
+    host.receive({ op: "ordinary", id: yes.id, local: true, review: "unseen" });
+    assert.ok(!host.log.at(-1).review, "interpretation cannot issue approval");
+    assert.equal(get("evidence").value, "text");
+  }
+});
+
+test("a one-shot frame belongs only to its submission, including local help and cancellations", () => {
+  for (const action of ["Cancel", "List capabilities", "What can you do right now?", "Pause", "side", "error", "interrupt"]) {
+    const view = panel("main", { coordination: true });
+    const { host, source, get } = view;
+    showDeletion(view);
+    get("mode").value = "teach";
+    get("evidence").value = "current";
+    const before = source.log.length;
+    if (action === "interrupt") get("cancel").onclick();
+    else if (action === "side") get("sideQuestion").onclick();
+    else {
+      const turn = submit(view, action);
+      assert.equal(get("evidence").value, "text", action);
+      if (action === "error") host.receive({ op: "error", text: "Failed" });
+      else if (action === "Pause") host.receive({ op: "ordinary", id: turn.id });
+      else {
+        host.receive({ op: "ordinary", id: turn.id, local: true });
+        const ask = host.log.at(-1);
+        assert.equal(ask.mode, "teach");
+        assert.ok(!("image" in ask || "passage" in ask));
+        host.receive({ op: "answer", id: turn.id, text: "Local." });
+      }
+    }
+    assert.ok(!source.log.slice(before).some((m) => m.op === "evidence"), action);
+    source.receive({ op: "sample", epoch: 0, at: 28, rate: 1, playing: false });
+    const next = submit(view, "Explain this.");
+    host.receive({ op: "ordinary", id: next.id });
+    const evidence = source.log.at(-1);
+    assert.equal(evidence.textOnly, true, action);
+    source.receive({ op: "evidence", request: evidence.request, epoch: 0, image: "unexpected" });
+    assert.equal(host.log.at(-1).useFrame, false, action);
+    assert.ok(!host.log.at(-1).image);
+  }
+});
+
+test("a failing primary stream cannot retire the next submission", () => {
+  const view = panel(null, { coordination: true });
+  const { host, source, get } = view;
+  const old = submit(view, "Explain this.");
+  host.receive({ op: "ordinary", id: old.id });
+  source.receive({ op: "evidence", epoch: 0, request: old.id });
+  const help = submit(view, "List capabilities");
+  host.receive({ op: "error", id: old.id, text: "Model unavailable." });
+  host.receive({ op: "ordinary", id: help.id, local: true });
+  assert.equal(host.log.at(-1).question, "List capabilities");
+  host.receive({ op: "answer", id: help.id, text: "Local help." });
+  assert.equal(get("answer").textContent, "Local help.");
+});
+
+test("help ignores a missing previous frame and stale source errors", () => {
+  for (const text of ["Please list capabilities", "What can you do right now?"]) {
+    const view = panel(null, { coordination: true });
+    const { host, source, get } = view;
+    const old = submit(view, "Explain this.");
+    host.receive({ op: "ordinary", id: old.id });
+    get("evidence").value = "previous";
+    const before = source.log.length;
+    const help = submit(view, text);
+    source.receive({ op: "error", request: old.id, text: "Previous frame unavailable" });
+    host.receive({ op: "ordinary", id: help.id, local: true });
+    assert.equal(host.log.at(-1).op, "ask");
+    assert.equal(host.log.at(-1).question, text);
+    assert.equal(get("evidence").value, "auto");
+    assert.equal(source.log.length, before);
+    host.receive({ op: "answer", id: help.id, text: "Local help." });
+    assert.equal(get("answer").textContent, "Local help.");
   }
 });
 
@@ -490,6 +600,8 @@ test("local review decisions skip frame selection and lesson evidence", () => {
   for (const text of ["Cancel", "No, thanks", "Yes", "Yes, please!"]) {
     for (const input of ["typed", "voice", "reviewed"]) {
       const { host, source, get } = panel(null, { coordination: true });
+      showDeletion({ host, source, get });
+      const before = source.log.length;
       get("evidence").value = "previous";
       if (input === "typed") {
         get("question").value = text;
@@ -501,14 +613,16 @@ test("local review decisions skip frame selection and lesson evidence", () => {
         if (input === "reviewed") get("submitHeard").onclick();
       }
       const turn = host.log.at(-1);
-      host.receive({ op: "ordinary", id: turn.id, review: 17 });
+      assert.equal(turn.review, "preview");
+      host.receive({ op: "ordinary", id: turn.id, local: true });
       const ask = host.log.at(-1);
       assert.equal(ask.op, "ask");
-      assert.equal(ask.review, 17);
+      assert.equal(ask.id, turn.id);
+      assert.equal(ask.review, "preview");
       assert.equal(ask.question, text);
       assert.ok(!("image" in ask || "passage" in ask));
-      assert.ok(!source.log.some((m) => m.op === "evidence"));
-      host.receive({ op: "answer", instant: true, preference: true, text: "Done." });
+      assert.ok(!source.log.slice(before).some((m) => m.op === "evidence"));
+      host.receive({ op: "answer", id: turn.id, instant: true, preference: true, text: "Done." });
       assert.equal(get("answer").textContent, "Done.");
       assert.equal(get("question").value, "");
     }
@@ -527,7 +641,7 @@ test("a local recap, edited approval or missing frame retires the previous revie
   get("question").value = "Yes";
   get("ask").onclick();
   get("question").value = "Actually, no";
-  host.receive({ op: "ordinary", id: host.log.at(-1).id, review: 3 });
+  host.receive({ op: "ordinary", id: host.log.at(-1).id, local: true });
   assert.equal(host.log.at(-1).op, "dismiss_review");
   get("evidence").value = "previous";
   get("ask").onclick();
@@ -535,6 +649,28 @@ test("a local recap, edited approval or missing frame retires the previous revie
   source.receive({ op: "evidence", epoch: 0, request: source.log.at(-1).request });
   assert.equal(host.log.at(-1).op, "dismiss_review");
   assert.ok(!host.log.some((m) => m.op === "ask"));
+});
+
+test("speech can only confirm a preview visible from onset to submission", () => {
+  for (const reviewed of [false, true]) {
+    for (const delay of ["late preview", "missing onset", "changed answer"]) {
+      const view = panel(null, { coordination: true });
+      const { host, get } = view;
+      get("reviewSpeech").checked = reviewed;
+      if (delay !== "late preview") showDeletion(view);
+      if (delay !== "missing onset")
+        host.receive({ op: "mic", key: "onset", mode: "chat" });
+      if (delay === "late preview") showDeletion(view);
+      if (delay === "changed answer") get("answer").textContent = "Different answer.";
+      host.receive({ op: "mic", key: "voice", mode: "chat", text: "Yes" });
+      if (reviewed) get("submitHeard").onclick();
+      const decision = host.log.at(-1);
+      assert.equal(decision.query, "Yes");
+      assert.ok(!decision.review, delay);
+      host.receive({ op: "ordinary", id: decision.id, local: true });
+      assert.ok(!host.log.at(-1).review, delay);
+    }
+  }
 });
 
 test("a superseded decision or empty voice draft cannot submit a late Yes", () => {
@@ -545,9 +681,9 @@ test("a superseded decision or empty voice draft cannot submit a late Yes", () =
   get("question").value = "Cancel";
   get("ask").onclick();
   const next = host.log.at(-1);
-  host.receive({ op: "ordinary", id: first.id, review: 3 });
+  host.receive({ op: "ordinary", id: first.id, local: true });
   assert.ok(!host.log.some((m) => m.op === "ask"));
-  host.receive({ op: "ordinary", id: next.id, review: 3 });
+  host.receive({ op: "ordinary", id: next.id, local: true });
   assert.equal(host.log.at(-1).question, "Cancel");
   get("reviewSpeech").checked = true;
   host.receive({ op: "mic", key: "voice", mode: "chat", text: "Yes" });

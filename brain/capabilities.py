@@ -12,7 +12,7 @@ from time import monotonic
 from uuid import uuid4
 
 from .availability import Availability
-from .intents import intent, split_requests
+from .intents import intent, review_reply, split_requests
 from .inventory import CAPABILITIES, MEMORY, REVIEWABLE, TEACHING
 from .library import digest
 from .models import now
@@ -42,36 +42,6 @@ def _offer_text(item):
     ).strip()
 
 
-def review_reply(text):
-    """Classify exact review decisions before a client gathers any evidence."""
-    key = text.casefold().replace("’", "'").strip(" !.,?")
-    if key in (
-        "yes",
-        "yes please",
-        "do it",
-        "go ahead",
-        "confirm",
-        "yes do it",
-        "yes, please",
-        "yes, do it",
-        "save it",
-        "sure",
-    ):
-        return "approve"
-    if key in ("skip", "skip this", "no", "no thanks", "no, thanks", "no thank you"):
-        return "skip" if key.startswith("skip") else "decline"
-    if key in (
-        "cancel all",
-        "cancel",
-        "cancel that",
-        "never mind",
-        "nevermind",
-        "don't",
-        "stop",
-    ):
-        return "cancel"
-
-
 class Dispatcher:
     def __init__(self, service, *, client="desktop", handlers=None, available=None):
         self.service = service
@@ -81,8 +51,8 @@ class Dispatcher:
         self.clear()
 
     def clear(self):
-        self.pending = self.focus = self.offer = self.weekly = self.players = None
-        self._grant = None
+        self.focus = self.offer = self.weekly = None
+        self.cancel_pending()
         self.speed = 1.0
         self.read_aloud = False
         self.outcome = None
@@ -185,6 +155,9 @@ class Dispatcher:
         return f"{prompt} {options}{end} {details}"
 
     def cancel_pending(self):
+        # A desktop worker holds a shallow snapshot. Retiring a review also
+        # invalidates any prompt that worker has yet to display.
+        self.review_scope = object()
         self.pending = self.players = self._grant = None
 
     def _confirm(self, name, args, prompt, remaining=()):
@@ -200,7 +173,7 @@ class Dispatcher:
         if players:
             until, command, options = players
             key = text.strip(" .?!").casefold()
-            if key in ("cancel", "nevermind", "never mind", "no"):
+            if review_reply(text) in ("cancel", "decline"):
                 return Result("media_control", "cancelled", "Playback left alone.")
             for target in options:
                 if key == target.casefold() and monotonic() <= until:

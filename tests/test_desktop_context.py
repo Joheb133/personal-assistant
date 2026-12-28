@@ -3,6 +3,7 @@
 import io
 import os
 import time
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -46,6 +47,7 @@ def app(monkeypatch, tmp_path, desktop):
         yield "A blue rectangle on red."
 
     chat = SimpleNamespace(cloud=True, quick=None, model="test", stream=stream)
+    chat.for_turn = lambda *_args, **_kwargs: chat
 
     def grab(handle):
         assert handle == 32
@@ -90,6 +92,188 @@ def app(monkeypatch, tmp_path, desktop):
     finally:
         ui.close()
         service.close()
+
+
+def _edit(ui, text):
+    ui.editor.delete("1.0", "end")
+    ui.editor.insert("end", text)
+
+
+def _deletion(app):
+    app.ask("Save a note: Keep this")
+    ref = app.ui.actions.focus["ref"]
+    assert "Delete" in app.ask("Forget that note")
+    assert app.ui.actions.pending
+    return ref
+
+
+@pytest.mark.parametrize("route", ["side", "think", "pair", "review", "research"])
+def test_desktop_task_buttons_never_forward_or_apply_decisions(app, monkeypatch, route):
+    ui = app.ui
+    ref = _deletion(app)
+    begin = Mock(side_effect=AssertionError)
+    monkeypatch.setattr(ui.coordinator, "begin", begin)
+    for words in (
+        "Cancel",
+        "No, thank you.",
+        "Yes",
+        "Jarvis, please confirm.",
+        "Cancel, please!",
+        "Use this once",
+    ):
+        _edit(ui, words)
+        ui.task(route)
+        assert not ui.actions.pending
+        assert not ui.lookup_window or not ui.lookup_window.winfo_exists()
+        assert "Deleted" not in app.ask("Yes")
+        assert ui.service.read_memory(ref)["body"].strip() == "Keep this"
+        assert not app.calls and not begin.called
+    assert "Delete" in app.ask("Forget that note")
+    _edit(ui, "Yes, please")
+    ui.submit_text()
+    app.wait(lambda: ui.status.get() == "Ready")
+    assert "Deleted" in ui.reply and not app.calls
+
+
+def test_desktop_replaced_preview_cannot_return_from_worker(app):
+    ui = app.ui
+    app.ask("Save a note: Keep this")
+    ref = ui.actions.focus["ref"]
+    ui.send(spoken="Forget that note")
+    completed = ui.messages.get(timeout=3)
+    ui.task("think", "")  # An invalid replacement also retires a delayed preview.
+    ui.messages.put(completed)
+    ui.tick()
+    assert not ui.actions.pending
+    assert "Deleted" not in app.ask("Yes")
+    assert ui.service.read_memory(ref)["body"].strip() == "Keep this"
+    assert not app.calls
+
+
+def test_desktop_draft_and_controls_retire_reviews_but_voice_can_approve(
+    app, monkeypatch
+):
+    ui = app.ui
+    ref = _deletion(app)
+    monkeypatch.setattr(ui.speaker, "replay", Mock(return_value="Paused"))
+    for action in (
+        ui.discard_review,
+        lambda: ui.playback("pause"),
+        ui.stop_screen,
+        ui.dismiss_side,
+    ):
+        action()
+        assert not ui.actions.pending
+        assert "Deleted" not in app.ask("Yes")
+        assert ui.service.read_memory(ref)["body"].strip() == "Keep this"
+        assert "Delete" in app.ask("Forget that note")
+    tag = ui.listener.stop = Event()
+    ui.mode.current(2)
+    ui.voice_event(tag, "onset", "")
+    ui.voice_event(tag, "voice", "Yes, please.")
+    app.wait(lambda: ui.status.get() == "Ready")
+    assert "Deleted" in ui.reply and not app.calls
+
+
+def test_desktop_reviewed_voice_reply_belongs_to_the_displayed_prompt(app):
+    ui = app.ui
+    ref = _deletion(app)
+    ui.review.set(True)
+
+    def dictate_yes():
+        ui.mode.current(2)
+        tag = ui.listener.stop = Event()
+        ui.voice_event(tag, "onset", "")
+        ui.voice_event(tag, "voice", "Yes, please.")
+
+    dictate_yes()
+    assert "Delete" in app.ask("Forget that note")
+    ui.submit_heard()
+    assert not ui.actions.pending
+    assert ui.service.read_memory(ref)["body"].strip() == "Keep this"
+    assert "Delete" in app.ask("Forget that note")
+    dictate_yes()
+    ui.submit_heard()
+    app.wait(lambda: ui.status.get() == "Ready")
+    assert "Deleted" in ui.reply and not app.calls
+
+
+@pytest.mark.parametrize("onset", [False, True])
+def test_desktop_unmatched_speech_cannot_confirm_a_later_preview(app, onset):
+    ui = app.ui
+    ref = _deletion(app)
+    tag = ui.listener.stop = Event()
+    ui.mode.current(2)
+    if onset:
+        ui.voice_event(tag, "onset", "")
+        assert "Delete" in app.ask("Forget that note")
+    ui.voice_event(tag, "voice", "Yes.")
+    assert "review changed" in ui.status.get() and not ui.actions.pending
+    assert ui.service.read_memory(ref)["body"].strip() == "Keep this"
+    assert not app.calls
+
+
+@pytest.mark.parametrize("change", ["replace", "edit", "same"])
+def test_desktop_search_draft_only_approves_the_reviewed_topic(
+    app, monkeypatch, change
+):
+    ui = app.ui
+    monkeypatch.setattr(live.research, "available", lambda: True)
+    task = Mock()
+    monkeypatch.setattr(ui, "task", task)
+    ui.review_lookup("First topic")
+    submit_first = ui.submit_lookup
+    ui.mode.current(2)
+    ui.review.set(True)
+    tag = ui.listener.stop = Event()
+    ui.voice_event(tag, "onset", "")
+    ui.voice_event(tag, "voice", "Approve this search")
+    if change == "replace":
+        ui.review_lookup("Different topic")
+    elif change == "edit":
+        _lookup_entry(ui).insert("end", " with an edit")
+    ui.submit_heard()
+    submit_first()  # A delayed button event cannot reuse the closed preview.
+    assert not ui.lookup_window.winfo_exists()
+    if change == "same":
+        task.assert_called_once_with("research", "First topic")
+    else:
+        assert "review changed" in ui.status.get()
+        task.assert_not_called()
+
+
+def _lookup_entry(ui):
+    return next(
+        child
+        for child in ui.lookup_window.winfo_children()[0].winfo_children()
+        if child.winfo_class() == "TEntry"
+    )
+
+
+def test_desktop_menu_search_and_unavailable_tasks_do_not_reuse_approval(
+    app, monkeypatch
+):
+    ui = app.ui
+    ref = _deletion(app)
+    forbidden = Mock(side_effect=AssertionError)
+    monkeypatch.setattr(ui.coordinator, "begin", forbidden)
+    monkeypatch.setattr(live.research, "available", lambda: True)
+    ui.review_lookup("synthetic topic")
+    assert not ui.actions.pending
+    # A decision entered in the reviewed search box must stay local too.
+    entry = _lookup_entry(ui)
+    entry.delete(0, "end")
+    entry.insert(0, "Please, cancel.")
+    ui.submit_lookup()
+    assert "Delete" in app.ask("Forget that note")
+    ui.chat = None
+    ui.task("research", "Tidal forces")
+    assert not ui.actions.pending
+    _edit(ui, "Yes")
+    ui.submit_text()
+    app.wait(lambda: ui.status.get() == "Ready")
+    assert ui.service.read_memory(ref)["body"].strip() == "Keep this"
+    assert not app.calls and not forbidden.called
 
 
 def test_voice_to_verified_player_without_inspecting_game(app, monkeypatch):

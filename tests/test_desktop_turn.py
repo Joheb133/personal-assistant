@@ -246,6 +246,143 @@ def unavailable(*args):
     raise OSError(SECRET)
 
 
+def legacy_preview(ui):
+    """Use two session-only speed changes to exercise the ordinary Tk preview."""
+    ui.send(spoken="Speak slower and speak normally.")
+    wait(ui, lambda: ui.status.get() == "Ready")
+    assert "0.9" in ui.reply and ui.actions.pending
+    assert ui.current_review() is ui.actions.pending
+    return ui.actions.pending
+
+
+def native_preview(ui):
+    fixture = Fixture(batch(SAVE), permissions=(allow(SAVE),))
+    ui.send(spoken=PROMPT, native=fixture.prepare)
+    wait(ui, lambda: ui.native_dialog)
+    assert ui.current_review() is ui.native_dialog
+    return fixture
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "Yes, please!",
+        "Jarvis, please confirm.",
+        "Can you confirm?",
+        "No, thank you.",
+        "Cancel, please.",
+        "Skip this.",
+        "Save it.",
+        "Save once",
+        "Approve",
+        "Approve this search.",
+        "Please, share this once.",
+        "Cancel the search",
+        "Please stop listening.",
+    ],
+)
+def test_native_selection_cannot_reuse_or_forward_an_ordinary_decision(ui, words):
+    legacy_preview(ui)
+    fixture = Fixture(Reply(SECRET))
+    ui.editor.insert("end", words)
+    ui.send(native=fixture.prepare)
+    assert not ui.current_review() and not ui.native
+    # Submitting the stale decision again, even as a transcript, stays local.
+    ui.send(spoken=words, native=fixture.prepare)
+    assert not ui.native and not fixture.sent and not ui.chat.sent
+    assert ui.speaker.speed == 1 and not ui.chat.budget.requests
+    assert not ui.session.history and SECRET not in transcript(ui)
+
+
+@pytest.mark.parametrize("draft", [False, True])
+def test_legacy_voice_decision_cannot_cross_to_a_native_preview(ui, draft):
+    pending = legacy_preview(ui)
+    ui.review.set(draft)
+    ui.mode.current(2)
+    tag = ui.listener.stop = Event()
+    ui.voice_event(tag, "onset", "")
+    assert ui.recording_review is pending
+    if draft:
+        ui.voice_event(tag, "voice", "Yes, please.")
+        assert ui.heard_review is pending
+    fixture = native_preview(ui)
+    old, review = ui.native, ui.native.review
+    if draft:
+        ui.submit_heard()
+    else:
+        ui.voice_event(tag, "voice", "Yes, please.")
+    assert "review changed" in ui.status.get()
+    assert not ui.native and not ui.current_review() and old.turn.stopped.is_set()
+    old.choose(review, "yes")
+    assert review.choice == "cancel" and not fixture.invoked
+    assert len(fixture.sent) == 1 and ui.speaker.speed == 1 and not ui.chat.sent
+
+
+def test_interrupted_native_decision_cannot_approve_a_later_legacy_prompt(ui):
+    fixture = native_preview(ui)
+    old, dialog = ui.native, ui.native_dialog
+    ui.mode.current(2)
+    tag = ui.listener.stop = Event()
+    ui.voice_event(tag, "onset", "")
+    assert old.turn.stopped.is_set() and not ui.native_dialog
+    assert ui.recording_review is dialog
+    legacy_preview(ui)
+    ui.voice_event(tag, "voice", "Yes, do it.")
+    assert not ui.actions.pending and ui.speaker.speed == 1
+    assert not fixture.invoked and not ui.chat.sent
+    # A fresh reply to the same visible ordinary preview can still approve it.
+    pending = legacy_preview(ui)
+    ui.voice_event(tag, "onset", "")
+    assert ui.recording_review is pending
+    ui.voice_event(tag, "voice", "Yes, do it.")
+    wait(ui, lambda: ui.status.get() == "Ready")
+    assert ui.speaker.speed == 0.9 and not fixture.invoked and not ui.chat.sent
+    assert ui.chat.budget.requests == 1
+
+
+@pytest.mark.parametrize(
+    "route", ["Save", "Find", "side", "think", "review", "pair", "research", "playback"]
+)
+def test_other_desktop_entries_retire_a_native_preview_without_using_the_reply(
+    ui, monkeypatch, route
+):
+    fixture = native_preview(ui)
+    old, review = ui.native, ui.native.review
+    monkeypatch.setattr(ui.coordinator, "begin", pytest.fail)
+    monkeypatch.setattr(client_actions, "run_action", pytest.fail)
+    ui.editor.insert("end", "Yes, please.")
+    if route in ("Save", "Find"):
+        ui.send(route)
+    elif route == "playback":
+        ui.playback("pause")
+    else:
+        ui.task(route)
+    assert old.turn.stopped.is_set() and not ui.current_review() and not ui.native
+    old.choose(review, "yes")
+    assert review.choice == "cancel" and not fixture.invoked and not ui.chat.sent
+    assert len(fixture.sent) == 1 and ui.chat.budget.requests == 1
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "Yes, please. Explain why hulls float.",
+        "Cancel, please. What else can I do?",
+        "Share this once and describe the model.",
+        "Stop listening, then compare the boats.",
+        "Save it and explain why it floats.",
+    ],
+)
+def test_a_mixed_submission_replaces_the_preview_and_keeps_all_words(ui, prompt):
+    legacy_preview(ui)
+    fixture = Fixture(Reply("Buoyancy pushes up."))
+    ui.send(spoken=prompt, native=fixture.prepare)
+    assert finished(ui) == "Buoyancy pushes up."
+    assert not ui.current_review() and ui.speaker.speed == 1
+    assert len(fixture.sent) == 1 and fixture.sent[0].items[-1]["content"] == prompt
+    assert not ui.chat.sent and ui.chat.budget.requests == 1
+
+
 def test_direct_full_submission_local_replay_and_switch_off(ui, monkeypatch):
     fixture = Fixture(Reply("A centreboard pivots."))
     prompt = "Save a note: paper boats. Explain why.\nActually, use a dinghy instead."

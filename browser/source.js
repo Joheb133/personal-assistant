@@ -394,6 +394,7 @@
           if (video.seeking || video.readyState < 2) {
             send({
               op: "error",
+              request: msg.request,
               text: "Wait for the new frame to load, then ask again.",
             });
             return;

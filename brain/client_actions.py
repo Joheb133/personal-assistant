@@ -129,6 +129,9 @@ def run_action(ui, request, *, event_id=None, manual=False):
     ui.status.set("Working…")
     ui.speaker.begin_reply("Local action")
     state = copy(ui.actions)
+    # prepare() can synchronously create a multi-action preview. It becomes
+    # eligible for an answer only once the UI adopts the displayed result.
+    ui.actions.pending = ui.actions.players = None
     if isinstance(request, tuple) and request[0] == "media_control":
         state.handlers = {
             **state.handlers,
@@ -151,6 +154,10 @@ def show_result(ui, completed):
     result = completed.result
     ui.control_reply = True
     state = completed.snapshot
+    if (
+        state.pending or state.players
+    ) and state.review_scope is not ui.actions.review_scope:
+        return "That request was replaced. Ask again for a new review."
     state.handlers = ui.actions.handlers
     ui.actions = state
     ui.speaker.speed = state.speed

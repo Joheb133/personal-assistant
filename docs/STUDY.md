@@ -14,7 +14,9 @@ If the keys are taken, use the panel buttons or assign shortcuts at `chrome://ex
 
 ## Talking while watching
 
-Ask “What can you do right now?” for examples on this source. “List capabilities” includes the controls available here and a first step for anything missing. “Bookmark this part” saves a label even on an article heading without a section ID. **Jump** lists video positions and headings with a section ID. A closed microphone still lets you type.
+Ask “What can you do right now?” for examples in the selected mode. “List capabilities” includes the controls available here and a first step for anything missing. Both work locally without requesting a frame or passage. “Bookmark this part” saves a label even on an article heading without a section ID. **Jump** lists video positions and headings with a section ID. A closed microphone still lets you type.
+
+Answer a confirmation while its preview is visible. A new question, a separate task or a cancellation replaces that preview. If it has changed, ask again before confirming. A one-use frame choice ends with that submission, including a local answer, cancellation or error. Select a frame again if the next question needs one.
 
 Choose **Hey Jarvis** for a course. Say the wake phrase, wait for the player to pause and the listening indicator to appear, then ask. **Hands-free** also lets you interrupt a reply by speaking. Use headphones. Nearby people, speakers or the video can trigger the open mic and create discussion excerpts. **Interrupt**, “Microphone off” and “Stop listening” disarm the mic and cancel pending action approvals while leaving the course attached. **Stop** ends the invitation. Voice mode never grants access to a new tab.
 
