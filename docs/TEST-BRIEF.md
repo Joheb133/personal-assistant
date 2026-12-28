@@ -12,15 +12,15 @@ For a short trial, try the headset examples below with a topic you know. For the
 
 ## 1. Test the briefing and your own voice · 3 minutes
 
-Double-click **[Try Assistant.cmd](../Try%20Assistant.cmd)**. Check for the **PRACTICE** banner. These desktop notes disappear on close.
+Double-click **[Try Assistant.cmd](../Try%20Assistant.cmd)**. Check for **Temporary vault** in the study room or **PRACTICE** in classic controls. These desktop notes disappear on close.
 
 1. Ask “Give me a briefing”. You should get one reading-tracker reminder. Say “Remind me next week” or “Drop the weekly reminder”. Request another briefing. The reminder should stay gone. “Suggest an experiment” should connect the Chinese Room to a two-player puzzle. Would you actually try it?
-2. In **Advanced → Session spellings**, enter `John Searle, backpropagation` and click **Apply**. Enable **Review speech** and close Advanced. Turn on **Read aloud**. Select **Hey Jarvis**, wait for the mic, say “Hey Jarvis”, then wait for **Listening**. Ask “How would John Searle describe understanding?”
+2. Open **Classic controls** if you are in the study room. In **Advanced → Session spellings**, enter `John Searle, backpropagation` and click **Apply**. Enable **Review speech** and close Advanced. Turn on **Read aloud**. Select **Hey Jarvis**, wait for the mic, say “Hey Jarvis”, then wait for **Listening**. Ask “How would John Searle describe understanding?”
 3. Check **I heard**, change one word and choose **Discuss**. Expect one reply to the edited question. Review turns the mic off. Close the practice window before testing the browser.
 
 ### Compare the voices and timing
 
-The temporary trial uses local models. For your selected ChatGPT model, open **[Start Assistant.cmd](../Start%20Assistant.cmd)** and check the model name in the title. Turn on **Read aloud** and **Jarvis + follow-ups**. Try these with headphones.
+The temporary trial needs portable Ollama for model answers. If the study room reports **No tutor model**, you can still try a reminder or a lesson preview. For your selected ChatGPT model, open **[Start Assistant.cmd](../Start%20Assistant.cmd)** and check the model name below the question box or in the classic title. Turn on **Read aloud** and choose **Jarvis + follow-ups**. In the study room click the microphone to start. Try these with headphones.
 
 1. Ask “Are sirens from Greek mythology?” Interrupt with “Wait, do Romans have a mythology?” Listen for a direct reply. If it hears “iron”, try “No, I said siren.” Check for an extra spoken acknowledgement or a clipped first consonant.
 2. Ask “How does compound interest work?” If it pauses before the example, say “Go on”. Try “Repeat the last sentence” and then “Read the rest” on a longer answer. In **Audio settings**, compare voices using **Save and test output**. Re-enable the mic after saving.

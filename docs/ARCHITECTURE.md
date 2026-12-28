@@ -8,7 +8,7 @@ Keep one assistant. The model decides what information would help and which avai
 
 ## Where the change fits
 
-Today [the Windows client](../brain/live.py) and [Study Along](../brain/course_host.py) use Python services. [PlanChat](../brain/plan_chat.py) sends selected text and evidence to the model. The [proposal parser](../brain/client_actions.py) can receive a limited action batch alongside an answer. T3 has its own model connection and can use the [23 MCP operations](../brain/mcp_server.py). A standalone request does not inherit T3's tools, thread, credentials or permissions.
+Today [the Windows client](../brain/live.py) and [Study Along](../brain/course_host.py) use Python services. The optional [Electron study room](../desktop/main.cjs) exchanges typed commands and view updates with [one desktop controller](../brain/workspace.py) over private process pipes. The browser extension still uses its own invited session. [PlanChat](../brain/plan_chat.py) sends selected text and evidence to the model. The [proposal parser](../brain/client_actions.py) can receive a limited action batch alongside an answer. T3 has its own model connection and can use the [23 MCP operations](../brain/mcp_server.py). A standalone request does not inherit T3's tools, thread, credentials or permissions.
 
 The proposed change sits between a submitted turn and the existing services.
 

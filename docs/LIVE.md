@@ -2,6 +2,18 @@
 
 The Windows client uses the same vault, SQLite configuration and legacy aliases as the MCP server. T3 remains a separate client. Neither client supplies credentials to the other.
 
+## Luna study room
+
+On Windows, run `npm --prefix desktop ci` once from this checkout with Node.js 22.12 or later and npm. The install downloads Electron and local font and icon assets. The existing Python environment is still required. [Start Assistant.cmd](../Start%20Assistant.cmd) opens the study room with your usual provider and vault. [Try Assistant.cmd](../Try%20Assistant.cmd) uses temporary notes and excludes signed-in providers. If Electron is absent, either command opens the original Tk interface. [Start Classic.cmd](../Start%20Classic.cmd) always uses Tk.
+
+- **Study room** shows the model below the question box. Select a topic to fill in a question, then edit it or press Enter. Without a selected provider or portable Ollama, the room offers local tools. Topic cards then prepare a task for you to save. Model discussion requires a configured model. Open **Settings → Assistant models** in a regular session and restart after changing providers.
+- **My lessons** or **Ctrl+K** searches saved subjects. Choose a task or interest, or a note with a reviewed discussion. Check the preview and explicitly opt into model use for that opening if desired. **Start lesson** adds the subject to the study agenda. **Manage lesson evidence** opens the full editor and history.
+- **Voice** starts off. Choose a mode and click the microphone. **Review speech** lets you edit, continue or discard a spoken draft before sending it. On a narrow window, the top-right panel button reveals voice and usage. **Ctrl+Shift+M** stops listening in the focused window. **Pause all** or **Esc** also clears the current conversation and drafts. These desktop controls do not stop a separately invited browser session.
+- **Session usage** counts reported input and output once. Cached input is part of input, and reasoning is part of output. A dash means unavailable. A plus sign marks a partial sum. **Usage** lists model calls and the latest reported plan windows, if provided. The desktop request cap is separate from plan quota. Counters survive **New session** and clear when the desktop process exits.
+- **Classic controls** opens the original window in the same session. Audio configuration, lesson history editing and some reviews use native windows. Close the main classic window to return. This stops active capture, drops pending approvals and cancels outstanding work. Close the study room to end the desktop session.
+
+Run `npm --prefix desktop test` after installation for the [Windows smoke test](../desktop/smoke.cjs). It uses a temporary profile, vault and database. It checks startup, local save and lesson preview, clearing, layout, and synthetic plan counters. It makes no provider request. For local screenshots run `node desktop/smoke.cjs --pictures`. The images stay in the ignored `.local` folder.
+
 ## ChatGPT plan
 
 [Assistant Models.cmd](../Assistant%20Models.cmd) and the desktop **Advanced → Assistant Models** button open a shared Windows account picker. Choose **Continue with ChatGPT**, approve the plan grant in your default browser, choose a model, then **Test and use**. A short test consumes plan usage. Restart the client and start a fresh Study Along session. Both show the selected model. [Manage usage](https://chatgpt.com/settings/usage) lets you check limits and control access. See [OpenAI's sign-in guide](https://developers.openai.com/siwc/token-sharing-open-source) for eligibility and registration.

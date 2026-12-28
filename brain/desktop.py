@@ -14,6 +14,7 @@ from pathlib import Path
 from .live_session import LOCAL_TEXT_MODEL, LOCAL_VISION_MODEL
 
 PORTABLE = Path(__file__).resolve().parents[1] / "data" / "worker"
+WORKSPACE = Path(__file__).resolve().parents[1] / "desktop"
 
 
 def _trial_job(server):
@@ -119,6 +120,11 @@ def local_runtime(*, sandbox=None, deadline=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--workspace",
+        action="store_true",
+        help="Use the local Electron study room when installed",
+    )
     parser.add_argument("--model", help="Choose an installed local model")
     parser.add_argument(
         "--worker",
@@ -142,6 +148,11 @@ def main():
     with ExitStack() as resources:
         if not (args.model or args.check) and selected():
             flags.append("--plan")
+            env.pop("AI_TEACHER_LOCAL_MODEL", None)
+            env["AI_TEACHER_OUTLINES_ONLY"] = "1"
+        elif not (args.model or args.check) and not (PORTABLE / "ollama.exe").is_file():
+            # A fresh checkout can still open the room, inspect a local lesson
+            # or choose a provider. Practice must never switch to a plan.
             env.pop("AI_TEACHER_LOCAL_MODEL", None)
             env["AI_TEACHER_OUTLINES_ONLY"] = "1"
         else:
@@ -179,11 +190,14 @@ def main():
                 creationflags=subprocess.CREATE_NO_WINDOW,
             )
         try:
-            subprocess.run(
-                [sys.executable, "-m", "brain.live", *flags],
-                env=env,
-                check=True,
-            )
+            shell = WORKSPACE / "node_modules" / "electron" / "dist" / "electron.exe"
+            command = [sys.executable, "-m", "brain.live", *flags]
+            if args.workspace and shell.is_file():
+                env["AI_TEACHER_UI_ARGS"] = json.dumps(flags)
+                env["AI_TEACHER_UI_PYTHON"] = sys.executable
+                env.pop("ELECTRON_RUN_AS_NODE", None)
+                command = [str(shell), str(WORKSPACE)]
+            subprocess.run(command, env=env, check=True)
         finally:
             if child is not None:
                 child.stdin.close()

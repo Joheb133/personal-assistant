@@ -8,7 +8,7 @@ Open [Start Assistant.cmd](Start%20Assistant.cmd) and ask **“What can you do r
 
 **Learn from a course.** [Set up Study Along](docs/STUDY.md#setup-and-removal), invite it into a captioned lesson and select **Read aloud** and **Hands-free** with headphones. Try “Quiz me on this part”, “My answer is…” and “Back to the lesson”. [Quick practice](docs/STUDY.md#practise-a-lesson-topic) leaves your schedule alone.
 
-**Try it yourself.** [Try Assistant.cmd](Try%20Assistant.cmd) opens a practice session with local Ollama and temporary notes. Close it to reset the trial. Use **Start Assistant.cmd** for the selected discussion model and real Windows integrations. Study Along and T3 use the regular vault even during desktop practice. The [optional testing brief](docs/TEST-BRIEF.md) focuses on your headset and teaching experience.
+**Try it yourself.** [Try Assistant.cmd](Try%20Assistant.cmd) opens a practice session with temporary notes. It uses local Ollama when installed. Without it, you can still explore local controls and preview lessons. Close it to reset the trial. Use **Start Assistant.cmd** for the selected discussion model and real Windows integrations. Study Along and T3 use the regular vault even during desktop practice. The [optional testing brief](docs/TEST-BRIEF.md) focuses on your headset and teaching experience.
 
 ## Picking up development in a new thread
 
@@ -46,7 +46,7 @@ The ChatGPT option uses your plan allowance or credits. Discussion sends the sub
 
 ## Talk to the assistant
 
-Open **Start Assistant.cmd** or an invited Study Along session. Use headphones, turn on **Read aloud** and choose **Jarvis + follow-ups**. Say “Hey Jarvis”, wait for “Yes?” and ask your question. You can interrupt or follow up without repeating the wake phrase during the conversation window. On desktop, **Interrupt** cancels the current turn. Say “Stop listening” or press **Ctrl+Shift+M** in the main window to turn off the microphone. In Study Along, use **Interrupt**.
+Open **Start Assistant.cmd** or an invited Study Along session. Use headphones, turn on **Read aloud** and choose **Jarvis + follow-ups**. In the study room click the microphone to start. Say “Hey Jarvis”, wait for “Yes?” and ask your question. You can interrupt or follow up without repeating the wake phrase during the conversation window. On desktop, **Interrupt** cancels the current turn. Say “Stop listening” or press **Ctrl+Shift+M** in the main window to turn off the microphone. In Study Along, use **Interrupt**.
 
 Try “How does compound interest work?” Jarvis starts with the explanation. If it pauses before a separate example, say “Go on” for the next part or “Read the rest” to finish. The full answer stays on screen. “I’m tired, no questions tonight” skips check-ins. “Conversation mode” keeps discussion continuous. [Conversation settings and examples](docs/LIVE.md#conversation-settings)
 
@@ -56,7 +56,7 @@ Both clients start with the microphone off. Microphone transcription and speech 
 
 ### Pick up a lesson tomorrow
 
-Open **Lessons** in the desktop app and choose a saved task, interest or note. **Use last discussion…** lets you keep your own example, an open question and feedback you checked. Return to the same subject to [record a change of mind](docs/LIVE.md#follow-a-change-of-mind) or inspect **History** locally. Review the [lesson preview](docs/LIVE.md#lessons-from-saved-tasks) before choosing whether to share it once with your selected model.
+Open **My lessons** to preview a task, interest or note with lesson history. For the full **Lessons** window, select **Manage lesson evidence**. **Use last discussion…** lets you keep your own example, an open question and feedback you checked. Return to the same subject to [record a change of mind](docs/LIVE.md#follow-a-change-of-mind) or inspect **History** locally. Review the [lesson preview](docs/LIVE.md#lessons-from-saved-tasks) before choosing whether to share it once with your selected model.
 
 ## Watch a video or read together
 
@@ -79,7 +79,9 @@ After updating, reload Study Along in the browser's extensions manager, refresh 
 
 ## Start on this PC
 
-Double-click **Start Assistant.cmd**. The launcher starts the Windows client and idle worker. Local mode also starts loopback-only Ollama. A new installation defaults to local mode. Microphone and window capture start off.
+Double-click **[Start Assistant.cmd](Start%20Assistant.cmd)** for the [Luna study room](docs/LIVE.md#luna-study-room). Type a question or choose a listening mode and click the microphone. **My lessons** opens your subjects. **Usage** shows ChatGPT request counters for this desktop session. On a new checkout, install the optional Electron window once with `npm --prefix desktop ci`. Without it the launcher opens the classic controls. **[Start Classic.cmd](Start%20Classic.cmd)** always opens the original interface.
+
+The launcher starts the Windows client and idle worker. Local mode also starts loopback-only Ollama. A new installation defaults to local mode. Microphone and window capture start off.
 
 - “Find my notes about filming seasonal changes” searches saved memories and configured legacy notes. Or describe a project and ask “Did I have a similar idea?” Then “Read the first result” opens the match in the conversation.
 - “Save that as a video idea” uses the recent conversation. “Give me a briefing” collects recent work, suggestions, interests and study topics. After saving an interest, “Start learning that” asks to add it to the study agenda.

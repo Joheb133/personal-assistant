@@ -168,6 +168,7 @@ class Client:
         self.text_chat = text_chat
         self.warmup = VoiceWarmup()
         self.session = LiveSession(excluded)
+        self.running_turn = None
         self.conversation = Conversation(service)
         self.context = DesktopContext(self)
         self.capture_frames = True
@@ -1624,6 +1625,7 @@ class Client:
 
     def run(self, action, source):
         turn = self.session.turn
+        self.running_turn = turn
 
         def work():
             try:
@@ -2508,6 +2510,7 @@ class Client:
             ):
                 continue
             if isinstance(part, Exception):
+                self.running_turn = None
                 self.speaker.cancel()
                 self.status.set(f"{str(part)[:110]}")
                 if (
@@ -2527,6 +2530,7 @@ class Client:
                 # Offline diagnostics can arrive without an active submission.
                 continue
             elif part is None:
+                self.running_turn = None
                 self.voice_submission = None
                 if action == "Discuss" and not self.control_reply:
                     self.remember_discussion(self.reply)
@@ -2574,6 +2578,7 @@ class Client:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--workspace", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--model", help="Local Ollama model for Discuss")
     parser.add_argument(
         "--plan", action="store_true", help="Use the selected ChatGPT plan model"
@@ -2605,8 +2610,15 @@ def main():
         os.getenv("AI_TEACHER_DB_PATH", DEFAULT_DB),
         watch=True,
     )
+    factory = Client
+    if args.workspace:
+        from .workspace import Workspace
+
+        factory = Workspace
     root = tk.Tk()
-    Client(
+    if args.workspace:
+        root.withdraw()
+    factory(
         root,
         service,
         chat,

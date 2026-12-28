@@ -1,0 +1,424 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Luna · Study room</title>
+    <link rel="stylesheet" href="base.css" />
+    <link rel="stylesheet" href="room.css" />
+    <script defer src="room.js"></script>
+  </head>
+  <body>
+    <div id="shell">
+      <header class="titlebar">
+        <div class="brand">
+          <img src="mark.svg" alt="" /><b>Luna</b
+          ><button
+            class="icon"
+            id="collapse"
+            data-icon="panel-left"
+            aria-label="Toggle navigation"
+            title="Toggle navigation"
+          ></button>
+        </div>
+        <div class="barTools">
+          <h1 id="pageTitle">Study room</h1>
+          <button id="searchTop" class="searchTop" data-icon="search">
+            Search lessons<kbd>Ctrl K</kbd>
+          </button>
+          <span id="practice" class="badge" hidden>Temporary vault</span>
+          <button id="pause" data-icon="circle-pause" title="Clear this session and stop capture">
+            Pause all <kbd>Esc</kbd>
+          </button>
+          <button
+            class="icon"
+            id="tools"
+            data-icon="panel-right"
+            aria-label="Toggle session panel"
+            title="Toggle session panel"
+          ></button>
+        </div>
+      </header>
+      <aside id="rail">
+        <button class="primary new" id="new" data-icon="plus" title="New session (Ctrl+N)">
+          New session
+        </button>
+        <nav aria-label="Workspace">
+          <button data-page="home" data-icon="orbit" aria-current="page">Study room</button>
+          <button data-page="lessons" data-icon="library-big">My lessons</button>
+          <button data-page="usage" data-icon="chart-no-axes-column">Usage</button>
+        </nav>
+        <div class="divide"></div>
+        <h2 class="eyebrow">Tools</h2>
+        <nav aria-label="Tools">
+          <button data-page="course" data-icon="monitor-play">Study Along</button>
+          <button data-mode="Save" data-icon="notebook-pen">Save a note</button>
+          <button data-mode="Find" data-icon="search">Find in vault</button>
+          <button id="briefing" data-icon="list-checks">Daily briefing</button>
+        </nav>
+        <div id="timeline" hidden>
+          <div class="divide"></div>
+          <h2 class="eyebrow">This session</h2>
+          <nav id="timelineItems" aria-label="Jump to question"></nav>
+        </div>
+        <div class="railEnd">
+          <nav aria-label="Options">
+            <button data-page="settings" data-icon="settings-2">Settings</button>
+            <button data-classic="advanced" data-icon="panels-top-left">
+              Classic controls<span data-icon="arrow-up-right"></span>
+            </button>
+          </nav>
+          <div class="local"><i class="dot"></i><span id="connection">Connecting…</span></div>
+        </div>
+      </aside>
+      <main>
+        <section id="home" class="page">
+          <div id="scroll">
+            <div class="inner">
+              <section id="welcome">
+                <div id="hero">
+                  <h2>What are we<br />learning today?</h2>
+                </div>
+                <div class="row heading">
+                  <h3>Explore a topic</h3>
+                  <button id="shuffle" class="quiet" data-icon="shuffle">Shuffle</button>
+                </div>
+                <div id="topics"></div>
+              </section>
+              <div id="messages" role="log" aria-label="Session conversation"></div>
+              <div id="waiting" hidden><i></i><i></i><i></i>Thinking</div>
+              <div class="notice" id="offer" hidden>
+                <span>Was this useful?</span><button data-feedback="accepted">Useful</button
+                ><button data-feedback="dismissed">Dismiss</button>
+              </div>
+              <div class="notice" id="weekly" hidden>
+                <span></span><button data-weekly="continue">Continue</button
+                ><button data-weekly="later">Later</button
+                ><button data-weekly="drop">Drop reminder</button>
+              </div>
+            </div>
+          </div>
+          <div id="composeArea" class="inner">
+            <div class="notice" id="side" hidden>
+              <p></p>
+              <button id="backAnswer">Back to answer</button><button id="dismissSide">Dismiss</button>
+            </div>
+            <div class="notice" id="work" hidden>
+              <span></span><button data-classic="work">Details</button
+              ><button id="cancelWork">Cancel task</button>
+            </div>
+            <div class="row" id="playback" hidden>
+              <span id="playStatus"></span>
+              <button
+                data-play="pause"
+                class="icon"
+                data-icon="pause"
+                title="Pause speech"
+                aria-label="Pause speech"
+              ></button>
+              <button
+                data-play="resume"
+                class="icon"
+                data-icon="play"
+                title="Resume speech"
+                aria-label="Resume speech"
+              ></button>
+              <button
+                data-play="last 1"
+                class="icon"
+                data-icon="rotate-ccw"
+                title="Repeat last phrase"
+                aria-label="Repeat last phrase"
+              ></button>
+              <button
+                data-play="all"
+                class="icon"
+                data-icon="list-end"
+                title="Read the rest"
+                aria-label="Read the rest"
+              ></button>
+            </div>
+            <section id="spoken" class="composer" hidden>
+              <label for="draft">Voice draft · microphone off</label>
+              <textarea id="draft" rows="3"></textarea>
+              <div class="row">
+                <button id="discard">Discard</button><button id="append">Continue speaking</button
+                ><button class="primary" id="submitDraft">Send</button>
+              </div>
+            </section>
+            <div id="composer" class="composer">
+              <div class="row" id="modeBar" hidden>
+                <span id="modeTitle"></span>
+                <select id="kind" aria-label="Save as">
+                  <option value="note">Note</option>
+                  <option value="interest">Interest</option>
+                  <option value="task">Task</option>
+                </select>
+                <button
+                  class="icon"
+                  data-icon="x"
+                  data-mode="Discuss"
+                  aria-label="Return to discussion"
+                ></button>
+              </div>
+              <textarea
+                rows="1"
+                id="question"
+                aria-label="Your question"
+                placeholder="Ask Luna anything…"
+              ></textarea>
+              <div class="row composerTools">
+                <button
+                  class="icon"
+                  id="actions"
+                  data-icon="plus"
+                  aria-label="More actions"
+                  title="More actions"
+                  aria-expanded="false"
+                ></button>
+                <button id="model" data-icon="sparkles" title="Model settings">
+                  <span>Connecting</span><i data-icon="chevron-down"></i>
+                </button>
+                <button
+                  id="withNotes"
+                  class="badge"
+                  data-icon="notebook"
+                  title="Remove related notes"
+                  hidden
+                >
+                  Notes <i data-icon="x"></i>
+                </button>
+                <div class="stretch"></div>
+                <button id="stop" data-icon="square" hidden>Interrupt</button>
+                <button
+                  id="quickVoice"
+                  class="icon"
+                  data-icon="audio-lines"
+                  aria-label="Toggle microphone"
+                  title="Toggle microphone"
+                ></button>
+                <button
+                  id="send"
+                  class="primary icon"
+                  data-icon="arrow-up"
+                  aria-label="Send"
+                  title="Send (Enter)"
+                ></button>
+              </div>
+              <div id="actionList" class="floating" hidden>
+                <button id="include" data-icon="notebook">Include related notes</button>
+                <button data-mode="Save" data-icon="notebook-pen">Save to vault</button>
+                <button data-mode="Find" data-icon="search">Find in vault</button>
+                <button data-classic="lessons" data-icon="book-marked">Review lesson evidence</button>
+              </div>
+            </div>
+            <div class="footline">
+              <span id="disclosure"></span><span id="shortcuts">Shift + Enter for a new line</span>
+            </div>
+          </div>
+        </section>
+        <section id="lessons" class="page subpage" hidden>
+          <div class="inner">
+            <h2>My lessons</h2>
+            <p>Pick up a saved subject. Review the details before sharing them with your tutor.</p>
+            <label class="search" data-icon="search"
+              ><input
+                type="search"
+                id="query"
+                placeholder="Search saved subjects"
+                maxlength="200"
+                aria-label="Search saved subjects"
+            /></label>
+            <div class="row tabs" id="categories">
+              <button data-kind="task" aria-pressed="true">Tasks</button
+              ><button data-kind="interest">Interests</button><button data-kind="note">Notes</button>
+            </div>
+            <div id="subjects"></div>
+            <button class="subtle" data-classic="lessons" data-icon="book-marked">
+              Manage lesson evidence
+            </button>
+          </div>
+        </section>
+        <section id="usage" class="page subpage" hidden>
+          <div class="inner">
+            <h2>Session usage</h2>
+            <p id="usageHelp"></p>
+            <div class="stats" id="totals"></div>
+            <div class="row heading">
+              <h3>Model requests</h3>
+              <button class="subtle" id="copyUsage" data-icon="copy">Copy counters</button>
+            </div>
+            <div id="requests"></div>
+            <p id="quota"></p>
+            <button id="usageNative" class="subtle" data-classic="usage" data-icon="external-link">
+              Manage plan usage
+            </button>
+          </div>
+        </section>
+        <section id="course" class="page subpage" hidden>
+          <div class="inner">
+            <h2>Study Along</h2>
+            <p>Watch a course or read an article with Luna in Chrome or Edge.</p>
+            <ol class="guide">
+              <li>
+                <b>Invite Luna into one tab</b>
+                <p>
+                  Open your lesson, turn captions on and press <kbd>Alt + Shift + J</kbd>. Check the
+                  title, then choose Follow along.
+                </p>
+              </li>
+              <li>
+                <b>Ask a question out loud</b>
+                <p>
+                  Use headphones. In the browser panel, turn on Read aloud and choose Hands-free. Try
+                  “Why does that work?”
+                </p>
+              </li>
+              <li>
+                <b>Try what you learned</b>
+                <p>
+                  Say “Quiz me on this part”, then “My answer is…” and explain it. Say “Back to the
+                  lesson” to resume.
+                </p>
+              </li>
+            </ol>
+            <div class="info" data-icon="shield-check">
+              The browser manages its own microphone and session. The desktop cannot see your tabs. Stop
+              the invitation in Study Along.
+            </div>
+            <details>
+              <summary>First-time setup</summary>
+              <p>
+                Run Set up Study Along.cmd from this project, review the paths and type USE to register
+                this copy. In your browser’s extensions page, enable Developer mode, select Load unpacked
+                and choose this project’s browser folder.
+              </p>
+            </details>
+          </div>
+        </section>
+        <section id="settings" class="page subpage" hidden>
+          <div class="inner">
+            <h2>Settings</h2>
+            <p>Choose how Luna listens, responds and uses your notes.</p>
+            <h3>Discussion</h3>
+            <div class="group">
+              <button class="setting" id="models" data-icon="sparkles">
+                <span>Assistant models<small id="modelName"></small></span
+                ><i data-icon="arrow-up-right"></i>
+              </button>
+              <button class="setting" data-classic="audio" data-icon="headphones">
+                <span>Audio settings<small>Microphone, speakers, voice and recognition</small></span
+                ><i data-icon="arrow-up-right"></i>
+              </button>
+              <button class="setting" data-classic="lessons" data-icon="book-marked">
+                <span>Learning history<small>Review, correct or withdraw saved explanations</small></span
+                ><i data-icon="arrow-up-right"></i>
+              </button>
+            </div>
+            <h3>Privacy</h3>
+            <div class="group">
+              <label class="setting" data-icon="notebook"
+                ><span>Include related notes<small id="memoryHelp"></small></span
+                ><input id="related" type="checkbox" class="switch"
+              /></label>
+              <button class="setting" id="privacy" data-icon="circle-pause">
+                <span>Pause all<small>Stop capture and clear this conversation · Esc</small></span>
+              </button>
+            </div>
+            <p>
+              Session usage stays visible until you close the app. Saved notes and confirmed reviews stay
+              in your local vault.
+            </p>
+          </div>
+        </section>
+        <p id="status" role="status" hidden></p>
+      </main>
+      <aside id="session">
+        <div class="row">
+          <h3>Voice</h3>
+          <button
+            class="icon"
+            data-classic="audio"
+            data-icon="sliders-horizontal"
+            aria-label="Audio settings"
+            title="Audio settings"
+          ></button>
+        </div>
+        <button id="orb" aria-label="Start listening" aria-pressed="false">
+          <span data-icon="mic"></span>
+        </button>
+        <b id="micStatus">Microphone off</b>
+        <label id="selectVoice"
+          ><select id="voiceMode" aria-label="Listening mode">
+            <option value="chat">Hands-free</option>
+            <option value="wake">Hey Jarvis</option>
+            <option value="conversation">Jarvis + follow-ups</option></select
+          ><span data-icon="chevron-down"></span
+        ></label>
+        <label class="option" data-icon="volume-2"
+          >Read aloud<input type="checkbox" id="speak" class="switch"
+        /></label>
+        <label class="option" data-icon="text-cursor-input"
+          >Review speech<input type="checkbox" id="review" class="switch"
+        /></label>
+        <div class="divide"></div>
+        <div class="row">
+          <h3>Session usage</h3>
+          <button
+            class="icon"
+            data-page="usage"
+            data-icon="arrow-up-right"
+            title="Usage details"
+            aria-label="Usage details"
+          ></button>
+        </div>
+        <div id="meter">
+          <div class="total"><strong id="tokens">0</strong><span>tokens</span></div>
+          <div id="split"><i></i><i></i></div>
+          <dl>
+            <dt>Input</dt>
+            <dd id="input">0</dd>
+            <dt>Output</dt>
+            <dd id="output">0</dd>
+            <dt>Cached input</dt>
+            <dd id="cached">0</dd>
+          </dl>
+        </div>
+        <p id="limits"></p>
+        <div class="railEnd">
+          <div class="tip">
+            <span data-icon="lightbulb"></span>
+            <div>
+              <b>Voice tip</b>
+              <p id="tip">
+                Say “Let me think out loud” to pause between thoughts. Say “I’m done, go ahead” to send.
+              </p>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </div>
+    <dialog id="lesson">
+      <div class="row">
+        <h3>Review lesson</h3>
+        <button class="icon" data-icon="x" data-close="lesson" aria-label="Close preview"></button>
+      </div>
+      <div id="material"></div>
+      <label class="option" id="sharing"><input type="checkbox" id="share" /><span></span></label>
+      <label class="option"><input type="checkbox" id="questions" />Include a practice question</label>
+      <p>Starting adds this subject to your study agenda. No grade is recorded.</p>
+      <button class="primary" id="begin">Start lesson</button>
+    </dialog>
+    <dialog id="fresh">
+      <h3>Start a new session?</h3>
+      <p>
+        This clears the current conversation and drafts and turns off the microphone. Saved notes and
+        usage counters stay in place.
+      </p>
+      <div class="row">
+        <button class="subtle" data-close="fresh">Cancel</button
+        ><button class="primary" id="confirmNew">Start new session</button>
+      </div>
+    </dialog>
+  </body>
+</html>

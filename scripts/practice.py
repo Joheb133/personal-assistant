@@ -36,7 +36,7 @@ def main():
                 task["ref"], "defer", until=(now() - timedelta(minutes=5)).isoformat()
             )
         subprocess.run(
-            [sys.executable, "-m", "brain.desktop"],
+            [sys.executable, "-m", "brain.desktop", "--workspace"],
             env=dict(
                 os.environ,
                 AI_TEACHER_DB_PATH=str(db),

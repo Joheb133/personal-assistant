@@ -120,6 +120,12 @@ Simple rules can miss paraphrases or misread a confidence statement. Keep labels
 
 **Hold unfinished speech locally · 28 December 2026.** The desktop and Study Along share one bounded [spoken draft](LIVE.md#thinking-aloud). A fixed silence threshold alone split a printing-press analogy at each tested pause. Explicit hold and send commands work across complete sentences. A few wording rules handle unfinished clauses automatically. This keeps short controls responsive and avoids sending fragments to a separate model. The rules can misread a pause. A quiet timeout moves unfinished text to review and disarms the microphone. Changing the source discards the draft, and an expired approval must be requested again.
 
+## 15. Share the Windows teaching session across two views
+
+**28 December 2026.** The [study room](LIVE.md#luna-study-room) uses Electron for layout, voice controls and live counters. A Python controller still owns the vault, provider credentials, speech and one-use reviews. Keeping the same controller lets specialist windows use the existing consent checks. The cost is a Chromium runtime and a hidden Tk window. The classic launcher remains usable without Node or Electron.
+
+The sandboxed renderer loads bundled assets from an allowlist, has no direct Node or network access and uses a narrow preload interface. The host resolves short-lived lesson selections locally. A speech decision requires the current proposal to become visible in a focused room or the classic review. No HTTP listener or new browser registration is needed. Revisit the split if maintaining hidden widgets starts to constrain the teaching workflow.
+
 ## Maintaining the record
 
 When a choice changes, add the reason, alternatives considered, evidence and consequences. Mark the earlier entry as superseded and link to its replacement. Keep experimental results and open checks in [status](STATUS.md). Record a proposal as tentative until it has actually been adopted.

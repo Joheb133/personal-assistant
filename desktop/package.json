@@ -1,0 +1,19 @@
+{
+  "name": "luna-study-room",
+  "private": true,
+  "version": "0.1.0",
+  "main": "main.cjs",
+  "scripts": {
+    "postinstall": "node -e \"require('electron')\"",
+    "test": "node smoke.cjs"
+  },
+  "description": "Windows teaching workspace for the personal assistant",
+  "dependencies": {
+    "@fontsource-variable/inter": "6.0.1",
+    "electron": "45.8.2",
+    "lucide-static": "1.96.0"
+  },
+  "devDependencies": {
+    "playwright-core": "1.66.1"
+  }
+}

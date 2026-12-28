@@ -8,17 +8,13 @@
   <body>
     <header>
       <div class="brand">
-        <svg
-          viewBox="0 0 32 32"
-          width="30"
-          height="30"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2.5"
-          stroke-linecap="round"
-        >
-          <path d="M4 13v6M10 6v20M16 10v12M22 4v24M28 13v6" /></svg
-        >Study Along
+        <svg width="30" height="30" aria-hidden="true" viewBox="0 0 42 42">
+          <defs><linearGradient id="l" x2=".8" y2="1"><stop stop-color="#f0e2ff"/><stop offset=".46" stop-color="#b69aff"/><stop offset="1" stop-color="#846aff"/></linearGradient></defs>
+          <path fill="url(#l)" d="M25 3a18 18 0 1 0 14 22C26 35 9 18 25 3Z"/>
+          <path fill="#d3baff" d="M31 3c1.4 6 2 6.6 8 8-6 1.4-6.6 2-8 8-1.4-6-2-6.6-8-8 6-1.4 6.6-2 8-8Z"/>
+          <circle cx="23" cy="21" r="1.7" fill="#ece3ff"/>
+        </svg>
+        Study Along
       </div>
       <button id="end" hidden>Stop</button>
     </header>
@@ -111,10 +107,7 @@
           </select>
           <label><input type="checkbox" id="speak" /> Read aloud</label>
         </div>
-        <div id="answer" role="log">
-          Pause or scrub to a moment, then ask about it. You can also ask by
-          voice with Alt + Shift + Q.
-        </div>
+        <div id="answer" role="log">Pause or scrub to a moment, then ask about it. Press Alt + Shift + Q to ask by voice.</div>
         <small id="context"></small>
         <div id="quickHere" hidden>
           <button id="quizHere">Quiz me on this part</button>
@@ -179,19 +172,6 @@
           </div>
           <p id="guidedStatus" role="status"></p>
         </section>
-        <div class="row">
-          <button id="speechPause">Pause speech</button>
-          <button id="speechResume">Resume / next</button>
-          <button id="speechAll">Read rest</button>
-          <button id="speechRestart">Restart</button>
-          <button id="speechLast">Repeat last</button>
-          <label>Feedback
-            <select id="waitingCue">
-              <option value="off">Off</option>
-              <option value="tone">Tone</option>
-            </select>
-          </label>
-        </div>
         <small id="speechStatus" role="status"></small>
         <div id="sideCard" class="card" hidden>
           <div id="sideText" class="taskText" role="status"></div>
@@ -206,7 +186,25 @@
             <button id="cancelWork">Cancel task</button>
           </div>
         </details>
-        <div class="row"><button id="takeT3">Take this to T3</button></div>
+        <div class="row extras">
+          <details id="playback">
+            <summary>Playback controls</summary>
+            <div class="row">
+              <button id="speechPause">Pause speech</button>
+              <button id="speechResume">Resume / next</button>
+              <button id="speechAll">Read rest</button>
+              <button id="speechRestart">Restart</button>
+              <button id="speechLast">Repeat last</button>
+              <label>Feedback
+                <select id="waitingCue">
+                  <option value="off">Off</option>
+                  <option value="tone">Tone</option>
+                </select>
+              </label>
+            </div>
+          </details>
+          <button id="takeT3">Take this to T3</button>
+        </div>
         <div id="transfer" class="card" hidden>
           <strong>Review the last completed question</strong>
           <p>Remove anything private. Copying uses your system clipboard.
@@ -243,12 +241,6 @@
       <p id="status" role="status">No capture yet</p>
       <section id="input" hidden>
         <small id="provider"></small>
-        <details id="planUsage" hidden>
-          <summary id="usageSummary" style="white-space: pre-line"></summary>
-          <small>Input / cached input / output / reasoning tokens. Cached and reasoning counts are subsets. -- means unreported.</small>
-          <div id="usageRows" style="white-space: pre-line; max-height: 12em; overflow: auto"></div>
-        </details>
-        <a id="usage" href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer" hidden>Manage usage</a>
         <div class="row">
           <select id="listening" aria-label="Microphone mode">
             <option value="off">Push to talk</option>
@@ -257,6 +249,66 @@
             <option value="chat">Hands-free · mic on</option>
           </select>
           <small id="micState" role="status">Microphone off</small>
+        </div>
+        <div id="micInput" hidden>
+          <small id="micName"></small>
+          <meter id="micLevel" min="0" max="100" value="0" aria-label="Microphone input level"></meter>
+        </div>
+        <details id="voiceHelp">
+          <summary>Voice tips · Ctrl + Shift + M stops the mic</summary>
+          <small
+            >Use headphones. Follow-ups last 30 seconds. Say “Let me think out loud” to hold a draft, then “I'm done, go ahead” or “Discard that draft”. Ctrl+Shift+M stops the mic.</small
+          >
+        </details>
+        <label
+          ><input id="reviewSpeech" type="checkbox" /> Review speech before
+          sending</label
+        >
+        <small id="heard" role="status" hidden></small>
+        <div class="card" id="review" hidden>
+          <label for="heardText" id="heardAt">I heard…</label>
+          <textarea
+            id="heardText"
+            rows="2"
+            autocomplete="off"
+            spellcheck="false"
+            aria-describedby="reviewNote"
+          ></textarea>
+          <small id="reviewNote"
+            >Mic off. Edit before sending. Moving away discards this
+            draft.</small
+          >
+          <div class="row">
+            <button id="submitHeard" class="primary">Send ↵</button>
+            <button id="appendHeard">Continue speaking</button>
+            <button id="discardHeard">Discard</button>
+          </div>
+        </div>
+        <textarea
+          id="question"
+          rows="2"
+          placeholder="What does that mean?"
+          aria-label="Ask about this moment"
+        ></textarea>
+        <div class="row">
+          <button id="mic">Speak</button><button id="cancel">Interrupt</button
+          ><button class="primary" id="ask">Ask ↵</button>
+        </div>
+        <div class="row">
+          <button id="sideQuestion">Side question</button>
+          <button id="think">Think in background</button>
+          <button id="pair" hidden>Brief + detail (2 calls)</button>
+          <button id="lookup" hidden>Research…</button>
+        </div>
+        <small>These use your question without a new frame or passage. Background tasks use the main model and stay in this session.</small>
+        <div id="reviewLookup" class="card" hidden>
+          <label for="lookupTopic">Review Wikipedia search</label>
+          <textarea id="lookupTopic" rows="2" maxlength="240" autocomplete="off"></textarea>
+          <small id="lookupNotice"></small>
+          <div class="row">
+            <button id="sendLookup">Search Wikipedia</button>
+            <button id="discardLookup">Cancel</button>
+          </div>
         </div>
         <details id="audioSettings" class="card">
           <summary>Audio settings</summary>
@@ -285,63 +337,12 @@
           </div>
           <small id="audioStatus" role="status"></small>
         </details>
-        <div id="micInput" hidden>
-          <small id="micName"></small>
-          <meter id="micLevel" min="0" max="100" value="0" aria-label="Microphone input level"></meter>
-        </div>
-        <small
-          >Use headphones. Follow-ups last 30 seconds. Say “Let me think out loud” to hold a draft, then “I'm done, go ahead” or “Discard that draft”. Ctrl+Shift+M stops the mic.</small
-        >
-        <label
-          ><input id="reviewSpeech" type="checkbox" /> Review speech before
-          sending</label
-        >
-        <small id="heard" role="status" hidden></small>
-        <div class="card" id="review" hidden>
-          <label for="heardText" id="heardAt">I heard…</label>
-          <textarea
-            id="heardText"
-            rows="2"
-            autocomplete="off"
-            spellcheck="false"
-            aria-describedby="reviewNote"
-          ></textarea>
-          <small id="reviewNote"
-            >Mic off. Edit before sending. Moving away discards this
-            draft.</small
-          >
-          <div class="row">
-            <button id="submitHeard" class="primary">Send ↵</button>
-            <button id="appendHeard">Continue speaking</button>
-            <button id="discardHeard">Discard</button>
-          </div>
-        </div>
-        <textarea
-          id="question"
-          rows="3"
-          placeholder="What does that mean?"
-          aria-label="Ask about this moment"
-        ></textarea>
-        <div class="row">
-          <button id="mic">Speak</button><button id="cancel">Interrupt</button
-          ><button class="primary" id="ask">Ask ↵</button>
-        </div>
-        <div class="row">
-          <button id="sideQuestion">Side question</button>
-          <button id="think">Think in background</button>
-          <button id="pair" hidden>Brief + detail (2 calls)</button>
-          <button id="lookup" hidden>Research…</button>
-        </div>
-        <small>These use your question without a new frame or passage. Background tasks use the main model and stay in this session.</small>
-        <div id="reviewLookup" class="card" hidden>
-          <label for="lookupTopic">Review Wikipedia search</label>
-          <textarea id="lookupTopic" rows="2" maxlength="240" autocomplete="off"></textarea>
-          <small id="lookupNotice"></small>
-          <div class="row">
-            <button id="sendLookup">Search Wikipedia</button>
-            <button id="discardLookup">Cancel</button>
-          </div>
-        </div>
+        <details id="planUsage" hidden>
+          <summary id="usageSummary" style="white-space: pre-line"></summary>
+          <small>Input / cached input / output / reasoning tokens. Cached and reasoning counts are subsets. -- means unreported.</small>
+          <div id="usageRows" style="white-space: pre-line; max-height: 12em; overflow: auto"></div>
+        </details>
+        <a id="usage" href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer" hidden>Manage usage</a>
         <details id="options">
           <summary>More options</summary>
           <label><input id="preload" type="checkbox" /> Preload the text model on speech</label>

@@ -1,0 +1,36 @@
+"use strict";
+const { contextBridge, ipcRenderer } = require("electron");
+
+// No process, arbitrary IPC, filesystem, device or URL access in the renderer.
+const commands = new Set([
+  "ready",
+  "send",
+  "pause",
+  "interrupt",
+  "microphone",
+  "speak",
+  "review",
+  "notes",
+  "draft",
+  "playback",
+  "library",
+  "preview",
+  "begin",
+  "classic",
+  "models",
+  "shown",
+  "briefing",
+  "dismissSide",
+  "feedback",
+  "weekly",
+  "background",
+  "forgetPreview",
+]);
+contextBridge.exposeInMainWorld("room", {
+  onEvent: (receive) => {
+    ipcRenderer.on("room:event", (_, packet) => receive(packet));
+  },
+  perform: (action, data = {}) => {
+    if (commands.has(action)) ipcRenderer.send("room:action", { action, data });
+  },
+});
