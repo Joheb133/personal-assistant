@@ -12,17 +12,22 @@ const clock = (seconds) =>
     .join(":");
 const tabId = Number(location.hash.slice(1));
 const source = chrome.tabs.connect(tabId, { name: "study" });
+const upgradeNotice = "Update the local Study Along host, reload the extension and start a fresh invitation.";
 let info,
   host,
+  connectTimer,
   session,
   saved,
   playing,
   closed = false,
-  busy = false,
-  request = 0,
+  serial = 0,
+  commandId = 0,
+  playerRequest = null,
+  submission = null,
+  visibleReview = null,
+  answerId = null,
   question = "";
-let frameOption = "auto",
-  pos = 0,
+let pos = 0,
   epoch = 0;
 let transcript = [];
 let point = null;
@@ -37,24 +42,28 @@ function renderExperiment(value, expand = true) {
   $("experimentSources").textContent =
     offer?.sources.map((s) => s.title + " — " + s.excerpt).join("\n") || "";
 }
+function generateFromCard(event, card) {
+  cancel();
+  answerId = ++serial;
+  if (info.kind === "video") control("pause");
+  $("answer").textContent = "";
+  $(card).open = false;
+  post({ ...event, request: answerId, epoch });
+}
 function experimentAction(action) {
   if (!offer) return show("Find an experiment first.");
+  const event = { op: "experiment_action", id: offer.suggestion_id, action };
   if (action === "develop") {
-    cancel();
-    busy = true;
-    if (info.kind === "video") control("pause");
-    $("answer").textContent = "";
-    $("experimentCard").open = false;
     show("Developing a draft…");
+    return generateFromCard(event, "experimentCard");
   }
-  post({ op: "experiment_action", id: offer.suggestion_id, action });
+  post(event);
 }
 $("experiment").onclick = () => post({ op: "experiment" });
 $("develop").onclick = () => experimentAction("develop");
 $("accept").onclick = () => experimentAction("accepted");
 $("reject").onclick = () => experimentAction("dismissed");
-let priorMode = "follow",
-  teaching = false;
+let priorMode = "follow";
 function renderDetour(pin, mode) {
   $("detour").hidden = !pin;
   if (pin) {
@@ -70,6 +79,7 @@ function renderDetour(pin, mode) {
   }
 }
 $("mode").onchange = () => {
+  dismissReview();
   if ($("mode").value !== "teach") priorMode = $("mode").value;
 };
 function backToLesson() {
@@ -105,26 +115,15 @@ function renderPoint(value, expand = false) {
 }
 function questionAction(action) {
   if (!point) return show("No question to revisit.");
-  if (action === "practice") {
-    cancel();
-    busy = true;
-    if (info.kind === "video") control("pause");
-    $("answer").textContent = "";
-    $("point").open = false;
-  }
-  post({ op: "question_action", action, id: point.id });
+  const event = { op: "question_action", action, id: point.id };
+  if (action === "practice") return generateFromCard(event, "point");
+  post(event);
 }
 function revisit() {
   if (!point || $("revisit").hidden)
     return show("No matching position available.");
   cancel();
-  source.postMessage({
-    op: "control",
-    action: "revisit",
-    at: Math.max(0, point.at - 5),
-    anchor: point.anchor,
-    id: point.id,
-  });
+  control("revisit", Math.max(0, point.at - 5), point.anchor, { id: point.id });
 }
 $("revisit").onclick = revisit;
 $("pin").onclick = () => questionAction("open");
@@ -136,8 +135,48 @@ $("paste").oninput = () => {
     ? transcript.length + " timed passages · session only"
     : "No timed passages found";
 };
+function takeFrame() {
+  const choice = $("evidence").value || "auto";
+  if (saved?.planModel) {
+    $("evidence").value = "text";
+    return choice === "auto" ? "text" : choice;
+  }
+  if (choice === "previous") $("evidence").value = "auto";
+  return choice;
+}
+function retireSubmission() {
+  submission = visibleReview = null;
+}
 function post(event) {
   if (!closed && session) {
+    // Supersede queued recognition immediately, including an onset that
+    // hasn't reached this panel yet. Samples and display receipts are passive.
+    if (!["sample", "audio", "review_shown"].includes(event.op)) {
+      // A seek caused by a return to the lesson cancels the answer while
+      // the matching player command is still waiting for its destination.
+      if (event.op !== "cancel") playerRequest = null;
+      event = { ...event, commandId: ++commandId };
+      if (event.op === "mic_mode" || event.op === "dictate") {
+        listenerId = commandId;
+        lastMicSignal = 0;
+      } else if (micMode === "once") micOff();
+      else if (recordingMoment) {
+        // Only the listener knows whether recognition opened a follow-up
+        // window. Don't promise wake-only listening while it is finishing.
+        if (micMode === "conversation" && !recordingMoment.follow)
+          $("micState").textContent = "Mic on";
+        else showMicIdle(recordingMoment.follow);
+      }
+      recordingMoment = null;
+      if (reviewMoment) clearHeard();
+      // Arming the microphone can accompany an answer to a prompt. A
+      // separate panel command replaces the prompt, even on failure.
+      if (!["mic_mode", "dictate", "ask", "cancel"].includes(event.op) &&
+          !(event.op === "coordinate" && event.action === "interpret")) {
+        retireSubmission();
+        takeFrame();
+      }
+    }
     try {
       host.postMessage({ ...event, session });
     } catch {
@@ -151,9 +190,11 @@ function finish(text, action = "stop") {
   post({ op: action });
   if (closed) return;
   closed = true;
+  clearTimeout(connectTimer);
+  if (!session) host?.disconnect();
   clearTasks();
   globalThis.studyHandoff?.clear();
-  confirmedMoment = recordingMoment = null;
+  recordingMoment = null;
   clearHeard();
   clearVocabulary();
   source.disconnect();
@@ -171,17 +212,22 @@ function finish(text, action = "stop") {
   $("paste").value = "";
   show(text);
 }
-function cancel({ replace = false, tasks = false } = {}) {
-  pendingInterpret = null;
+function cancel({ replace = false, tasks = false, id } = {}) {
+  retireSubmission();
+  if (!replace) takeFrame();
   clearSide();
   if (tasks) clearTasks();
-  confirmedMoment = null;
-  request++;
-  busy = false;
-  post({ op: "cancel", replace, tasks });
+  answerId = null;
+  post({ op: "cancel", replace, tasks, id });
 }
-function control(action, at, anchor) {
-  source.postMessage({ op: "control", action, at, anchor });
+function dismissReview() {
+  // Panel-only actions need to retire the prompt without stopping playback.
+  post({ op: "dismiss_review" });
+}
+function control(action, at, anchor, fields = {}) {
+  if (closed || !session) return;
+  playerRequest = ++serial;
+  source.postMessage({ op: "control", action, at, anchor, ...fields, controlId: playerRequest });
 }
 function listMarks() {
   const marks = saved.bookmarks;
@@ -191,14 +237,53 @@ function listMarks() {
   );
   if (marks.length) $("bookmarks").selectedIndex = marks.length - 1;
 }
+const dictatePrompt = "Microphone on · speak once · Interrupt to cancel";
+function micOff() {
+  micMode = "off";
+  $("listening").value = "off";
+  $("micInput").hidden = true;
+  $("micState").textContent = "Microphone off";
+  if ($("status").textContent === dictatePrompt) show("Microphone off");
+}
+function applyMicState(msg) {
+  // A status can cross a new request on the native port. Only update the
+  // same listener's indicator. Never consume a frame, review or transcript.
+  if (micMode === "off" || recordingMoment || msg.listenerId !== listenerId ||
+      !Number.isSafeInteger(msg.commandId) || msg.commandId < listenerId ||
+      msg.commandId > commandId) return;
+  if (msg.op === "audio_saved") return micOff();
+  if (!Number.isSafeInteger(msg.utterance) ||
+      (msg.utterance !== 0 && msg.utterance < lastUtterance)) return;
+  if (msg.key === "failed" && msg.mode === "off") micOff();
+  if (msg.key === "ready" && msg.mode === micMode &&
+      (msg.text === micMode || (micMode === "conversation" && msg.text === "follow")))
+    showMicIdle(msg.text === "follow");
+}
+function showMicIdle(follow) {
+  $("micState").textContent = {
+    wake: "Mic on - waiting for Hey Jarvis",
+    conversation: follow ? "Mic on · follow-ups (30s)" : "Waiting for Hey Jarvis",
+    chat: "Mic on - hands-free",
+    once: "Mic on - speak once",
+  }[micMode];
+}
 function setMic(mode) {
-  if (mode === "off") $("micInput").hidden = true;
-  $("listening").value = mode;
-  $("micState").textContent =
-    mode === "off" ? "Microphone off" : "Starting local microphone...";
+  if (closed || !session) return;
+  if (recordingMoment) takeFrame();
+  lastUtterance = 0;
+  if (mode === "off") micOff();
+  else {
+    if ($("status").textContent === dictatePrompt) show("Following");
+    micMode = mode;
+    $("listening").value = mode;
+    $("micState").textContent = "Starting local microphone...";
+  }
   post({ op: "mic_mode", mode });
 }
-$("listening").onchange = () => setMic($("listening").value);
+$("listening").onchange = () => {
+  if ($("listening").value === "off") dismissReview();
+  setMic($("listening").value);
+};
 $("audioSettings").ontoggle = () => {
   if ($("audioSettings").open) post({ op: "audio_options" });
 };
@@ -323,8 +408,11 @@ $("clearTerms").onclick = () => {
 };
 
 let reviewMoment = null,
-  confirmedMoment = null,
   recordingMoment = null,
+  micMode = "off",
+  listenerId = 0,
+  lastMicSignal = 0,
+  lastUtterance = 0,
   heardTimer;
 function clearHeard() {
   if (heardTimer) clearTimeout(heardTimer);
@@ -335,17 +423,19 @@ function clearHeard() {
   for (const key of ["ask", "mic", "listening"]) $(key).disabled = false;
 }
 function stopsListening(text) {
-  return /^(?:(?:jarvis|please)[, ]+)?(?:stop listening|microphone off)[.!?]*$/i.test(text);
+  return /^(?:(?:hey )?jarvis[, ]+)?(?:please[, ]+)?(?:(?:can|could|would|will) you (?:please )?)?(?:stop listening|microphone off)(?:,? please)?[.!?]*$/i.test(text);
 }
 function hear(msg) {
-  if (reviewMoment) return;
+  if (!recordingMoment || reviewMoment) return;
   clearHeard();
   const started = recordingMoment;
+  const preview = started.preview;
   recordingMoment = null;
   const text = msg.text.trim().slice(0, 1600);
-  if (!text) return;
+  if (!text) return dismissReview();
   if (stopsListening(text)) return ask(text);
-  if (started && (started.epoch !== epoch || started.chapter !== chapter)) {
+  if (started.epoch !== epoch || started.chapter !== chapter) {
+    dismissReview();
     show("The source changed. Please speak again.");
     return;
   }
@@ -356,11 +446,14 @@ function hear(msg) {
     $("heard").hidden = false;
     $("heard").textContent = "I heard “" + text + "”";
     heardTimer = setTimeout(clearHeard, 8000);
-    return ask(text);
+    return ask(text, null, preview);
   }
   setMic("off");
-  if (playing) return show("Pause the lesson and speak again.");
-  reviewMoment = { pos, epoch, chapter };
+  if (playing) {
+    dismissReview();
+    return show("Pause the lesson and speak again.");
+  }
+  reviewMoment = { pos, epoch, chapter, preview };
   $("heardAt").textContent =
     "I heard… · " +
     (info.kind === "video" ? clock(pos) : $("position").textContent);
@@ -372,10 +465,11 @@ function hear(msg) {
 }
 $("submitHeard").onclick = () => {
   const text = $("heardText").value.trim();
-  if (!reviewMoment || !text || closed) return;
+  if (!reviewMoment || closed) return;
+  if (!text) return dismissReview();
   const moment = reviewMoment;
   clearHeard();
-  ask(text, moment);
+  ask(text, moment, moment.preview);
 };
 $("heardText").onkeydown = (e) => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
@@ -388,11 +482,10 @@ $("discardHeard").onclick = () => {
   coordinate("empty");
   show("Voice draft discarded · mic off");
 };
-let pendingInterpret = null, serial = 0;
-function coordinate(action, query = "", id = 0) {
+function coordinate(action, query = "") {
   if (reviewMoment || closed) return;
   if (info.kind === "video" && playing && ["side", "read_aloud"].includes(action)) control("pause");
-  post({ op: "coordinate", action, query, epoch, id });
+  post({ op: "coordinate", action, query, epoch });
 }
 function clearSide() {
   $("sideCard").hidden = true;
@@ -404,7 +497,7 @@ function clearWork() {
   $("workLinks").replaceChildren();
 }
 function clearTasks() {
-  pendingInterpret = null;
+  retireSubmission();
   clearSide();
   clearWork();
   $("discardLookup").onclick();
@@ -418,7 +511,10 @@ function reviewLookup(query) {
     (saved.planModel ? "ChatGPT." : "the local model.") + " No lesson, notes or history are attached.";
   $("lookupTopic").focus();
 }
-$("lookup").onclick = () => reviewLookup($("question").value);
+$("lookup").onclick = () => {
+  dismissReview();
+  reviewLookup($("question").value);
+};
 $("discardLookup").onclick = () => {
   $("reviewLookup").hidden = true;
   $("lookupTopic").value = "";
@@ -474,12 +570,23 @@ function speechControl(phrase) {
     /^(?:repeat|replay|read) (?:the )?(?:part|bit|sentence|section) (?:about|on|with) .+$/,
   ].some((pattern) => pattern.test(command));
 }
-function ask(spoken, origin = null, ordinary = false) {
-  if (reviewMoment) return;
+function displayedReview() {
+  return !document.hidden && visibleReview && visibleReview.text === $("answer").textContent
+    ? visibleReview : null;
+}
+function acknowledgeReview() {
+  const shown = displayedReview();
+  if (shown) post({ op: "review_shown", epoch, review: shown.id });
+}
+function ask(spoken, origin = null, preview = null) {
+  if (closed || !session || reviewMoment) return;
   const isVoice = typeof spoken === "string";
   const submitted = (isVoice ? spoken : $("question").value).trim();
-  if (!submitted || closed) return;
-  pendingInterpret = null;
+  if (!submitted) return dismissReview();
+  const shown = displayedReview();
+  const review = shown && (!isVoice || preview === shown) ? shown.id : null;
+  retireSubmission();
+  const frame = takeFrame();
   if (stopsListening(submitted)) {
     // An explicit stop abandons the current review. Ordinary submissions
     // below replace the turn and can still answer a pending confirmation.
@@ -501,12 +608,31 @@ function ask(spoken, origin = null, ordinary = false) {
   }
   // Let the shared host decide whether this is an aside before interrupting
   // the primary stream, changing its question or requesting page evidence.
-  if (!ordinary && saved?.coordination) {
-    pendingInterpret = { id: ++serial, submitted, isVoice, origin };
-    return coordinate("interpret", submitted, serial);
+  const id = ++serial;
+  const mode = $("mode").value || "follow";
+  submission = {
+    id, submitted, isVoice, origin, phrase, review, epoch, mode, frame,
+    previousMode: mode === "teach" ? priorMode : mode, phase: "interpret",
+  };
+  post({ op: "coordinate", action: "interpret", query: submitted, epoch, id, mode, review });
+}
+function sendQuestion(turn, details) {
+  answerId = turn.id;
+  submission = { ...turn, phase: "answer", origin: null };
+  post({
+    op: "ask", id: turn.id, question: turn.submitted,
+    mode: turn.mode, epoch: turn.epoch, ...details,
+  });
+}
+function ordinary(turn, local = false) {
+  const { id, submitted, isVoice, phrase, frame } = turn;
+  if (!isVoice && $("question").value.trim() !== submitted) {
+    answerId = null;
+    return dismissReview();
   }
   question = submitted;
-  cancel({ replace: true });
+  cancel({ replace: true, id });
+  if (local) return sendQuestion(turn, { review: turn.review });
   if (/^(?:take|send) (?:this|that) to t ?(?:3|three)$/.test(phrase)) {
     if (!isVoice) $("question").value = "";
     return $("takeT3").onclick();
@@ -534,8 +660,8 @@ function ask(spoken, origin = null, ordinary = false) {
     if (!isVoice) $("question").value = "";
     return backToLesson();
   }
-  teaching =
-    $("mode").value === "teach" ||
+  const teaching =
+    turn.mode === "teach" ||
     /^(?:hang on|hold on|wait)[,!. ]+.+|^(?:teach me|can you teach me|let's take a detour|before we (?:continue|move on))\b/.test(
       phrase,
     );
@@ -551,7 +677,7 @@ function ask(spoken, origin = null, ordinary = false) {
         ? "Last time · " + (saved.heading || clock(saved.saved))
         : "No earlier return point here.";
     $("answer").textContent = recap;
-    if ($("speak").checked) post({ op: "recap" });
+    post({ op: "recap" });
     return;
   }
   if (point) {
@@ -596,19 +722,13 @@ function ask(spoken, origin = null, ordinary = false) {
         seek[1].split(":").reduce((n, t) => n * 60 + Number(t), 0),
       );
   }
-  busy = true;
-  confirmedMoment = origin;
-  frameOption = $("evidence").value;
-  if (saved?.planModel) {
-    if (frameOption === "auto") frameOption = "text";
-    $("evidence").value = "text";
-  } else if (frameOption === "previous") $("evidence").value = "auto";
+  submission = { ...turn, phase: "evidence", teaching };
   show("Checking the current moment…");
   source.postMessage({
     op: "evidence",
-    request,
-    previous: frameOption === "previous",
-    textOnly: frameOption === "text",
+    request: id,
+    previous: frame === "previous",
+    textOnly: frame === "text",
   });
 }
 function listen() {
@@ -616,14 +736,21 @@ function listen() {
   clearHeard();
   if (info.kind === "video") control("pause");
   setMic("off");
+  micMode = "once";
   $("micState").textContent = "Starting microphone for one question...";
-  show("Microphone on · speak once · Interrupt to cancel");
+  show(dictatePrompt);
   post({ op: "dictate" });
 }
 source.onMessage.addListener((msg) => {
   if (closed) return;
+  if (!session && msg.op !== "source" && msg.op !== "end") return;
+  if (msg.op === "control" || (msg.op === "error" && msg.request == null)) {
+    if (playerRequest === null || msg.controlId !== playerRequest) return;
+    playerRequest = null;
+  }
   switch (msg.op) {
     case "source":
+      if (host) return;
       info = msg.source;
       $("source").textContent = info.title;
       for (const el of document.querySelectorAll(".video"))
@@ -638,7 +765,6 @@ source.onMessage.addListener((msg) => {
       finish(msg.text);
       break;
     case "seeking":
-      if (recordingMoment) recordingMoment.epoch = null;
       clearHeard();
       captions.length = 0;
       voiceHints = "";
@@ -673,7 +799,7 @@ source.onMessage.addListener((msg) => {
       while (captions.length > 10 || pos - captions[0]?.at > 90)
         captions.shift();
       renderHints();
-      const moment = reviewMoment || confirmedMoment || pendingInterpret?.origin;
+      const moment = reviewMoment || submission?.origin;
       if (
         moment &&
         (playing ||
@@ -711,40 +837,43 @@ source.onMessage.addListener((msg) => {
         $("point").open = false;
         return;
       }
-      if (!busy && !$("status").textContent.startsWith("Microphone"))
+      if (!submission && answerId === null && !$("status").textContent.startsWith("Microphone"))
         show(msg.text);
       break;
     case "error":
-      busy = false;
+      if (msg.request != null &&
+          (submission?.phase !== "evidence" || msg.request !== submission.id)) break;
+      if (msg.request != null || recordingMoment) dismissReview();
       show(msg.text);
       break;
-    case "evidence":
-      if (request !== msg.request) break;
-      request++;
-      confirmedMoment = null;
-      if (["current", "previous"].includes(frameOption) && !msg.image) {
-        busy = false;
+    case "evidence": {
+      if (submission?.phase !== "evidence" || submission.id !== msg.request) break;
+      const { frame, teaching, previousMode } = submission;
+      if (msg.epoch !== submission.epoch) {
+        dismissReview();
+        show("The source changed. Please ask again.");
+        break;
+      }
+      if (["current", "previous"].includes(frame) && !msg.image) {
+        dismissReview();
         show(
-          frameOption === "previous"
+          frame === "previous"
             ? "No preceding frame. Scrub back and ask again."
             : "This frame is unavailable. Try text only.",
         );
         break;
       }
-      post({
-        op: "ask",
-        question,
-        mode: $("mode").value,
+      sendQuestion(submission, {
         detour: teaching,
-        previousMode: $("mode").value === "teach" ? priorMode : $("mode").value,
-        epoch: msg.epoch,
-        textOnly: frameOption === "text",
-        image: msg.image || "",
-        useFrame: ["current", "previous"].includes(frameOption),
+        previousMode,
+        textOnly: frame === "text",
+        image: frame === "text" ? "" : msg.image || "",
+        useFrame: ["current", "previous"].includes(frame),
         frameAt: msg.frameAt,
         passage: transcriptAt(transcript, pos),
       });
       break;
+    }
   }
 });
 source.onDisconnect.addListener(() => {
@@ -756,21 +885,91 @@ source.onDisconnect.addListener(() => {
         : "Tab disconnected · stopped",
     );
 });
+function startSession(msg) {
+  if (
+    msg?.op !== "ready" || msg.reviewAck !== true || msg.coordination !== true ||
+    typeof msg.session !== "string" || !msg.session.trim() ||
+    !Array.isArray(msg.bookmarks) || !Array.isArray(msg.questions)
+  ) return finish(upgradeNotice);
+  clearTimeout(connectTimer);
+  session = msg.session;
+  $("lookup").hidden = !msg.lookup;
+  $("pair").hidden = !msg.paired;
+  $("provider").textContent = msg.planModel
+    ? "Using ChatGPT plan · " + msg.planModel + " · Text only unless you select a frame for this turn."
+    : "Local discussion";
+  $("usage").hidden = !msg.planModel;
+  $("preload").disabled = !!msg.planModel;
+  if (msg.planModel) {
+    $("evidence").value = "text";
+    $("evidence").querySelector('[value="auto"]').disabled = true;
+    $("develop").textContent = "Send these sources to ChatGPT for a draft";
+  }
+  $("preload").checked = !!msg.preload;
+  saved = msg;
+  renderDetour(msg.detour);
+  renderPoint(msg.return_point, true);
+  listMarks();
+  $("active").hidden = $("input").hidden = $("end").hidden = false;
+  if (msg.revised)
+    $("answer").textContent =
+      "This article changed since the previous session. Check the current section.";
+  else if (msg.saved != null) {
+    $("earlier").hidden = false;
+    $("last").textContent =
+      "Last time · " + (msg.heading || clock(msg.saved));
+    $("resume").hidden = info.kind === "article" && !msg.anchor;
+  }
+  if (info.kind === "article" && !msg.questions.length && !msg.revised)
+    $("answer").textContent =
+      "Select a passage or ask about the text currently in view.";
+  source.postMessage({ op: "start", audio: $("audio").checked });
+  show("Following quietly · mic off");
+}
 $("follow").onclick = () => {
+  if (closed || host || !info) return;
   $("invite").hidden = true;
   show("Connecting to the local assistant…");
-  host = chrome.runtime.connectNative("org.personal.study_along");
+  try {
+    host = chrome.runtime.connectNative("org.personal.study_along");
+  } catch {
+    return finish(upgradeNotice);
+  }
+  // Check compatibility before disclosing the source or invitation choices.
+  let awaitingHost = true;
+  connectTimer = setTimeout(() => {
+    if (!session) finish(upgradeNotice);
+  }, 45000);
+  function sendHandshake(message) {
+    try {
+      host.postMessage(message);
+    } catch {
+      finish(upgradeNotice);
+    }
+  }
   host.onDisconnect.addListener(() => {
     const error = chrome.runtime.lastError;
+    const connected = !!session;
+    host = null;
     session = null;
-    if (!closed)
-      finish(
-        error
-          ? "Local bridge unavailable. Check your Study Along installation."
-          : "Local session ended",
-      );
+    if (closed) return;
+    if (!connected) return finish(upgradeNotice);
+    finish(error
+      ? "Local bridge unavailable. Check your Study Along installation."
+      : "Local session ended");
   });
-  host.onMessage.addListener((msg) => {
+  host.onMessage.addListener(function receive(msg) {
+    if (!session) {
+      if (closed) return;
+      if (awaitingHost) {
+        if (msg?.op !== "hello" || msg.reviewAck !== true) return finish(upgradeNotice);
+        awaitingHost = false;
+        return sendHandshake({ op: "open", source: info, planAware: true, archive: $("archive").checked });
+      }
+      if (msg?.op === "error" || msg?.op === "ended") return finish(msg.text || upgradeNotice);
+      return startSession(msg);
+    }
+    if (msg.op === "hello" || msg.op === "ready") return;
     if (msg.op === "ended") {
       session = null;
       if (!closed) finish(msg.text);
@@ -781,23 +980,48 @@ $("follow").onclick = () => {
       if (msg.op === "error") show(msg.text);
       return;
     }
-    globalThis.studyHandoff?.receive(msg);
-    if (msg.op === "interpreted" && pendingInterpret && msg.id === pendingInterpret.id) {
-      if (!pendingInterpret.isVoice && $("question").value.trim() === pendingInterpret.submitted)
+    if (msg.op === "mic" || msg.op === "audio_saved") {
+      if (msg.listenerId != null && msg.listenerId !== listenerId) return;
+      if (msg.signalId != null && (msg.key === "ready" || msg.key === "onset")) {
+        if (!Number.isSafeInteger(msg.signalId) || msg.signalId <= lastMicSignal ||
+            !Number.isSafeInteger(msg.commandId) || msg.commandId < listenerId ||
+            msg.commandId > commandId) return;
+        lastMicSignal = msg.signalId;
+      }
+      if (msg.stateOnly || msg.commandId !== commandId) return applyMicState(msg);
+    }
+    if (msg.op === "ordinary" || msg.op === "interpreted") {
+      if (submission?.phase !== "interpret" || msg.id !== submission.id) return;
+      const deferred = submission.deferred || [];
+      delete submission.deferred;
+      if (msg.op === "ordinary") return ordinary(submission, msg.local === true);
+      if (!submission.isVoice && $("question").value.trim() === submission.submitted)
         $("question").value = "";
-      pendingInterpret = null;
+      retireSubmission();
+      for (const reply of deferred) receive(reply);
+      return;
     }
-    if (msg.op === "ordinary" && pendingInterpret && msg.id === pendingInterpret.id) {
-      const { submitted, isVoice, origin } = pendingInterpret;
-      if (isVoice || $("question").value.trim() === submitted)
-        ask(isVoice ? submitted : undefined, origin, true);
-      pendingInterpret = null;
+    if (msg.op === "error" && submission?.phase === "interpret" && msg.id === submission.id) {
+      retireSubmission();
+      return show(msg.text);
     }
+    if (msg.id != null || ["answer", "token", "context"].includes(msg.op) || msg.asked) {
+      if (answerId === null || msg.id !== answerId) return;
+      // The new words may be a side question. Hold primary output until we
+      // know whether to keep that stream or discard it for a replacement.
+      if (submission?.phase === "interpret") {
+        (submission.deferred ??= []).push(msg);
+        return;
+      }
+    } else if (msg.commandId != null) {
+      if (msg.commandId !== commandId) return;
+    } else if (session && commandId && ["status", "error", "dropped", "audio_saved"].includes(msg.op)) return;
+    globalThis.studyHandoff?.receive(msg);
     if (msg.op === "task") renderTask(msg);
     if (msg.op === "review_lookup") reviewLookup(msg.query);
     if (msg.op === "task_error") show(msg.text);
     if (msg.op === "dropped") {
-      busy = false;
+      answerId = null;
       clearSide();
       show("Answer stopped.");
     }
@@ -823,50 +1047,13 @@ $("follow").onclick = () => {
       $("audioStatus").textContent = "Shared with desktop. Saving stops this turn and mic.";
     }
     if (msg.op === "audio_saved") {
-      request++;
-      busy = false;
-      $("listening").value = "off";
-      $("micInput").hidden = true;
-      $("micState").textContent = "Microphone off";
+      micOff();
+      retireSubmission();
+      answerId = null;
       $("audioStatus").textContent = "Saved. Select a listening mode to resume.";
       show("Audio saved · mic off");
     }
     if (msg.op === "audio_error") $("audioStatus").textContent = msg.text;
-    if (msg.op === "ready") {
-      session = msg.session;
-      $("lookup").hidden = !msg.lookup;
-      $("pair").hidden = !msg.paired;
-      $("provider").textContent = msg.planModel
-        ? "Using ChatGPT plan · " + msg.planModel + " · Text only unless you select a frame for this turn."
-        : "Local discussion";
-      $("usage").hidden = !msg.planModel;
-      $("preload").disabled = !!msg.planModel;
-      if (msg.planModel) {
-        $("evidence").value = "text";
-        $("evidence").querySelector('[value="auto"]').disabled = true;
-        $("develop").textContent = "Send these sources to ChatGPT for a draft";
-      }
-      $("preload").checked = !!msg.preload;
-      saved = msg;
-      renderDetour(msg.detour);
-      renderPoint(msg.return_point, true);
-      listMarks();
-      $("active").hidden = $("input").hidden = $("end").hidden = false;
-      if (msg.revised)
-        $("answer").textContent =
-          "This article changed since the previous session. Check the current section.";
-      else if (msg.saved != null) {
-        $("earlier").hidden = false;
-        $("last").textContent =
-          "Last time · " + (msg.heading || clock(msg.saved));
-        $("resume").hidden = info.kind === "article" && !msg.anchor;
-      }
-      if (info.kind === "article" && !msg.questions.length && !msg.revised)
-        $("answer").textContent =
-          "Select a passage or ask about the text currently in view.";
-      source.postMessage({ op: "start", audio: $("audio").checked });
-      show("Following quietly · mic off");
-    }
     if (msg.op === "experiment") {
       renderExperiment(msg.offer, !msg.proactive);
       if (!msg.offer)
@@ -884,14 +1071,7 @@ $("follow").onclick = () => {
     }
     if (msg.op === "return_plan") {
       const pin = msg.pin;
-      source.postMessage({
-        op: "control",
-        action: "detour",
-        id: pin.id,
-        at: pin.replay_at,
-        rate: pin.rate,
-        anchor: pin.anchor,
-      });
+      control("detour", pin.replay_at, pin.anchor, { id: pin.id, rate: pin.rate });
     }
     if (msg.op === "other_lesson") {
       const other = msg.lesson;
@@ -914,20 +1094,26 @@ $("follow").onclick = () => {
       if (msg.action === "ignore") $("point").hidden = true;
       if (msg.text) show(msg.text);
     }
-    if (msg.op === "token" && busy) {
+    if (msg.op === "token") {
       $("answer").textContent += msg.text;
       $("answer").scrollTop = $("answer").scrollHeight;
     }
-    if (msg.op === "context" && busy) {
+    if (msg.op === "context") {
       $("answer").textContent = "";
       $("speechStatus").textContent = "";
       $("context").textContent = msg.text;
     }
     if (msg.op === "read_aloud") $("speak").checked = msg.enabled === true;
-    if (msg.op === "answer" && busy) {
-      busy = false;
+    if (msg.op === "answer") {
+      const current = submission?.phase === "answer" && submission.id === msg.id;
+      answerId = null;
+      if (msg.review && !current) return;
       $("answer").textContent = msg.text;
-      if ($("question").value.trim() === question) $("question").value = "";
+      // Only a preview actually displayed for this submission can supply a
+      // decision token. Interpretation never supplies or changes that token.
+      visibleReview = current && msg.review ? { id: msg.review, text: msg.text } : null;
+      if (current) submission = null;
+      if (!submission && $("question").value.trim() === question) $("question").value = "";
       show(
         msg.preference
           ? (msg.instant ? "Answered locally" : "Conversation settings")
@@ -937,9 +1123,20 @@ $("follow").onclick = () => {
               : "Local draft · session only"
             : "Discussion saved locally",
       );
+      if (visibleReview) {
+        if (document.hidden)
+          document.addEventListener("visibilitychange", acknowledgeReview, { once: true });
+        else acknowledgeReview();
+      }
     }
     if (msg.op === "mic" && !reviewMoment) {
-      if (msg.mode === "off") $("micInput").hidden = true;
+      if (micMode === "off" || msg.commandId !== commandId ||
+          !Number.isSafeInteger(msg.utterance)) return;
+      if (msg.key === "onset" && msg.utterance <= lastUtterance) return;
+      if (["voice", "decoding", "empty"].includes(msg.key) &&
+          msg.utterance !== recordingMoment?.utterance) return;
+      if (["failed", "ready"].includes(msg.key) &&
+          msg.utterance !== (recordingMoment?.utterance ?? 0)) return;
       if (msg.key === "device") {
         $("micName").textContent = msg.text;
         $("micLevel").value = 0;
@@ -950,26 +1147,30 @@ $("follow").onclick = () => {
         $("micLevel").value = Number(msg.text);
         return;
       }
-      const idle = {
-        off: "Microphone off",
-        wake: "Mic on - waiting for Hey Jarvis",
-        conversation: msg.text === "follow" ? "Mic on · follow-ups (30s)" : "Waiting for Hey Jarvis",
-        chat: "Mic on - hands-free",
-        once: "Mic on - speak once",
-      };
-      $("micState").textContent = idle[msg.mode];
-      if (msg.mode === "off") $("listening").value = "off";
+      if (msg.mode === "off") micOff();
+      else showMicIdle(msg.key === "voice" || msg.text === "follow");
       if (msg.key === "onset") {
         clearHeard();
-        confirmedMoment = null;
-        recordingMoment = { epoch, chapter };
-        pendingInterpret = null;
+        if (recordingMoment) takeFrame();
+        lastUtterance = msg.utterance;
+        // The listener stamps the preview at onset, before either message
+        // queue. A later display or a corrected draft cannot add permission.
+        const shown = displayedReview();
+        const preview = shown && msg.review === shown.id ? shown : null;
+        recordingMoment = { epoch, chapter, preview, utterance: msg.utterance, follow: msg.text === "follow" };
+        if (submission && submission.phase !== "answer") retireSubmission();
         if (info.kind === "video") control("pause");
         $("micState").textContent = "Mic on - listening...";
       }
       if (msg.key === "decoding")
         $("micState").textContent = "Transcribing locally...";
-      if (msg.key === "failed") show(msg.text);
+      if (msg.key === "ready") recordingMoment = null;
+      if (msg.key === "failed" || msg.key === "empty") {
+        recordingMoment = null;
+        retireSubmission();
+        takeFrame();
+        if (msg.key === "failed") show(msg.text);
+      }
       if (msg.key === "voice") {
         hear(msg);
       }
@@ -977,7 +1178,8 @@ $("follow").onclick = () => {
     if (msg.op === "sound_error" || msg.op === "playback") {
       $("speechStatus").textContent = msg.text;
       if (msg.asked) {
-        busy = false;
+        answerId = null;
+        retireSubmission();
         if ($("question").value.trim() === question) $("question").value = "";
         show(msg.text);
       }
@@ -992,22 +1194,35 @@ $("follow").onclick = () => {
     }
     if (msg.op === "status" || msg.op === "error") {
       show(msg.text);
-      if (msg.op === "error") busy = false;
+      if (msg.op === "error") {
+        if (msg.id != null) {
+          answerId = null;
+          retireSubmission();
+        } else dismissReview();
+      }
     }
   });
-  host.postMessage({ op: "open", source: info, planAware: true, archive: $("archive").checked });
+  sendHandshake({ op: "hello", reviewAck: true });
 };
 $("ask").onclick = ask;
 $("mic").onclick = listen;
 $("cancel").onclick = () => {
+  if (closed || !session) return;
   clearHeard();
   cancel({ tasks: true });
   setMic("off");
   show("Interrupted · mic off");
 };
-$("play").onclick = () => control(playing ? "pause" : "play");
-$("resume").onclick = () => control("seek", saved.saved, saved.anchor);
+$("play").onclick = () => {
+  dismissReview();
+  control(playing ? "pause" : "play");
+};
+$("resume").onclick = () => {
+  dismissReview();
+  control("seek", saved.saved, saved.anchor);
+};
 $("jump").onclick = () => {
+  dismissReview();
   const mark = saved.bookmarks[$("bookmarks").selectedIndex];
   if (mark) control("seek", mark.at, mark.anchor);
 };
@@ -1015,6 +1230,7 @@ $("mark").onclick = () =>
   post({ op: "bookmark", label: $("question").value.trim() || "Bookmark" });
 $("end").onclick = () => finish("Stopping…");
 $("forget").onclick = () => {
+  dismissReview();
   if (
     confirm(
       "Forget this activity, its bookmarks, saved discussions and transcript across sessions? Separate study records will remain.",

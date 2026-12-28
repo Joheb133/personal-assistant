@@ -1,7 +1,9 @@
 """Opt-in, single-turn orchestration. No automatic provider, capture or fallback."""
 
 import re
+from asyncio import CancelledError as AsyncCancelledError
 from collections import deque
+from concurrent.futures import CancelledError as FutureCancelledError
 from dataclasses import dataclass, field, replace
 from time import monotonic
 
@@ -9,6 +11,7 @@ from .agent_context import Context, build_request
 from .agent_policy import (
     FINAL_INSTRUCTION,
     INSTRUCTIONS,
+    TOOLS,
     Broker,
     compact,
     turn_instructions,
@@ -40,14 +43,52 @@ def direct(turn):
             turn.execute(call)
 
 
-def _discussion(text, verified):
+_RECEIPT = re.compile(
+    r"\b(?:saved|scheduled|verified|confirmed|approved)(?=$|[.,:;!?])|"
+    r"(?:^|[.,:;!?]\s*|\b(?:I|we)(?:'ve| have)? |"
+    r"\b(?:it|tasks?|notes?|records?|reminders?|saves?|is|are|was|were|been) )"
+    r"(?:(?:now|just|already|successfully|also) ){0,3}"
+    r"(?:saved|scheduled|verified|approved|confirmed|created|"
+    r"added|sent|launched|deleted|emailed|updated|recorded|logged)\b",
+    re.IGNORECASE,
+)
+_WRITE_REPORT = re.compile(
+    r"\b(?:saved|scheduled)\b|"
+    r"\b(?:I|we|tasks?|notes?|records?|reminders?)\b[^.!?]{0,80}"
+    r"\b(?:verified|confirmed|approved|denied|skipped|declined|stored|recorded|"
+    r"logged|created|added|updated|submitted|completed|sent|emailed|deleted)\b|"
+    r"\b(?:did|didn't|did not|couldn't|could not|failed to) (?:save|schedule|add)\b|"
+    r"\b(?:put|placed|added|moved|is|are|now)\b[^.!?]{0,80}"
+    r"\b(?:on|in|to) (?:your|the) (?:task |to[- ]?do )?"
+    r"(?:list|calendar|agenda|schedule|vault|notes)\b|"
+    r"^all (?:done|set|complete)\b",
+    re.IGNORECASE,
+)
+_EXISTING_RECORD = re.compile(
+    r"\b(?:a|the|my|your|some|these|those) (?:saved|scheduled) "
+    r"(?=(?:notes?|records?|tasks?|activities|reminders?|events?)\b)",
+    re.IGNORECASE,
+)
+
+
+def _discussion(text, verified, *, standalone=False):
     # This route never interprets text as instructions. Keep synthetic protocol
     # snippets and unverified first-person completion language out of playback.
     if re.search(r'@suggest\s*\{|"(?:function_call|call_id)"\s*[:,]', text):
         raise PilotError("protocol_text")
-    claims = re.sub(
-        r"\bnothing (?:was|has been) saved\b", "", text, flags=re.IGNORECASE
-    )
+    claims = text
+    if standalone:
+        # A draft can survive into a later round. Check every response, even
+        # before the first proposal. A reference to an existing note is fine.
+        claims = " ".join(re.sub(r"[*_~`]", "", claims).split()).replace("’", "'")
+        if _RECEIPT.search(claims) or _WRITE_REPORT.search(
+            _EXISTING_RECORD.sub("", claims)
+        ):
+            raise PilotError("unverified_claim")
+    else:
+        claims = re.sub(
+            r"\bnothing (?:was|has been) saved\b", "", text, flags=re.IGNORECASE
+        )
     # A verified task write cannot establish an external action. Check each
     # claim, including a second clause after a successful save.
     verbs = r"sent|launched|deleted|installed|purchased|emailed|opened|closed"
@@ -61,6 +102,29 @@ def _discussion(text, verified):
     ):
         raise PilotError("unverified_claim")
     return text.strip()
+
+
+def _check_client_reply(reply):
+    # Keep a malformed continuation from losing already verified outcomes.
+    if (
+        type(reply) is not Reply
+        or type(reply.text) is not str
+        or type(reply.calls) is not tuple
+        or type(reply.replay) is not tuple
+        or any(
+            type(c) is not Call
+            or type(c.call_id) is not str
+            or type(c.name) is not str
+            or type(c.arguments) is not dict
+            for c in reply.calls
+        )
+        or any(type(item) is not dict for item in reply.replay)
+    ):
+        raise PilotError("invalid_response")
+    # With calls, validate the exact pairs after preserving independent text.
+    # An opaque continuation still stops the batch before the first lookup.
+    if not reply.calls and reply.replay:
+        raise PilotError("replay")
 
 
 class Turn:
@@ -103,7 +167,7 @@ class Turn:
         self.finished = False
         self.used = False
         if not broker.pilot:
-            broker.attach(self._clear, today=today)
+            broker.attach(self._clear, today=today, active_deadline=self.start + 30)
 
     def _clear(self):
         self.continuation.clear()
@@ -115,22 +179,42 @@ class Turn:
             self.tools = ()
             self.context = None
 
-    def stopped(self):
+    def _stop_reason(self):
         if self.cancelled():
             self.broker.revoke()
-            return True
-        return self.clock() - self.start - self.broker.review_seconds >= 30
+            return "cancelled"
+        now = self.clock()
+        # Checking the cancellation flag and clock can itself yield. Finish
+        # with a local latch read, without entering any client code again.
+        if self.broker.pilot:
+            if now - self.start - self.broker.review_seconds >= 30:
+                return "timeout"
+        elif self.broker.revoked_at(now):
+            return "revoked"
+        elif self.broker.timed_out_at(now):
+            return "timeout"
+
+    def stopped(self):
+        return self._stop_reason() is not None
 
     def _provider_stopped(self):
-        return self.stopped() or not self.broker.valid_for(self.provider)
+        try:
+            self.check()
+        except PilotError:
+            return True
+        return False
 
     def check(self):
-        if self.cancelled():
-            raise PilotError("cancelled")
-        if self.stopped():
-            raise PilotError("timeout")
-        if not self.broker.valid_for(self.provider):
+        if reason := self._stop_reason():
+            raise PilotError(reason)
+        provider = self.provider
+        if not self.broker.valid_for(provider) or self.provider is not provider:
+            self.broker.revoke()
             raise PilotError("revoked")
+        # Time can run out or a stop can arrive during an account or scope
+        # lookup. Include it in this poll, even at the last possible write.
+        if not self.broker.pilot and (reason := self._stop_reason()):
+            raise PilotError(reason)
 
     def next_reply(self) -> Reply:
         self.check()
@@ -149,18 +233,24 @@ class Turn:
         instructions = self.instructions
         if self.requests == 3 or len(self.ids) >= 6:
             instructions += FINAL_INSTRUCTION
-        request = build_request(
-            instructions,
-            self.prompt,
-            self.tools,
-            segments,
-            tuple(self.continuation),
-            prefix=prefix,
-        )
-        if not self.broker.pilot:
-            request = self.broker.before_send(
-                self.provider, request, stopped=self._provider_stopped
+        try:
+            request = build_request(
+                instructions,
+                self.prompt,
+                self.tools,
+                segments,
+                tuple(self.continuation),
+                prefix=prefix,
             )
+            if not self.broker.pilot:
+                request = self.broker.before_send(
+                    self.provider, request, stopped=self._provider_stopped
+                )
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+            if self.broker.pilot:
+                raise
+            # A damaged replay or schema must not erase a previous receipt.
+            raise PilotError("invalid_request") from None
         self.check()
         self.requests += 1
         self.input_bytes += len(
@@ -176,27 +266,47 @@ class Turn:
         # even if the user's microphone and other local controls stay active.
         try:
             reply = self.provider.complete(request, self._provider_stopped)
+        except (AsyncCancelledError, FutureCancelledError):
+            if self.broker.pilot:
+                raise
+            raise PilotError("cancelled") from None
         except Exception as error:
             if self.broker.pilot or (
-                isinstance(error, PilotError) and str(error) in ("cancelled", "timeout")
+                isinstance(error, PilotError)
+                and str(error) in ("cancelled", "revoked", "timeout")
             ):
                 raise
             raise PilotError("provider_failure") from None
         self.check()
-        if len(reply.text.encode()) > 32768:
-            raise PilotError("response_limit")
+        standalone = not self.broker.pilot
+        if standalone:
+            _check_client_reply(reply)
+        try:
+            if len(reply.text.encode()) > 32768:
+                raise PilotError("response_limit")
+        except UnicodeEncodeError:
+            raise PilotError("invalid_response") from None
         # Only the frozen pilot accepts save narration after a verified write.
         # Standalone clients report each outcome from its own local receipt.
         verified = self.broker.pilot and self.broker.writes
+        proposing = standalone and any(
+            c.name in TOOLS and TOOLS[c.name].review for c in reply.calls
+        )
         if not reply.calls:
             if not reply.text.strip():
                 raise PilotError("empty_response")
-            self.answer = _discussion(reply.text, verified)
+            self.answer = _discussion(reply.text, verified, standalone=standalone)
             self.finished = True
             return reply
         if reply.text.strip():
             try:
-                self.partial = _discussion(reply.text, verified)
+                draft = _discussion(reply.text, verified, standalone=standalone)
+                # Another proposed write cannot replace an independent draft
+                # before its review. A substantive final reply still can.
+                if proposing and self.partial:
+                    reply = replace(reply, text="")
+                else:
+                    self.partial = draft
             except PilotError as error:
                 if self.broker.pilot or str(error) != "unverified_claim":
                     raise
@@ -271,10 +381,20 @@ class Turn:
             else:
                 status = "failed"
             self.answer = "" if status == "cancelled" else self.partial
-        if not self.broker.valid_for(self.provider) or self.cancelled():
+        authorised = self.broker.valid_for(self.provider) and not self.cancelled()
+        now = self.clock()
+        elapsed = now - self.start
+        if not authorised or (not self.broker.pilot and self.broker.revoked_at(now)):
             self.disclosed.clear()
             self.answer = ""
             status = "cancelled"
+        elif (
+            not self.broker.pilot
+            and status == "answered"
+            and self.broker.timed_out_at(now)
+        ):
+            status, reason = "limited", "timeout"
+            self.answer = self.partial
         elif self.broker.writes and status == "answered":
             status = "saved"
         if status == "cancelled":
@@ -287,7 +407,7 @@ class Turn:
             self.requests,
             len(self.outcomes),
             self.broker.decisions,
-            round(1000 * (self.clock() - self.start)),
+            round(1000 * elapsed),
             self.input_bytes,
             tuple(self.outcomes),
             tuple(self.disclosed),

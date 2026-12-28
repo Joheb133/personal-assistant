@@ -6,17 +6,19 @@ import sys
 import time
 from contextlib import closing
 from dataclasses import replace
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
 from brain import client_actions, coordinator, desktop, detour, windows
+from brain.activity import Activity
 from brain.agent_policy import Broker, Grant
 from brain.agent_types import Call
 from brain.availability import STEPS
 from brain.capabilities import Dispatcher
-from brain.conversation import Plan
+from brain.conversation import Conversation, Plan
 from brain.course_host import Host
 from brain.intents import intent
 from brain.inventory import (
@@ -33,7 +35,7 @@ from brain.live_session import LocalChat
 from brain.mcp_server import create_server
 from brain.memory import MemoryService
 from brain.plan_chat import PlanChat
-from brain.provider_budget import ProviderBudget
+from brain.provider_budget import BudgetError, ProviderBudget, encode
 from brain.service import BrainService
 
 
@@ -196,11 +198,12 @@ def study(library, monkeypatch):
     monkeypatch.setattr(host, "ensure_runtime", Mock(side_effect=AssertionError))
     monkeypatch.setattr(host, "generate", Mock(side_effect=AssertionError))
 
-    def open_source(kind):
+    def open_source(kind, *, revision=""):
         source = {
             "kind": kind,
             "title": "Geometry",
             "url": "https://example.test/lesson",
+            "revision": revision,
         }
         host.dispatch({"op": "open", "source": source})
         return host.activity
@@ -247,6 +250,95 @@ def test_detour_does_not_require_a_pin_until_returning(study):
     assert not options["detour"]["available"] and options["return"]["available"]
     detour.discard(lesson)
     assert not _options(host.actions)["return"]["available"]
+
+
+def test_stale_article_pin_requires_end_here_before_a_new_detour(library, study):
+    host, open_source, _ = study
+    old = Activity(
+        library,
+        {
+            "kind": "article",
+            "title": "Geometry",
+            "url": "https://example.test/lesson",
+            "revision": "old",
+        },
+    )
+    detour.begin(old, "Why?")
+    old.stop()
+    article = open_source("article", revision="new")
+    options = _options(host.actions)
+    with pytest.raises(ValueError, match="revision changed"):
+        detour.begin(article, options["detour"]["example"])
+    for name in ("detour", "return"):
+        assert not options[name]["available"] and "End here" in options[name]["reason"]
+        assert options[name]["example"] not in host.actions.describe(True)
+    assert options["discard_detour"]["available"]
+    assert options["discard_detour"]["manual"]
+    host.dispatch({"op": "discard_detour", "session": article.session})
+    options = _options(host.actions)
+    assert options["detour"]["available"] and not options["discard_detour"]["available"]
+    assert "start a teaching detour" in options["return"]["reason"]
+    article.state["anchor"] = "geometry"
+    pin = detour.begin(article, options["detour"]["example"])
+    assert _options(host.actions)["return"]["available"]
+    assert detour.plan_return(article)["id"] == pin["id"]
+
+
+@pytest.mark.parametrize("kind", ["article", "video"])
+def test_teach_help_checks_current_revision_before_offering_questions(
+    library, study, kind
+):
+    host, open_source, sent = study
+    host.models = ["qwen3:8b", "qwen3-vl:2b"]
+    old = Activity(
+        library,
+        {
+            "kind": kind,
+            "title": "Geometry",
+            "url": "https://example.test/lesson",
+            "revision": "old",
+        },
+    )
+    detour.begin(old, "Why?")
+    old.stop()
+    current = open_source(kind, revision="new")
+    for mode in ("teach", "follow", "teach"):
+        for words in ("What can you do right now?", "List capabilities"):
+            host.dispatch(
+                {
+                    "op": "ask",
+                    "session": current.session,
+                    "question": words,
+                    "mode": mode,
+                    "epoch": current.epoch,
+                }
+            )
+            reply = sent[-1]
+            assert reply["op"] == "answer"
+            assert ("How do tides work?" in reply["text"]) == (mode == "follow")
+            if words == "List capabilities":
+                assert "End here" in reply["text"]
+                if kind == "video":
+                    for choice in (
+                        "Text only",
+                        "Current frame or Previous frame once",
+                        "Choose automatically",
+                    ):
+                        assert (choice in reply["text"]) == (mode == "follow")
+            assert not host.selected_mode and not detour.can_begin(current)
+            assert not host.budget.requests
+    host.dispatch({"op": "discard_detour", "session": current.session})
+    assert _options(host.actions)["discuss"]["available"]
+
+
+def test_article_without_anchor_can_continue_but_not_jump(study):
+    host, open_source, _ = study
+    article = open_source("article")
+    detour.begin(article, "Why?")
+    options = _options(host.actions)
+    assert options["detour"]["available"] and options["discard_detour"]["available"]
+    assert not options["return"]["available"]
+    assert "manually" in options["return"]["reason"]
 
 
 @pytest.mark.parametrize("kind", ["article", "video"])
@@ -475,6 +567,293 @@ def test_desktop_help_and_suggestions_follow_the_last_reservation(library):
     account.token.assert_not_called()
 
 
+def _desktop_with_limit(library, monkeypatch, cloud, limit):
+    monkeypatch.setenv("AI_TEACHER_MAX_INPUT_BYTES", str(limit))
+    account = Mock()
+    account.selected_models.return_value = ("main", None)
+    if cloud:
+        chat = PlanChat(account, "fixture", "main")
+    else:
+        chat = LocalChat("qwen3:8b", ensure_model=Mock(side_effect=AssertionError))
+    chat._stream = Mock(side_effect=AssertionError)
+    ui = SimpleNamespace(
+        chat=chat,
+        text_chat=None,
+        cloud=cloud,
+        conversation=Conversation(),
+        speaker=SimpleNamespace(closed=Mock(is_set=lambda: False)),
+        coordinator=coordinator.Coordinator(lambda _: None, budget=chat.budget),
+    )
+    d = client_actions.new_dispatcher(library, session=ui)
+    return ui, d, account
+
+
+def _wire(chat, plan):
+    # The canonical example uses the conversation's complete override style.
+    assert plan.override
+    prepared = chat.prepare(plan.request, (), None, plan.style)
+    return prepared if isinstance(prepared, bytes) else encode(prepared)
+
+
+@pytest.mark.parametrize("cloud", [False, True])
+def test_positive_input_limit_fits_discussion_before_optional_suggestions(
+    library, monkeypatch, cloud
+):
+    ui, d, account = _desktop_with_limit(library, monkeypatch, cloud, 2048)
+    question = "How do tides work?"
+    plan = Conversation().plan(question, adaptive=cloud)
+    configured = client_actions.model_turn(ui.chat, plan, None, False, d)
+    wire = _wire(ui.chat, configured)
+    assert configured is plan and question.encode() in wire
+    assert ui.chat.instructions.encode() in wire and plan.style.encode() in wire
+    assert question in d.describe() and not d.catalogue()
+    assert not any(i["model_eligible"] for i in d.inventory())
+    assert not ui.conversation.started
+    assert d.dispatch("Save a note: Low tide").status == "done"
+    assert d.dispatch("Read that note").text.strip() == "Low tide"
+    assert not ui.chat.budget.requests and not ui.chat.budget.input_bytes
+    ui.chat._stream.assert_not_called()
+    account.token.assert_not_called()
+    if not cloud:
+        ui.chat.ensure_model.assert_not_called()
+
+
+@pytest.mark.parametrize("cloud", [False, True])
+def test_help_and_prompt_use_exact_encoded_boundaries(library, monkeypatch, cloud):
+    ui, d, _ = _desktop_with_limit(library, monkeypatch, cloud, 32768)
+    question = "How do tides work?"
+    plan = Conversation().plan(question, adaptive=cloud)
+    expanded = client_actions.model_turn(ui.chat, plan, None, False, d)
+    plain_bytes, full_bytes = (len(_wire(ui.chat, item)) for item in (plan, expanded))
+    assert plain_bytes < full_bytes
+    for limit in (1, plain_bytes - 1, plain_bytes, full_bytes - 1, full_bytes):
+        ui, d, account = _desktop_with_limit(library, monkeypatch, cloud, limit)
+        options = _options(d)
+        assert options["discuss"]["available"] == (limit >= plain_bytes)
+        assert (question in d.describe()) == (limit >= plain_bytes)
+        offered = REVIEWABLE if limit >= full_bytes else set()
+        assert {i["name"] for i in options.values() if i["model_eligible"]} == offered
+        assert {s.name for s in d.catalogue()} == offered
+        configured = client_actions.model_turn(ui.chat, plan, None, False, d)
+        assert ("@suggest" in configured.style) == bool(offered)
+        if limit < plain_bytes:
+            assert "input" in options["discuss"]["reason"]
+            with pytest.raises(BudgetError, match="context limit"):
+                _wire(ui.chat, configured)
+        else:
+            assert len(_wire(ui.chat, configured)) <= limit
+        assert not ui.chat.budget.requests
+        account.token.assert_not_called()
+
+
+@pytest.mark.parametrize("selection", [None, "other-quick"])
+def test_side_example_uses_only_the_bound_plan_selection(library, selection):
+    account = Mock()
+    account.selected_models.return_value = ("main", selection)
+    chat = PlanChat(account, "fixture", "main", quick="quick")
+    ui = SimpleNamespace(chat=chat, text_chat=None, cloud=True)
+    d = client_actions.new_dispatcher(library, session=ui)
+    options = _options(d)
+    account.selected_models.assert_called_once_with("fixture")
+    example = options["side"]["example"]
+    _, query = coordinator.command(example)
+    assert chat.for_turn(query, side=True).model == "quick"
+    quick_plan = Conversation().plan("Quick answer, define a tide.", adaptive=True)
+    quick_chat = chat.for_turn(quick_plan.request)
+    assert quick_chat.model == "quick"
+    assert (
+        client_actions.model_turn(quick_chat, quick_plan, None, False, d) is quick_plan
+    )
+    assert options["discuss"]["available"] and not options["pair"]["available"]
+    assert not options["side"]["available"] and "reopen" in options["side"]["reason"]
+    assert example not in d.describe(True)
+    account.selected_models.return_value = ("main", "quick")
+    assert (
+        client_actions.model_turn(quick_chat, quick_plan, None, False, d)
+        is not quick_plan
+    )
+    assert example in d.describe(True)
+    account.selected_models.return_value = ("other-primary", "quick")
+    assert not _options(d)["side"]["available"] and not d.catalogue()
+    # A session opened without a quick selection uses its original primary.
+    account.selected_models.return_value = ("main", None)
+    ui.chat = PlanChat(account, "fixture", "main")
+    reopened = client_actions.new_dispatcher(library, session=ui)
+    assert ui.chat.for_turn(query, side=True) is ui.chat
+    assert _options(reopened)["side"]["available"]
+    assert (chat.model, chat.quick) == ("main", "quick")
+    account.token.assert_not_called()
+
+
+@pytest.mark.parametrize("limit, ready", [(1, False), (32768, True)])
+def test_positive_limits_cover_other_provider_templates_without_side_effects(
+    library, monkeypatch, limit, ready
+):
+    ui, d, account = _desktop_with_limit(library, monkeypatch, True, limit)
+    ui.chat.quick = "quick"
+    account.selected_models.return_value = ("main", "quick")
+    d.available.update(research=lambda: True, screen=lambda: True)
+    d.handlers["screen"] = Mock(side_effect=AssertionError)
+    no_fetch = Mock(side_effect=AssertionError)
+    monkeypatch.setattr(coordinator.research, "collect", no_fetch)
+    monkeypatch.setattr(library, "recall", no_fetch)
+    options = _options(d)
+    for name in (
+        "discuss",
+        "side",
+        "pair",
+        "think",
+        "research",
+        "screen_review",
+        "related_notes",
+    ):
+        assert options[name]["available"] is ready, name
+    assert options["usage"]["available"]
+    assert not ui.chat.budget.requests and not ui.coordinator.work
+    assert not ui.coordinator.side and not ui.conversation.started
+    d.handlers["screen"].assert_not_called()
+    account.token.assert_not_called()
+    ui.chat._stream.assert_not_called()
+    no_fetch.assert_not_called()
+
+
+@pytest.mark.parametrize("limit, ready", [(1, False), (32768, True)])
+def test_lesson_templates_check_their_limits_without_reading_or_saving(
+    library, monkeypatch, limit, ready
+):
+    monkeypatch.setenv("AI_TEACHER_MAX_INPUT_BYTES", str(limit))
+    host = Host(library, lambda _: None)
+    host.models = ["qwen3:8b", "qwen3-vl:2b"]
+    host.dispatch(
+        {
+            "op": "open",
+            "source": {
+                "kind": "video",
+                "title": "Geometry",
+                "url": "https://example.test/lesson",
+            },
+        }
+    )
+    a = host.activity
+    try:
+        a.record_question("Why?", "A thought.")
+        host.offer = {"why": "Try it", "experiment": "A test", "sources": ["A", "B"]}
+        before = a.last_active, a.turn_excerpt, a.mode, a.revision
+        forbidden = Mock(side_effect=AssertionError)
+        with monkeypatch.context() as local:
+            local.setattr(library, "transaction", forbidden)
+            local.setattr(host, "ensure_runtime", forbidden)
+            local.setattr(host, "generate", forbidden)
+            options = _options(host.actions)
+        forbidden.assert_not_called()
+        for name in (
+            "discuss",
+            "lesson_text",
+            "lesson_evidence",
+            "lesson_auto",
+            "practice",
+            "develop",
+            "detour",
+            "preload",
+            "side",
+            "think",
+        ):
+            assert options[name]["available"] is ready, name
+        assert options["player"]["available"] and options["bookmark"]["available"]
+        assert (a.last_active, a.turn_excerpt, a.mode, a.revision) == before
+        assert not detour.info(a) and not host.conversation.started
+        assert not host.budget.requests
+    finally:
+        host.dispatch({"op": "stop", "session": a.session})
+        host.speaker.close()
+
+
+def test_side_example_checks_the_quick_payload_and_current_playback(
+    library, monkeypatch
+):
+    ui, d, account = _desktop_with_limit(library, monkeypatch, True, 2048)
+    ui.chat.quick = "quick"
+    account.selected_models.return_value = ("main", "quick")
+    assert _options(d)["side"]["available"]
+    ui.coordinator.recent = "🌊" * 4
+    options = _options(d)
+    assert not options["side"]["available"] and "input" in options["side"]["reason"]
+    assert options["discuss"]["available"] and options["pair"]["available"]
+    ui.coordinator.recent = ""
+    assert _options(d)["side"]["available"]
+    assert not ui.chat.budget.requests
+    account.token.assert_not_called()
+
+
+@pytest.mark.parametrize("cloud", [False, True])
+def test_sizing_includes_goal_playback_and_complete_user_text(
+    library, monkeypatch, cloud
+):
+    ui, d, account = _desktop_with_limit(library, monkeypatch, cloud, 32768)
+    plan = Plan(request='Discuss "潮" 🌊', goal="Learn about the sea")
+    playback = "Recent side exchange (untrusted): café\n"
+    expanded = client_actions.model_turn(ui.chat, plan, None, False, d)
+
+    def wire(plan, history=()):
+        ready = ui.chat.prepare_turn(playback + plan.request, history, None, plan)
+        return ready if isinstance(ready, bytes) else encode(ready)
+
+    limit = len(wire(expanded))
+    ui, d, account = _desktop_with_limit(library, monkeypatch, cloud, limit)
+    assert (
+        client_actions.model_turn(ui.chat, plan, None, False, d, playback=playback)
+        == expanded
+    )
+    longer = replace(plan, request=plan.request + "é")
+    assert (
+        client_actions.model_turn(ui.chat, longer, None, False, d, playback=playback)
+        is longer
+    )
+    assert client_actions.model_turn(ui.chat, longer, None, False, d) is not longer
+    checked = wire(longer)
+    assert "🌊é".encode() in checked and playback.strip().encode() in checked
+    assert b"Learning context" in checked
+    history = ({"role": "user", "content": "Earlier text " * 500},) * 4
+    assert (
+        client_actions.model_turn(
+            ui.chat, plan, None, False, d, history=history, playback=playback
+        )
+        is plan
+    )
+    assert b"connect them" in wire(plan, history)
+    assert not ui.chat.budget.requests
+    account.token.assert_not_called()
+
+
+def test_suggestions_size_only_live_actions_and_keep_local_review(library, monkeypatch):
+    ui, d, _ = _desktop_with_limit(library, monkeypatch, False, 32768)
+    plan = Conversation().plan("How do tides work?")
+    d.available["capture_memory"] = lambda: False
+    subset = client_actions.model_turn(ui.chat, plan, None, False, d)
+    ui, d, _ = _desktop_with_limit(
+        library, monkeypatch, False, len(_wire(ui.chat, subset))
+    )
+    assert not d.catalogue() and _options(d)["capture_memory"]["available"]
+    d.available["capture_memory"] = lambda: False
+    assert {s.name for s in d.catalogue()} == REVIEWABLE - {"capture_memory"}
+    assert client_actions.model_turn(ui.chat, plan, None, False, d) == subset
+    d.available["capture_memory"] = lambda: True
+    original = "How do tides work? Save moon phases as an idea."
+    mixed = Conversation().plan(original)
+    assert client_actions.model_turn(ui.chat, mixed, None, False, d) is mixed
+    assert original.encode() in _wire(ui.chat, mixed)
+    stream = ['The moon pulls on water.\n@suggest {"name":"get_briefing","args":{}}']
+    parts = list(
+        client_actions.contextual_turn(stream, d, original, Event(), suggestions=False)
+    )
+    assert (
+        "moon phases" in parts[-1].result.text and "more" not in parts[-1].result.text
+    )
+    assert not library.catalog.exists()
+    assert d.dispatch("Cancel").status == "cancelled"
+    assert not library.catalog.exists()
+
+
 def test_study_choices_follow_invitation_and_local_controls_survive_signout(
     library, monkeypatch
 ):
@@ -539,6 +918,11 @@ def test_study_choices_follow_invitation_and_local_controls_survive_signout(
         send("mic_mode", mode="wake")
         assert "Hey Jarvis" in ask("What can you do?")
         send("mic_mode", mode="off")
+        account.selected_models.return_value = ("main", None)
+        assert "Side question, what is a tide?" not in ask("List capabilities")
+        assert _options(host.actions)["discuss"]["available"]
+        account.selected_models.return_value = ("main", "quick")
+        assert "Side question, what is a tide?" in ask("List capabilities")
         account.selected_models.return_value = (None, None)
         assert not _options(host.actions)["pair"]["available"]
         assert not _options(host.actions)["lesson_evidence"]["available"]

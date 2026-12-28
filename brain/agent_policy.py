@@ -1,8 +1,10 @@
 """Turn-local authority for the pilot and opt-in standalone adapters."""
 
 import json
+from asyncio import CancelledError as AsyncCancelledError
 from collections import deque
 from collections.abc import Callable
+from concurrent.futures import CancelledError as FutureCancelledError
 from copy import deepcopy
 from dataclasses import InitVar, dataclass, field
 from datetime import date
@@ -211,12 +213,25 @@ class Broker:
             token=uuid4().hex,
             expires=min(start + 60, self.grant.expires),
         )
+        if scope is not None:
+            # Resolving the permission may have outlasted the active turn.
+            # Only time actually spent in review pauses its active deadline.
+            if not self.valid() or stopped():
+                raise PilotError("cancelled")
+            start = self.clock()
+            if start >= preview.expires or self._revoked or self.timed_out_at(start):
+                raise PilotError("cancelled")
         self.decisions += 1
         try:
             decision = self.review(preview)
         finally:
             self.review_seconds += min(60, self.clock() - start)
-        if stopped() or not self.valid() or self.clock() >= preview.expires:
+        if (
+            stopped()
+            or not self.valid()
+            or self.clock() >= preview.expires
+            or self._revoked
+        ):
             raise PilotError("cancelled")
         if not isinstance(decision, Decision) or decision.token != preview.token:
             return False
@@ -523,6 +538,26 @@ def _scalar(name, value):
     return value
 
 
+def _client_call(call):
+    """Detach the four standalone tools' flat inputs without recursive copying."""
+    if (
+        type(call) is not Call
+        or type(call.call_id) is not str
+        or type(call.name) is not str
+        or type(call.arguments) is not dict
+    ):
+        raise PilotError("invalid_calls")
+    args = call.arguments.copy()
+    if any(type(k) is not str or type(v) not in (str, int) for k, v in args.items()):
+        raise PilotError("invalid_calls")
+    try:
+        if len(compact(args).encode()) > 8192:
+            raise PilotError("invalid_calls")
+    except ValueError:
+        raise PilotError("invalid_calls") from None
+    return Call(call.call_id, call.name, args)
+
+
 def _call_item(call):
     return {
         "type": "function_call",
@@ -535,7 +570,7 @@ def _call_item(call):
 def _current_grant(current):
     try:
         return current()
-    except Exception:  # noqa: BLE001 - never expose local grant diagnostics
+    except (Exception, AsyncCancelledError):  # noqa: BLE001 - withhold grant diagnostics
         return None
 
 
@@ -571,13 +606,17 @@ class ClientBroker(Broker):
         self._delivered = -1
         self._sent_once = False
         self._unknown_effect = False
+        self._timed_out = False
+        self._active_deadline = None
         g = self.grant
         if type(g) is not ClientGrant or not g.claim():
             self.revoke()
         else:
             self.valid()
 
-    def attach(self, clear_turn: Callable[[], None], *, today: date):
+    def attach(
+        self, clear_turn: Callable[[], None], *, today: date, active_deadline: float
+    ):
         """One consumer. Drop queued data even while a provider or review blocks."""
         if self._clear_turn is not None:
             raise PilotError("used_turn")
@@ -588,6 +627,7 @@ class ClientBroker(Broker):
         else:
             self._instructions = turn_instructions(today)
             self._clear_turn = clear_turn
+            self._active_deadline = active_deadline
 
     def revoke(self):
         super().revoke()
@@ -599,23 +639,44 @@ class ClientBroker(Broker):
         if clear:
             clear()
 
+    def timed_out_at(self, now):
+        """Stop work at the turn deadline without withdrawing a valid draft."""
+        if (
+            self._active_deadline is not None
+            and now >= self._active_deadline + self.review_seconds
+        ):
+            self._timed_out = True
+        return self._timed_out
+
+    def revoked_at(self, now):
+        """Check withdrawal and expiry after the last callback, without polling again."""
+        if not self._revoked and (
+            self.grant is not self._issued or not now < self._issued.expires
+        ):
+            self.revoke()
+        return self._revoked
+
+    def _same_recipient(self, scope):
+        return self._provider is None or self._provider.recipient == scope.recipient
+
     def valid(self):
         if self._revoked:
             return False
         g = self.grant
         try:
+            # The account and source checks can take time. A withdrawal or
+            # account switch during a lookup must invalidate this same poll.
             valid = (
                 self.current() is g is self._issued
-                and self.review is self._reviewer
+                and self._same_recipient(g.scope)
                 and self._sources.active() == g.scope
-                and (
-                    self._provider is None
-                    or self._provider.recipient == g.scope.recipient
-                )
+                and self._same_recipient(g.scope)
+                and self.current() is g is self.grant
+                and self.review is self._reviewer
                 and self.clock() < g.expires
                 and not self._revoked
             )
-        except Exception:  # noqa: BLE001 - never expose source or account diagnostics
+        except (Exception, AsyncCancelledError):  # noqa: BLE001 - withhold diagnostics
             valid = False
         if not valid:
             self.revoke()
@@ -641,8 +702,10 @@ class ClientBroker(Broker):
                     yield tool, reason
 
     def _permissions(self, tool, local):
-        if self._unknown_effect or not (
-            self.valid() if local else self.valid_for(self._provider)
+        if (
+            self._timed_out
+            or self._unknown_effect
+            or not (self.valid() if local else self.valid_for(self._provider))
         ):
             return
         scope = self.grant.scope
@@ -715,14 +778,16 @@ class ClientBroker(Broker):
         return result
 
     def _interrupted(self, stopped, *, deadline=None):
-        if (
-            stopped()
-            or not self.valid()
-            or (deadline is not None and self.clock() >= deadline)
+        if not self.valid():
+            return True
+        halted = stopped()
+        now = self.clock()
+        if (halted and not self._timed_out) or (
+            deadline is not None and now >= deadline
         ):
             self.revoke()
-            return True
-        return False
+        # Check both deadlines and withdrawal against the last clock sample.
+        return self.revoked_at(now) or self.timed_out_at(now)
 
     def _check(self, stopped):
         if self._interrupted(stopped):
@@ -740,7 +805,7 @@ class ClientBroker(Broker):
         if any(type(c.name) is not str or c.name not in offered for c in reply.calls):
             raise PilotError("denied")
         try:
-            expected = tuple(_call_item(c) for c in reply.calls)
+            expected = tuple(_call_item(_client_call(c)) for c in reply.calls)
             digests = tuple(_digest(item) for item in expected)
         except (ValueError, TypeError, RecursionError):
             raise PilotError("invalid_calls") from None
@@ -751,13 +816,18 @@ class ClientBroker(Broker):
         self._replay.extend(digests)
 
     def dispatch(self, call: Call, stopped, *, local=False):
+        # A queued dictionary can still change after batch validation. Detach
+        # again before any client callback and never dispatch a malformed pair.
+        try:
+            call = _client_call(call)
+        except PilotError:
+            if not local and self._pending:
+                raise
+            return Outcome("invalid", {})
         # No waiting behind a pending review or a slow adapter. Stop stays local.
         if not self._busy.acquire(blocking=False):
             return Outcome("denied", {})
         try:
-            # Use this same detached input for replay, grant, review and invocation.
-            # Even active() and cancellation polls can run client code.
-            call = deepcopy(call)
             if self._unknown_effect or not self.valid():
                 return Outcome("denied", {})
             self._check(stopped)
@@ -768,7 +838,7 @@ class ClientBroker(Broker):
             ):
                 raise PilotError("turn_order")
             outcome, permission = self._dispatch(call, stopped, local)
-            if outcome.status == "verified" and (stopped() or not self.valid()):
+            if outcome.status == "verified" and self._interrupted(stopped):
                 outcome = Outcome("unknown", {})
             if outcome.status == "unknown":
                 # This terminal status contains no evidence. Report it even if
@@ -789,7 +859,9 @@ class ClientBroker(Broker):
                 self._replay.append(_digest(output))
                 self._outputs.append((permission, outcome.status == "ok"))
             return outcome
-        except PilotError:
+        except PilotError as error:
+            if self._timed_out and not self._revoked and str(error) == "cancelled":
+                raise PilotError("timeout") from None
             self.revoke()
             raise
         finally:
@@ -824,7 +896,7 @@ class ClientBroker(Broker):
         if tool.review:
             try:
                 preview = self._approve(args, stopped, scope=scope, operation=action.id)
-            except Exception:  # noqa: BLE001 - fail closed on review interruption
+            except (Exception, AsyncCancelledError):  # noqa: BLE001 - abort review
                 raise PilotError("cancelled") from None
             if not preview:
                 return denied
@@ -864,13 +936,15 @@ class ClientBroker(Broker):
             # A returned receipt can follow persistence. Once the turn has
             # stopped we cannot use it, or assume the write never happened.
             if tool.review:
-                if stopped() or not self.valid():
+                if self._interrupted(stopped):
                     return Outcome("unknown", {}), p
             else:
                 self._check(stopped)
             result = self._project(tool, args, data, fields, local)
-        except Exception as error:  # noqa: BLE001 - never disclose adapter diagnostics
-            if isinstance(error, PilotError) and str(error) in ("cancelled", "revoked"):
+        except (Exception, AsyncCancelledError) as error:  # noqa: BLE001 - no adapter diagnostics
+            if isinstance(error, (AsyncCancelledError, FutureCancelledError)) or (
+                isinstance(error, PilotError) and str(error) in ("cancelled", "revoked")
+            ):
                 if not tool.review:
                     raise PilotError("cancelled") from None
                 # Once the adapter has the approved write, cancellation alone
@@ -916,6 +990,8 @@ class ClientBroker(Broker):
             self._busy.release()
 
     def _reserve_send(self, provider, request):
+        if self._timed_out:
+            raise PilotError("timeout")
         if self._unknown_effect:
             raise PilotError("unknown_effect")
         if not self.valid_for(provider) or self._instructions is None:
@@ -945,7 +1021,8 @@ class ClientBroker(Broker):
             or set(prompt) != {"role", "content"}
             or prompt["role"] != "user"
             or _digest(prompt["content"]) != self.grant.prompt_digest
-            or request.tools != self.catalogue()
+            # Equality on Python dictionaries treats True as 1 and False as 0.
+            or compact(request.tools) != compact(self.catalogue())
         ):
             raise PilotError("revoked")
         # This adapter contract permits only the native call pairs. Never echo
