@@ -586,6 +586,82 @@ def test_undated_checkpoints_sort_last_in_service_and_block_preview(library, sta
     assert PRIVATE not in client.payload
 
 
+@pytest.mark.parametrize("correct", [False, True])
+def test_generated_title_cannot_reveal_a_filename_past_its_storage_limit(
+    library, correct
+):
+    line = ("Private budget " + "x" * 85) + " (1).md"
+    body = "  \n " + line + "\nOrigami"
+    if correct:
+        ref = library.capture_memory("Old title")["ref"]
+        record = library.revise_memory(ref, "correct", body=body)
+    else:
+        record = library.capture_memory(body)
+    assert record["title"] == line[:100]
+    note = selection(library, record, (body.index("Origami"), len(body)))
+    client = Client(
+        library,
+        (note,),
+        permit(SEARCH, reuse="turn"),
+        permit(read(note.ref), "title body"),
+    )
+
+    def follow(request):
+        return batch(read(outputs(request)["one"]["results"][0]["ref"]))
+
+    assert client.turn(batch(SEARCH), follow, Reply("Done")).run().status == "answered"
+    evidence = outputs(client.requests[-1])
+    assert evidence["one"]["results"][0]["excerpt"] == "Origami"
+    assert evidence["three"] == {"title": "", "body": "Origami"}
+    assert "Private budget" not in client.payload
+    title_match = replace(SEARCH, arguments={"query": "private"})
+    client = Client(library, (note,), permit(title_match, "title"))
+    assert client.dispatch(title_match).result == {"results": []}
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Private budget (1).001",
+        "Private budget " + "x" * 205 + ".md",
+        "Private budget " + "🧩" * 102 + "x",  # Browser limit in UTF-16 units.
+    ],
+)
+def test_checkpoint_titles_hide_numeric_extensions_and_truncated_filenames(
+    library, title
+):
+    activity = Activity(
+        library,
+        {
+            "kind": "video",
+            "url": "https://example.invalid/lesson",
+            "title": title,
+            "at": 4,
+        },
+    )
+    activity.stop()
+    chosen = selection(library, library.recent_activities()[0], None)
+    client = Client(library, (chosen,), permit(RECENT, "title position_seconds"))
+    assert client.turn(batch(RECENT), Reply("Done")).run().status == "answered"
+    assert outputs(client.requests[-1])["two"]["results"] == [
+        {"title": "", "position_seconds": 4}
+    ]
+    assert "Private budget" not in client.payload
+
+
+def test_generated_title_checks_the_full_line_but_only_sends_the_bounded_title(library):
+    line = "Origami " + "paper " * 18 + PRIVATE
+    content = line + "\nFolds"
+    record = library.capture_memory(content)
+    chosen = selection(library, record, (content.index("Folds"), len(content)))
+    client = Client(library, (chosen,), permit(SEARCH, "title"))
+    assert client.turn(batch(SEARCH), Reply("Done")).run().status == "answered"
+    assert outputs(client.requests[-1])["one"]["results"] == [
+        {"title": line[:69] + "…"}
+    ]
+    assert PRIVATE not in client.payload and "Folds" not in client.payload
+
+
 @pytest.mark.parametrize(
     "path",
     [
@@ -605,6 +681,9 @@ def test_undated_checkpoints_sort_last_in_service_and_block_preview(library, sta
         "outside-selection-canary budget (1).md",
         "outside-selection-canary.c",
         "outside-selection-canary.7z",
+        "outside-selection-canary budget (1).001",
+        "[fold](<archive(2025)/1) outside-selection-canary>)",
+        '[fold](<archive(2025)/1) outside-selection-canary> "Label")',
         "[fold]:\n  <outside-selection-canary>",
     ],
 )
@@ -639,6 +718,11 @@ def test_no_paths_from_titles_passages_or_excerpts_in_provider_requests(library,
         "[paper](\noutside-selection-canary\n)",
         "[paper](\n  <outside-selection-canary(1)>\n)",
         "[paper](\n  <outside-selection-canary(1(2))>\n)",
+        "[fold](<archive(2025)/1) outside-selection-canary>)",
+        "[fold](\n  <archive(2025)/1) outside-selection-canary>\n)",
+        "[fold](<archive(2025)/1)\n  outside-selection-canary>)",
+        "[fold]:\n  <archive(2025)/1)\n  outside-selection-canary>",
+        r"[fold](archive\)outside-selection-canary)",
         "[paper]\n[fold](\n  outside-selection-canary\n)",
         "[label [tag]](\n  outside-selection-canary\n)",
         "[fold]:\n  <outside-selection-canary>",
@@ -646,6 +730,7 @@ def test_no_paths_from_titles_passages_or_excerpts_in_provider_requests(library,
         "outside-selection-canary budget (1).md",
         "outside-selection-canary.c",
         "outside-selection-canary.7z",
+        "outside-selection-canary budget (1).001",
         "[[outside-selection-canary|paper]]",
         "old:outside-selection-canary.md",
         "outside-selection-canary/private.txt",
@@ -714,13 +799,14 @@ def test_withheld_fields_cannot_create_matches_or_enter_the_index(
     [
         "",
         " [paper](outside-selection-canary.md)",
+        " [paper](<archive(2025)/1) outside-selection-canary>)",
         " https://example.invalid/outside-selection-canary",
         " old:outside-selection-canary.md",
         "\nold:outside-selection-canary.md",
     ],
 )
 def test_safe_fractions_and_adjacent_prose_stay_searchable(library, extra):
-    prose = "Fold 3/4 of a sheet for origami."
+    prose = "Fold 3/4 of a 12.5 cm sheet for origami."
     note = selection(library, library.capture_memory(prose + extra, title="Practice"))
     client = Client(
         library,

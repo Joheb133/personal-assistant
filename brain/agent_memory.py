@@ -73,12 +73,22 @@ class SelectedMemory:
 
 # Remove delimited links as a unit. Treat ambiguous paths as private through
 # the whole line, since spaces can be part of the filename.
-# Match at the closing bracket even if the label is nested. When parentheses
-# are ambiguous, conservatively withhold the rest of the destination line.
+# Match at the closing bracket even if the label is nested. A closing
+# parenthesis inside <...> or preceded by a backslash is part of the target.
 _DESTINATION = re.compile(
-    r"(?:!?\[[^\[\]]*)?\](?:"
-    r""":[ \t]*(?:\n[ \t]*)?[^\n]*(?:\n[ \t]*["'(][^\n]*)?"""
-    r"|\s*\((?:(?:[^()]|\([^()]*\))*\)|[ \t]*\n?[^\n]*))"
+    r"""
+    (?:!?\[[^\[\]]*)?\]
+    (?:
+        :[ \t]*(?:\n[ \t]*)? (?:<(?:[^<>\\]|\\.)*>)? [^\n]*  # definition
+        (?:\n[ \t]*["'(][^\n]*)?
+      | \s*\(
+        (?:
+            (?: [^()<>\\] | \\. | <(?:[^<>\\]|\\.)*> | \([^()<>\\]*\) )* \)
+          | [ \t]*\n?[^\n]*  # ambiguous syntax, withhold the destination line
+        )
+    )
+    """,
+    re.VERBOSE,
 )
 _LINK = re.compile(
     r"!?\[\[[^\[\]]*\]\]|!?\[[^\[\]]*\]\s*\[[^\[\]]*\]"
@@ -87,10 +97,10 @@ _LINK = re.compile(
     r"|(?<![\w-])[a-z][a-z0-9_-]*:[^\s:/\\]+\.md\b",
     re.IGNORECASE,
 )
-_FRACTION = re.compile(r"(?<![\w./:\\-])\d+/\d+(?![\w/\\-]|\.\w)")
+_NUMBER = re.compile(r"(?<![\w./:\\-])\d+[./]\d+(?![\w/\\-]|\.\w)")
 _PRIVATE = re.compile(
     r"[/\\]|(?<![\w-])[a-z_-][a-z0-9_-]*:\S|\bfile:|[a-f0-9]{32}|\[\[|\]\s*[:(\[]"
-    r"|\.\d*[a-z]",
+    r"|\.\w",
     re.IGNORECASE,
 )
 
@@ -109,13 +119,13 @@ def _safe(text, limit, *, passage=None, display=False):
     right = masked.find("\n", end)
     lines = masked[left : None if right == -1 else right].split("\n")
     for i, line in enumerate(lines):
-        if _PRIVATE.search(_FRACTION.sub(" ", line)):
+        if _PRIVATE.search(_NUMBER.sub(" ", line)):
             lines[i] = "\0" * len(line)
     window = "\n".join(lines)
     lo, hi = start - left, end - left
-    # Keep whole fractions. A clipped numerator can change the number or
+    # Keep whole fractions and decimals. A cut can change the number or
     # leave a leading slash that makes the broker reject the entire passage.
-    for number in _FRACTION.finditer(window):
+    for number in _NUMBER.finditer(window):
         if number.start() < lo < number.end():
             lo = number.end()
         if number.start() < hi < number.end():
@@ -125,6 +135,21 @@ def _safe(text, limit, *, passage=None, display=False):
         # A marker is for the passage reader only, never for retrieval.
         value = re.sub(r"\x00+", " [path withheld] " if display else " ", value).strip()
     return value if len(value) <= limit else value[: limit - 1] + "…"
+
+
+def _safe_title(title, body, *, activity):
+    if activity:
+        # Study Along clips page titles at 220 UTF-16 units. The checkpoint
+        # has no original text with which to rule out a missing extension.
+        if len(title.encode("utf-16-le")) >= 220 * 2:
+            return ""
+    else:
+        # Capture and correction can derive a title from a shortened first
+        # line. Inspect the complete source but emit only the stored prefix.
+        source = body.lstrip()
+        if source.startswith(title):
+            return _safe(source, 70, passage=(0, len(title)))
+    return _safe(title, 70)
 
 
 def _timestamp(value):
@@ -292,7 +317,9 @@ class MemoryAdapter:
             "ref": source.ref,
             "kind": source.kind,
             "origin": meta["origin"],
-            "title": _safe(meta["title"], 70) if "title" in fields else "",
+            "title": _safe_title(meta["title"], body, activity=activity)
+            if "title" in fields
+            else "",
             "date": captured[:10],
             "body": "",
         }
