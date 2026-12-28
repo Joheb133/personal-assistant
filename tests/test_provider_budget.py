@@ -1,6 +1,7 @@
 """Disposable inference allowances, with no account, network or device."""
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from threading import Event
 from unittest.mock import Mock
@@ -56,6 +57,52 @@ def test_cancel_during_async_setup_preserves_last_request(monkeypatch, pilot, st
     send.assert_not_called()
     assert provider.budget.requests == provider.budget.input_bytes == 0
     assert provider.budget.remaining == 1
+
+
+def test_cancelled_metadata_check_does_not_block_replacement(monkeypatch):
+    budget = ProviderBudget(plan=False, max_requests=1)
+    chat = LocalChat("text", budget=budget)
+    stop, checking, release = Event(), Event(), Event()
+    old, new = Mock(), Mock()
+    response = BytesIO(b'{"message":{"content":"Replacement"},"done":true}\n')
+    response.status = 200
+    new.getresponse.return_value = response
+
+    def connect(_image):
+        if not checking.is_set():
+            checking.set()
+            assert release.wait(5)
+            return old, False
+        return new, False
+
+    monkeypatch.setattr(chat, "_checked_connection", connect)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(list, chat.stream("old", (), None, stop))
+        try:
+            assert checking.wait(3) and not budget.remaining
+            stop.set()
+            assert list(chat.stream("new", (), None, Event())) == ["Replacement"]
+            assert not first.done()
+        finally:
+            release.set()
+        assert first.result() == []
+    old.request.assert_not_called()
+    old.close.assert_called_once()
+    assert new.request.call_count == budget.requests == 1
+
+
+def test_cancelled_reservation_cannot_dispatch_or_release_a_replacement():
+    budget = ProviderBudget(plan=True, max_requests=1)
+    stop = Event()
+    first = budget.reserve(stopped=stop)
+    stop.set()
+    with pytest.raises(BudgetError, match="request limit"):
+        budget.dispatch(first, b"{}")
+    with budget.reserve() as replacement:
+        first.release()
+        assert not budget.remaining
+        budget.dispatch(replacement, b"{}")
+    assert budget.requests == 1 and not budget.remaining
 
 
 def test_unspent_reservations_release_once_and_never_cross_sessions():

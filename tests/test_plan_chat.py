@@ -251,7 +251,8 @@ def test_cancellation_during_token_check_releases_unsent_slot(monkeypatch):
     c.quick = "fast"
     stopped = Event()
     checking, release = Event(), Event()
-    requests = transport(monkeypatch, httpx.Response(500))
+    reply = event("output_text.delta", "Replacement") + event("completed")
+    requests = transport(monkeypatch, httpx.Response(200, text=reply))
 
     def interrupt(*args, **kwargs):
         checking.set()
@@ -266,12 +267,16 @@ def test_cancellation_during_token_check_releases_unsent_slot(monkeypatch):
         with pytest.raises(BudgetError, match="request limit"):
             list(c.overview().stream("aside", (), None, Event()))
         assert c.budget.remaining == 0 and c.store.token.call_count == 1
+        stopped.set()
+        c.store.token.side_effect = None
+        assert list(c.stream("new question", (), None, Event())) == ["Replacement"]
+        assert thread.is_alive()
     finally:
         stopped.set()
         release.set()
         thread.join(3)
-    assert not thread.is_alive() and not requests
-    assert c.budget.remaining == 1 and not c.budget.requests
+    assert not thread.is_alive() and len(requests) == 1
+    assert c.budget.remaining == 0 and c.budget.requests == 1
 
 
 def test_unterminated_plan_output_has_a_local_limit(monkeypatch):

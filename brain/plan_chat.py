@@ -233,7 +233,7 @@ class PlanChat(Chat):
         if stopped.is_set():
             return
         try:
-            with reservation or self.budget.reserve() as slot:
+            with reservation or self.budget.reserve(stopped=stopped) as slot:
                 wire = self.prepare(question, history, image, style)
                 if stopped.is_set():
                     return

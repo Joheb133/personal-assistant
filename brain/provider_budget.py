@@ -2,7 +2,7 @@
 
 import json
 import os
-from threading import Lock
+from threading import Event, Lock
 
 DEFAULT_MAX_REQUESTS = 100
 MAX_INPUT_BYTES = 32 * 1024
@@ -64,8 +64,13 @@ def local_limit_environment():
 class Reservation:
     """A single use. Leaving before dispatch returns the slot to its owner."""
 
-    def __init__(self, budget):
+    def __init__(self, budget, stopped: Event | None):
         self._budget = budget
+        self._stopped = stopped
+
+    @property
+    def cancelled(self):
+        return self._stopped is not None and self._stopped.is_set()
 
     def release(self):
         with self._budget._lock:
@@ -128,6 +133,11 @@ class ProviderBudget:
     def _remaining(self):
         if self._error or not self._context:
             return 0
+        # A cancelled turn may still be blocked in a token or local model
+        # check. Reclaim its unsent slot before admitting its replacement.
+        for slot in tuple(self._pending):
+            if slot.cancelled:
+                self._pending.remove(slot)
         return self._limit - self._requests - len(self._pending)
 
     @property
@@ -149,22 +159,22 @@ class ProviderBudget:
         with self._lock:
             self._check(count)
 
-    def reserve(self):
-        return self.reserve_many(1)[0]
+    def reserve(self, *, stopped=None):
+        return self.reserve_many(1, stopped=stopped)[0]
 
-    def reserve_preload(self):
+    def reserve_preload(self, *, stopped=None):
         """Speculative local loads must leave room for a foreground answer."""
         with self._lock:
             if self.plan or self._remaining() < 2:
                 return None
-            slot = Reservation(self)
+            slot = Reservation(self, stopped)
             self._pending.add(slot)
             return slot
 
-    def reserve_many(self, count):
+    def reserve_many(self, count, *, stopped=None):
         with self._lock:
             self._check(count)
-            slots = tuple(Reservation(self) for _ in range(count))
+            slots = tuple(Reservation(self, stopped) for _ in range(count))
             self._pending.update(slots)
             return slots
 
@@ -199,7 +209,7 @@ class ProviderBudget:
         """Commit just before sending. Failures after this point still count."""
         self.check_context(wire, image)
         with self._lock:
-            if slot not in self._pending:
+            if slot not in self._pending or slot.cancelled:
                 raise BudgetError("request_limit")
             self._pending.remove(slot)
             self._requests += 1

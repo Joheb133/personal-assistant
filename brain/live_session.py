@@ -322,7 +322,11 @@ class LocalChat(Chat):
             "stream": False,
             "keep_alive": "30s",
         }
-        slot = self.budget.reserve_preload() if speculative else self.budget.reserve()
+        slot = (
+            self.budget.reserve_preload(stopped=stopped)
+            if speculative
+            else self.budget.reserve(stopped=stopped)
+        )
         if slot is None:
             return
         with slot:
@@ -354,7 +358,7 @@ class LocalChat(Chat):
     def _stream(self, question, history, image, stopped, style, *, reservation=None):
         if stopped.is_set():
             return
-        with reservation or self.budget.reserve() as slot:
+        with reservation or self.budget.reserve(stopped=stopped) as slot:
             body = self.prepare(question, history, image, style)
             with self._request(body, image, stopped, slot) as (response, thinking_only):
                 if response is None:
