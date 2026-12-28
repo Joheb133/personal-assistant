@@ -14,6 +14,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
+from .provider_budget import BudgetError, ProviderBudget, encode
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs(
  id TEXT PRIMARY KEY, ref TEXT NOT NULL, revision TEXT NOT NULL, operation TEXT NOT NULL,
@@ -94,6 +96,9 @@ def control(db_path, action="status", job_id=None):
 
 def _claim(db_path, daily_limit):
     at = time.time()
+    # The durable UTC counter already reserves attempts across processes and
+    # retries. A tighter launch limit can leave only template work eligible.
+    model_limit = ProviderBudget(plan=False, max_requests=daily_limit).remaining
     with _queue(db_path) as db:
         db.execute(
             """UPDATE jobs SET state=CASE WHEN attempts>=? THEN 'failed' ELSE 'queued' END,
@@ -111,7 +116,11 @@ def _claim(db_path, daily_limit):
                AND (?=0 OR operation='outline')
                AND NOT EXISTS(SELECT 1 FROM jobs WHERE state='running')
                ORDER BY rowid LIMIT 1""",
-            (at, os.getenv("AI_TEACHER_OUTLINES_ONLY") == "1"),
+            (
+                at,
+                os.getenv("AI_TEACHER_OUTLINES_ONLY") == "1"
+                or config["used"] >= model_limit,
+            ),
         ).fetchone()
         if not job:
             return None
@@ -211,7 +220,7 @@ def _request(path, payload=None):
             conn.request("GET", path)
         else:
             conn.request(
-                "POST", path, json.dumps(payload), {"Content-Type": "application/json"}
+                "POST", path, encode(payload), {"Content-Type": "application/json"}
             )
         with conn.getresponse() as response:
             if response.status != 200:
@@ -228,15 +237,10 @@ def _get(path, payload=None):
 
 def generate(note, model, check):
     """Return generated text and final timings for an installed local model."""
-    details = _get("/api/show", {"model": model})
-    if (
-        details.get("remote_host")
-        or details.get("remote_model")
-        or "cloud" in model.lower()
-        or details.get("details", {}).get("format") != "gguf"
-    ):
+    budget = ProviderBudget(plan=False, max_requests=1)
+    budget.check_available()
+    if "cloud" in model.lower():
         raise ValueError("An installed, local GGUF model is required")
-    check()
     request = {
         "model": model,
         "think": False,
@@ -256,10 +260,20 @@ def generate(note, model, check):
             "to check the result. Return JSON with keys experiment and check. Use at most 60 words. Do not invent user history."
         ),
         "prompt": json.dumps(
-            {"title": note["title"][:160], "note": note["body"][:3000]}
+            {"title": note["title"][:160], "note": note["body"][:3000]},
+            ensure_ascii=False,
         ),
         "options": {"num_ctx": 4096, "num_predict": 256, "temperature": 0.2, "seed": 7},
     }
+    budget.check_context(encode(request))
+    details = _get("/api/show", {"model": model})
+    if (
+        details.get("remote_host")
+        or details.get("remote_model")
+        or details.get("details", {}).get("format") != "gguf"
+    ):
+        raise ValueError("An installed, local GGUF model is required")
+    check()
     chunks = []
     next_check = 0
     with _request("/api/generate", request) as response:
@@ -312,6 +326,9 @@ def run_one(service, db_path, *, idle_seconds=600, daily_limit=30):
             return _finish(db_path, job, "stale")
     except Preempted:
         return _finish(db_path, job, "yielded")
+    except BudgetError as exc:
+        # Retrying the identical oversized payload cannot make it fit.
+        return _finish(db_path, job, "failed", exc.code)
     except (
         OSError,
         sqlite3.Error,

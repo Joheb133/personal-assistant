@@ -1,5 +1,6 @@
 """Cross-feature checks with a real vault, a disposable source and fake inference."""
 
+from threading import Event
 from unittest.mock import patch
 
 import pytest
@@ -37,8 +38,6 @@ def lesson(tmp_path):
 
 
 def test_followup_interrupts_without_repeating_cue_and_video_rearms(lesson):
-    from threading import Event
-
     h, send, _sent, _ = lesson
     tag = h.listener.stop = Event()
     h.mic_mode = "conversation"
@@ -71,9 +70,54 @@ def test_shared_lesson_conversation_actions_are_local(lesson):
     assert not generate.called and not host.activity.state["questions"]
 
 
-def test_mic_terms_and_optional_warmup_stay_local(lesson):
-    from threading import Event
+@pytest.mark.parametrize("stop", ["Interrupt", "Microphone off", "Stop listening"])
+def test_study_stop_abandons_a_pending_deletion(lesson, stop):
+    host, send, sent, _ = lesson
+    send("ask", epoch=0, question="Save a note: Keep this")
+    ref = host.actions.focus["ref"]
+    send("ask", epoch=0, question="Forget that note")
+    assert host.actions.pending
+    # Replay the explicit panel stops tested in voice-panel.test.cjs.
+    if stop != "Interrupt":
+        host.listener.stop = Event()
+        host.mic_mode = "chat"
+        host.preload = False
+        send("_mic", tag=host.listener.stop, key="onset", text="")
+        send("_mic", tag=host.listener.stop, key="voice", text=stop)
+        assert sent[-1]["text"] == stop
+    send("cancel", replace=False, tasks=stop == "Interrupt")
+    with patch.object(host.listener, "start"):
+        send("mic_mode", mode="off")
+    assert not host.actions.pending
+    send("cancel", replace=True)
+    send("ask", epoch=0, question="Yes")
+    assert host.lib.read_memory(ref)["body"].strip() == "Keep this"
 
+
+@pytest.mark.parametrize("review_speech", [False, True])
+def test_study_spoken_yes_can_still_confirm_the_current_review(lesson, review_speech):
+    host, send, sent, generate = lesson
+    send("ask", epoch=0, question="Save a note: Delete this")
+    send("ask", epoch=0, question="Forget that note")
+    assert host.actions.pending
+    host.listener.stop = Event()
+    host.mic_mode = "chat"
+    host.preload = False
+    send("_mic", tag=host.listener.stop, key="onset", text="")
+    send("_mic", tag=host.listener.stop, key="voice", text="Yes")
+    assert sent[-1]["text"] == "Yes"
+    if review_speech:
+        # Pausing input while editing a draft is not an explicit stop.
+        with patch.object(host.listener, "start"):
+            send("mic_mode", mode="off")
+    send("cancel", replace=True)
+    send("ask", epoch=0, question="Yes")
+    assert sent[-1]["text"] == "Deleted the note."
+    assert host.actions.focus is None and not host.actions.pending
+    generate.assert_not_called()
+
+
+def test_mic_terms_and_optional_warmup_stay_local(lesson):
     h, send, sent, _ = lesson
     tag = h.listener.stop = Event()
     h.preload = False

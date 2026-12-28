@@ -33,6 +33,47 @@ def test_outline_worker_leaves_local_model_jobs_queued(library, monkeypatch):
     assert worker._claim(db, 30)["operation"] == "outline"
 
 
+def test_zero_launch_limit_defers_local_model_and_keeps_templates(library, monkeypatch):
+    monkeypatch.setenv("AI_TEACHER_MAX_REQUESTS", "0")
+    db = library.db_path
+    note = library.capture_memory("An observatory trip", kind="note")
+    worker.enqueue(db, note["ref"], note["revision"], operation="local")
+    worker.enqueue(db, note["ref"], note["revision"], operation="outline")
+    assert run(library) == "done"
+    assert run(library) == "waiting"
+    assert worker.control(db)["counts"] == {"done": 1, "queued": 1}
+
+
+def test_worker_context_includes_schema_and_does_not_retry_overflow(
+    library, monkeypatch
+):
+    monkeypatch.setenv("AI_TEACHER_MAX_INPUT_BYTES", "128")
+    db = library.db_path
+    note = library.capture_memory("Private fixture", kind="note")
+    worker.enqueue(db, note["ref"], note["revision"], operation="local")
+    assert run(library) == "failed"
+    state = worker.control(db)
+    assert state["recent"][0]["error"] == "context_limit"
+    assert "Private fixture" not in repr(state)
+    assert run(library) == "waiting"
+
+
+def test_worker_retry_stays_within_the_daily_launch_cap(library, monkeypatch):
+    monkeypatch.setenv("AI_TEACHER_MAX_REQUESTS", "1")
+    note = library.capture_memory("Fixture", kind="note")
+    worker.enqueue(library.db_path, note["ref"], note["revision"], operation="local")
+
+    def fail(*args):
+        raise OSError("Unreachable")
+
+    monkeypatch.setattr(worker, "generate", fail)
+    monkeypatch.setattr(worker.time, "time", lambda: 10_000)
+    assert run(library) == "queued"
+    monkeypatch.setattr(worker.time, "time", lambda: 11_000)
+    assert run(library) == "waiting"
+    assert worker.control(library.db_path)["recent"][0]["attempts"] == 1
+
+
 def test_restart_after_publication(library, monkeypatch):
     note = library.capture_memory("Cooperative puzzle", kind="idea")
     db = library.db_path

@@ -19,6 +19,8 @@ On Windows, automatic processing checks time since keyboard or mouse input, phys
 
 The sibling `<db filename>.jobs.sqlite` stores references, revisions and operational state separately from disposable indexes. Repeated submission of the same operation, model name and source revision is idempotent. Daily limits count starts in UTC, including interruptions. After a process crash the next worker can reclaim the job after a five-minute lease. Errors stop after three attempts. Jobs made obsolete by edits or forgetting cannot publish the stale suggestion. The memory service checks the revision again at publication. The queue retains job IDs, references and error class names but no source text or generated replies.
 
+The worker uses its own daily counter. A lower [launch limit](LIVE.md#request-limits) on model requests makes only templates eligible once that many daily starts have occurred, including template starts. Model jobs stay queued. An oversized model request fails with `context_limit` before dispatch. The worker skips retries of that unchanged input and leaves the original note intact.
+
 ## Optional model
 
 Use an installed local GGUF model on a trusted Ollama server bound to 127.0.0.1. The worker does not download models. The default port is 11434. Set `AI_TEACHER_OLLAMA_PORT` in the worker shell to change it. Configure Ollama with `OLLAMA_NO_CLOUD=1`. The client checks local model metadata, skips proxies and does not follow redirects.
