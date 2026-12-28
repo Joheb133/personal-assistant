@@ -2,7 +2,7 @@
 
 import json
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 
 import pytest
 
@@ -336,6 +336,105 @@ def test_revised_source_and_withheld_corrections_never_restore_old_claims():
     hidden = replace(correction, source=replace(ARTICLE, ref="withdrawn"))
     assert not f.send("Recall hull", [current, hidden], purpose="recall")
     assert all(SECRET.encode() not in p for p in f.sent)
+
+
+@pytest.mark.parametrize("age, activation", [(900, SCOPE.activation), (10, "earlier")])
+def test_unavailable_correction_still_invalidates_a_claim_and_its_return_point(
+    age, activation
+):
+    f = Client()
+    claim = passage(
+        "Hull is 8 metres",
+        "summary",
+        CHAT,
+        age=1000,
+        key="width",
+        dependencies=(ARTICLE,),
+    )
+    checkpoint = replace(claim, kind="checkpoint")
+    correction = passage(
+        "Hull is 6 metres",
+        "correction",
+        CHAT,
+        key="width",
+        age=age,
+        activation=activation,
+    )
+    assert not f.send("Recall hull", [claim, correction], purpose="recall")
+    missing = f.send("Resume", [checkpoint, correction], purpose="resume")
+    assert isinstance(missing, Clarification) and not missing.choices
+    assert len(f.sent) == 1 and b"metres" not in f.sent[0]
+
+
+@pytest.mark.parametrize(
+    "dependency",
+    [
+        replace(ARTICLE, revision="edition-1"),
+        replace(COURSE, through_seconds=39),
+    ],
+)
+def test_ineligible_copy_cannot_displace_a_source_or_decide_between_checkpoints(
+    dependency,
+):
+    f = Client()
+    original = passage("Hull measurements", key="width", age=10)
+    copy = passage(
+        SECRET,
+        "summary",
+        CHAT,
+        speaker="assistant",
+        dependencies=(dependency,),
+        key="width",
+    )
+    got = f.send("Recall", [original, copy], purpose="recall", reference=ARTICLE.ref)
+    assert [r["text"] for r in got] == [original.text]
+    records = [
+        replace(original, kind="checkpoint"),
+        copy,
+        passage("Other task step", "checkpoint", COURSE),
+    ]
+    question = f.send("Continue", records, purpose="resume")
+    assert isinstance(question, Clarification) and len(question.choices) == 2
+    assert len(f.sent) == 1 and SECRET.encode() not in f.sent[0]
+
+
+class RepeatedHour(tzinfo):
+    """One synthetic repeated hour. No installed time zone rules required."""
+
+    def utcoffset(self, instant):
+        return timedelta(hours=1 - instant.fold)
+
+
+def test_repeated_hour_checks_age_and_future_records_by_instant():
+    local = datetime(2026, 10, 25, 1, 16, tzinfo=RepeatedHour(), fold=1)
+    old = local.replace(minute=10, fold=0)
+    exchange = passage(SECRET, "exchange", CHAT, activation=SCOPE.activation)
+    for now, at in ((local, old), (old.replace(minute=40), local)):
+        selection = select_context(
+            SCOPE, "More", [replace(exchange, at=at)], purpose="follow_up", now=now
+        )
+        f = Client()
+        assert f.turn("More", selection).run().status == "answered"
+        assert json.loads(f.sent[0])["input"] == [{"role": "user", "content": "More"}]
+
+
+def test_repeated_hour_orders_corrections_and_recall_by_instant():
+    now = datetime(2026, 10, 25, 1, 55, tzinfo=RepeatedHour(), fold=1)
+    first = now.replace(minute=48, fold=0)
+    second = now.replace(minute=5, fold=1)
+    old = passage("Hull 8 metres", "correction", key="width")
+    records = [
+        replace(old, at=first),
+        replace(old, at=second, text="Hull 6 metres"),
+        replace(passage("Hull first"), at=first),
+        replace(passage("Hull second"), at=second),
+    ]
+    context = select_context(SCOPE, "Recall hull", records, purpose="recall", now=now)
+    f = Client()
+    assert f.turn("Recall hull", context).run().status == "answered"
+    payload = f.sent[0]
+    assert b"8 metres" not in payload and b"6 metres" in payload
+    assert payload.index(b"Hull second") < payload.index(b"Hull first")
 
 
 def test_explicit_reference_and_authorised_summaries_do_not_outlive_their_dependencies():

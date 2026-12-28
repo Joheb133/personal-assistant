@@ -2,7 +2,7 @@
 
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Literal
 
 from .agent_policy import ContextPermission, ContextSource, Scope, _digest, compact
@@ -116,20 +116,18 @@ def _eligible(scope, records, now, idle_seconds):
     current = {s.ref: s for s in scope.context_sources}
     if not current:
         return
-    seen = set()
-    # Supersession precedes disclosure. A withheld correction must not resurrect
-    # an earlier claim. A stable key links the claim and any dependent copies.
     candidates = []
     for r in records:
-        if r.origin != origin or r.at.utcoffset() is None or r.at > now:
+        if r.origin != origin or r.at.utcoffset() is None:
+            continue
+        # Local datetimes sharing a time zone can compare equal across a clock
+        # change. Use instants for both the age checks and all subsequent ranking.
+        if r.at.tzinfo is not UTC:
+            r = replace(r, at=r.at.astimezone(UTC))
+        if r.at > now:
             continue
         if r.speaker not in ("assistant", "user", "source") or (
             r.kind in ("preference", "correction") and r.speaker != "user"
-        ):
-            continue
-        if (r.activation or r.kind == "exchange") and (
-            r.activation != scope.activation
-            or (now - r.at).total_seconds() >= idle_seconds
         ):
             continue
         live = current.get(r.source.ref)
@@ -137,11 +135,19 @@ def _eligible(scope, records, now, idle_seconds):
             continue
         candidates.append(r)
     candidates.sort(key=lambda x: (x.kind == "correction", x.at), reverse=True)
+    corrected = set()
     for r in candidates:
-        if r.key:
-            if r.key in seen:
-                continue
-            seen.add(r.key)
+        # The latest user correction invalidates the claim and dependent copies
+        # even when the correction itself can no longer be shared.
+        if r.key in corrected:
+            continue
+        if r.kind == "correction" and r.key:
+            corrected.add(r.key)
+        if (r.activation or r.kind == "exchange") and (
+            r.activation != scope.activation
+            or (now - r.at).total_seconds() >= idle_seconds
+        ):
+            continue
         if r.kind == "summary" and not r.dependencies:
             continue
         if not all(_permitted(s, current) for s in (r.source, *r.dependencies)):
@@ -222,6 +228,7 @@ def select_context(
         return Selection(scope, digest, ())
     if purpose not in ("follow_up", "recall", "resume"):
         raise ValueError("Invalid context purpose")
+    now = now.astimezone(UTC)
 
     ranked = []
     if purpose == "resume":
@@ -256,11 +263,12 @@ def select_context(
                     break
 
     contents = []
-    seen = set()
+    # Ordinary duplicates compete only after eligibility and targeting.
+    seen_keys, seen_text = set(), set()
     excerpts = 0
     for entry, reason in ranked:
-        key = " ".join(entry.text.casefold().split())
-        if key in seen:
+        text = " ".join(entry.text.casefold().split())
+        if entry.key in seen_keys or text in seen_text:
             continue
         working = (
             entry.kind in ("exchange", "goal", "preference")
@@ -271,7 +279,9 @@ def select_context(
             if excerpts >= 3:
                 continue
             excerpts += 1
-        seen.add(key)
+        if entry.key:
+            seen_keys.add(entry.key)
+        seen_text.add(text)
         contents.append(entry.render(reason))
         if len(contents) == 6:
             break
