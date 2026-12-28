@@ -163,14 +163,12 @@ class Client:
         self.lookup_window = None
         self.voice_events = queue.Queue()
         self.voice_epoch = self.recording_epoch = object()
+        self.displayed_review = (None, None)
+        self.display_review_id = None
         self.speaker = Speaker(
             lambda err: self.voice_events.put((self.speaker.stop, "sound_error", err))
         )
-        self.listener = Listener(
-            lambda tag, key, text: self.voice_events.put(
-                (tag, key, text, self.voice_epoch)
-            )
-        )
+        self.listener = Listener(self.queue_voice)
         self.listener.playing = self.speaker.speaking
         self.draft = None
         self.dictated, self.reply = "", ""
@@ -783,10 +781,10 @@ class Client:
         # A spoken approval belongs to the topic that was visible at onset.
         def changed(*_):
             self.lookup_review = object()
+            self.display_review()
 
-        topic = tk.StringVar(box)
+        topic = tk.StringVar(box, value=" ".join(query.split()))
         topic.trace_add("write", changed)
-        topic.set(" ".join(query.split()))
         entry = ttk.Entry(box, width=68, textvariable=topic)
         entry.pack(fill="x", pady=12)
         entry.focus_set()
@@ -824,6 +822,7 @@ class Client:
         )
         ttk.Button(box, text="Cancel", command=dialog.destroy).pack(side="right")
         dialog.bind("<Escape>", lambda _: dialog.destroy())
+        changed()
 
     def show_work(self, *, refresh=False):
         import tkinter as tk
@@ -870,6 +869,9 @@ class Client:
         # A task is a different submission even if validation fails. It can
         # neither answer a preview nor turn a local decision into a new topic.
         review = self.current_review()
+        # A player choice in the editor can outlive the prompt it answered.
+        # Explicit queries (for example a reviewed lookup) have their own source.
+        origin = self.dictated_review if query is None and self.dictated else None
         self.discard_proposals()
         coord = self.coordinator
         coord.listening = False
@@ -878,7 +880,7 @@ class Client:
         if query is None:
             query = self.editor.get("1.0", "end").strip()
         if action in ("side", "think", "research", "pair", "review"):
-            if _desktop_decision(query, review):
+            if _desktop_decision(query, review, origin):
                 self.status.set("Cancelled. Enter a question to start a task.")
                 return
             if help_request(query):
@@ -1069,6 +1071,31 @@ class Client:
         if self.lookup_window and self.lookup_window.winfo_exists():
             return self.lookup_review
         return self.context.dialog or self.actions.pending or self.actions.players
+
+    def display_review(self):
+        """Publish the prompt to speech only after Tk has drawn its contents."""
+        review = self.current_review()
+        if review is not None and review is self.displayed_review[1]:
+            return
+        self.clear_displayed_review()
+        if review is None:
+            return
+
+        def displayed():
+            self.display_review_id = None
+            if self.current_review() is review:
+                # Only a player choice needs its vocabulary after replacement.
+                # Keep Tk objects and action arguments out of the voice queue.
+                token = review if isinstance(review, PlayerChoice) else object()
+                self.displayed_review = (token, review)
+
+        self.display_review_id = self.root.after_idle(displayed)
+
+    def clear_displayed_review(self):
+        if self.display_review_id is not None:
+            self.root.after_cancel(self.display_review_id)
+            self.display_review_id = None
+        self.displayed_review = (None, None)
 
     def stale_decision(self, text, review):
         current = self.current_review()
@@ -1290,6 +1317,9 @@ class Client:
         # events and a recognition still in progress at the time of Interrupt.
         self.voice_epoch = object()
         self.native_onset = self.recording_review = None
+        if self.mode.current() == 0:
+            # One-shot dictation has no later ready event to reset the label.
+            self.change_mode()
         self._cancel_turn()
 
     def _cancel_turn(self):
@@ -1319,6 +1349,7 @@ class Client:
         # worker has offered but Tk has not displayed yet.
         if self.native and self.native.review:
             self.interrupt()
+        self.clear_displayed_review()
         self.actions.cancel_pending()
         if self.lookup_window and self.lookup_window.winfo_exists():
             self.lookup_window.destroy()
@@ -1376,6 +1407,7 @@ class Client:
         self.status.set("Stopped" + (" · " + effects if effects else ""))
 
     def pause(self):
+        self.clear_displayed_review()
         self.stop()
         self.previous_verified = 0
         self.previous_unknown = False
@@ -1418,6 +1450,7 @@ class Client:
         if event.widget is self.root:
             if self.native:
                 self.native.cancel()
+            self.clear_displayed_review()
             self.context.shortcut_stop.set()
             if self.tick_id:
                 self.root.after_cancel(self.tick_id)
@@ -1454,7 +1487,14 @@ class Client:
         self.status.set("Dictating into draft")
         self.listener.start("once")
 
-    def voice_event(self, tag, key, text, epoch=None):
+    def queue_voice(self, tag, key, text):
+        # Called from the listener thread. A preview or edit can arrive before
+        # Tk processes this onset, even during the very same UI tick.
+        epoch = self.voice_epoch
+        origin = self.displayed_review[0] if key == "onset" else None
+        self.voice_events.put((tag, key, text, epoch, origin))
+
+    def voice_event(self, tag, key, text, epoch=None, origin=None):
         if key == "sound_error":
             if tag is self.speaker.stop:
                 self.playback_status.set(text)
@@ -1483,8 +1523,14 @@ class Client:
                 }[text]
             )
         elif key == "onset":
-            # A preview can change while recognition is still running.
-            self.recording_review = self.current_review()
+            current = self.current_review()
+            token, shown = self.displayed_review
+            # Direct UI events have no queue delay. For listener events even
+            # an absent prompt at onset is binding, never infer it later.
+            if epoch is None or (origin is token and shown is current):
+                self.recording_review = current
+            else:
+                self.recording_review = origin
             self.context.voice_start = time.monotonic()
             self.mic_activity = time.monotonic()
             self.native_onset = None
@@ -1875,6 +1921,7 @@ class Client:
 
     def close_native_review(self):
         if self.native_dialog:
+            self.clear_displayed_review()
             self.native_dialog.destroy()
             self.native_dialog = None
 
@@ -1916,6 +1963,7 @@ class Client:
                 side="left", padx=12, pady=8
             )
         self.status.set("Review the proposed task. No voice approval.")
+        self.display_review()
 
     def check_native(self):
         if self.native and (problem := self.native.invalid()):
@@ -2018,12 +2066,15 @@ class Client:
                     self.playback_status.set("Say “go on” or “read the rest”.")
                 self.status.set("Ready")
             else:
-                if isinstance(part, client_actions.Completed):
+                completed = isinstance(part, client_actions.Completed)
+                if completed:
                     part = client_actions.show_result(self, part)
                     if action == "Discuss" and self.reply.strip():
                         self.remember_discussion(self.reply.rstrip())
                 self.reply += part
                 self.write(part)
+                if completed:
+                    self.display_review()
                 self.read_aloud(part, False)
         self.tick_id = self.root.after(50, self.tick)
 

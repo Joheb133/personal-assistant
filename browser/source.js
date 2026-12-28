@@ -480,6 +480,7 @@
             sample();
             send({
               op: "control",
+              controlId: msg.controlId,
               text: "Player updated",
               action: msg.action,
               id: msg.id,
@@ -492,6 +493,7 @@
           if (serial !== controlId) return;
           send({
             op: "error",
+            controlId: msg.controlId,
             text: "Could not change position. Use the player directly.",
           });
         }

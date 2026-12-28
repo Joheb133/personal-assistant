@@ -278,6 +278,7 @@ def native_preview(ui):
     fixture = Fixture(batch(SAVE), permissions=(allow(SAVE),))
     ui.send(spoken=PROMPT, native=fixture.prepare)
     wait(ui, lambda: ui.native_dialog)
+    ui.root.update_idletasks()  # Display the prompt before accepting fresh speech.
     assert ui.current_review() is ui.native_dialog
     return fixture
 
@@ -582,6 +583,28 @@ def test_selected_trial_cannot_receive_an_existing_or_replaced_player_choice(
     ui.send(native=fixture.prepare)
     assert not ui.native and not ui.actions.players
     assert not fixture.sent and not ui.chat.sent and not ui.chat.budget.requests
+
+
+@pytest.mark.parametrize("route", ["side", "think", "review", "pair", "research"])
+def test_task_button_cannot_forward_a_player_draft_after_native_replacement(
+    ui, monkeypatch, route
+):
+    ui.actions.players = PlayerChoice(time.monotonic() + 30, "pause", ("Second",))
+    ui.display_review()
+    ui.root.update_idletasks()
+    tag = ui.listener.stop = Event()
+    ui.listener.emit(tag, "onset", "")
+    ui.listener.emit(tag, "voice", "Second.")
+    ui.tick()
+    assert ui.dictated == "Second." and ui.dictated_review is ui.actions.players
+    fixture = native_preview(ui)
+    old = ui.native
+    monkeypatch.setattr(ui.coordinator, "begin", pytest.fail)
+    monkeypatch.setattr(ui, "review_lookup", pytest.fail)
+    ui.task(route)
+    assert old.turn.stopped.is_set() and not ui.native and not ui.current_review()
+    assert not ui.chat.sent and not ui.session.history and not fixture.invoked
+    assert ui.chat.budget.requests == len(fixture.sent) == 1
 
 
 @pytest.mark.parametrize(

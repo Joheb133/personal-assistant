@@ -213,6 +213,142 @@ def test_desktop_unmatched_speech_cannot_confirm_a_later_preview(app, onset):
     assert not app.calls
 
 
+def _queue_speech(ui, route, words):
+    ui.mode.current(0 if route == "dictated" else 2)
+    ui.review.set(route == "reviewed")
+    tag = ui.listener.stop = Event()
+    ui.listener.emit(tag, "onset", "")
+    ui.listener.emit(tag, "decoding", "")
+    ui.listener.emit(tag, "voice", words)
+
+
+def _deliver_speech(ui, route):
+    ui.tick()
+    if route == "dictated":
+        ui.submit_text()
+    elif route == "reviewed":
+        ui.submit_heard()
+
+
+@pytest.mark.parametrize("route", ["direct", "reviewed", "dictated"])
+@pytest.mark.parametrize("action", ["delete", "player"])
+@pytest.mark.parametrize("when", ["before adoption", "before display", "after display"])
+def test_queued_desktop_speech_requires_an_already_displayed_prompt(
+    app, monkeypatch, route, action, when
+):
+    ui = app.ui
+    if action == "delete":
+        app.ask("Save a note: Keep this")
+        ref = ui.actions.focus["ref"]
+        request, words = "Forget that note", "Yes."
+    else:
+        assert app.ask("Pause the music") == "Which player?"
+        request, words = "Skip this song", "Second."
+    original_show = live.client_actions.show_result
+    seen = []
+
+    def show(client, result):
+        seen.append(result)
+        if when == "before adoption":
+            _queue_speech(ui, route, words)
+        answer = original_show(client, result)
+        if when == "before display":
+            _queue_speech(ui, route, words)
+        return answer
+
+    with monkeypatch.context() as patch:
+        patch.setattr(live.client_actions, "show_result", show)
+        ui.send(spoken=request)
+        app.wait(lambda: bool(seen))
+    assert ui.current_review()
+    if when == "after display":
+        _queue_speech(ui, route, words)
+    _deliver_speech(ui, route)
+    if when == "after display":
+        app.wait(lambda: ui.status.get() == "Ready")
+        if action == "delete":
+            assert "Deleted" in ui.reply
+        else:
+            assert app.commands[-1] == ("skip", "Second")
+    else:
+        assert "review changed" in ui.status.get()
+        if action == "delete":
+            assert ui.service.read_memory(ref)["body"].strip() == "Keep this"
+        else:
+            assert app.commands == [("pause", "music"), ("skip", "music")]
+    assert not app.calls and not ui.current_review()
+
+
+@pytest.mark.parametrize("route", ["direct", "reviewed", "dictated"])
+@pytest.mark.parametrize("edit", [False, True])
+def test_queued_desktop_lookup_approval_is_bound_before_tk_delivery(
+    app, monkeypatch, route, edit
+):
+    ui = app.ui
+    monkeypatch.setattr(live.research, "available", lambda: True)
+    task = Mock()
+    monkeypatch.setattr(ui, "task", task)
+    ui.review_lookup("First topic")
+    ui.root.update_idletasks()
+    _queue_speech(ui, route, "Approve this search")
+    if edit:
+        _lookup_entry(ui).insert("end", " with an edit")
+        ui.root.update_idletasks()
+    _deliver_speech(ui, route)
+    if edit:
+        task.assert_not_called()
+        assert "review changed" in ui.status.get()
+    else:
+        task.assert_called_once_with("research", "First topic")
+    assert not app.calls and not ui.current_review()
+
+
+def test_interrupt_ends_one_shot_dictation_during_decoding(app):
+    ui = app.ui
+    ui.mode.current(0)
+    tag = ui.listener.stop = Event()
+    ui.listener.emit(tag, "onset", "")
+    ui.listener.emit(tag, "decoding", "")
+    ui.tick()
+    assert ui.mic_label.get() == "Transcribing..."
+    ui.cancel_request()
+    ui.listener.emit(tag, "voice", "Discard this.")
+    ui.tick()
+    assert ui.mic_label.get() == "Microphone off"
+    assert tag.is_set() and not ui.dictated and not app.calls
+
+
+@pytest.mark.parametrize("route", ["direct", "reviewed", "dictated"])
+@pytest.mark.parametrize("early", [True, False])
+def test_queued_desktop_screen_approval_requires_displayed_evidence(
+    app, monkeypatch, route, early
+):
+    ui = app.ui
+    preview = ui.context.preview
+
+    def show(review):
+        if early:
+            _queue_speech(ui, route, "Use this once")
+        preview(review)
+
+    monkeypatch.setattr(ui.context, "preview", show)
+    ui.session.select(app.window)
+    ui.session.store_frame(app.window, ui.session.clock(), jpeg())
+    ui.refresh_frames()
+    ui.context.snapshot_ready(ui.frame_ids[-1], "What's on my screen?")
+    ui.root.update_idletasks()
+    assert ui.context.pending and not app.calls
+    if not early:
+        _queue_speech(ui, route, "Use this once")
+    _deliver_speech(ui, route)
+    if early:
+        assert not app.calls and "review changed" in ui.status.get()
+    else:
+        app.wait(lambda: ui.status.get() == "Ready")
+        assert len(app.calls) == 1 and app.calls[0][2] == jpeg()
+    assert not ui.current_review() and not ui.context.pending
+
+
 @pytest.mark.parametrize("change", ["replace", "edit", "same"])
 def test_desktop_search_draft_only_approves_the_reviewed_topic(
     app, monkeypatch, change
@@ -367,6 +503,33 @@ def test_player_answers_cannot_be_submitted_as_independent_tasks(
     assert not ui.actions.players and not begin.called and not app.calls
     assert not ui.service.recall()["results"] and not ui.lookup_window
     assert app.commands == [("pause", "music")]
+
+
+@pytest.mark.parametrize("route", ["side", "think", "pair", "review", "research"])
+@pytest.mark.parametrize("replace", [False, True])
+def test_task_buttons_reject_dictated_choices_after_the_prompt_is_gone(
+    app, monkeypatch, route, replace
+):
+    ui = app.ui
+    assert app.ask("Pause the music") == "Which player?"
+    tag = ui.listener.stop = Event()
+    ui.mode.current(0)
+    ui.voice_event(tag, "onset", "")
+    ui.voice_event(tag, "voice", "Second.")
+    assert ui.dictated == "Second." and ui.dictated_review is ui.actions.players
+    if replace:
+        ref = _deletion(app)
+    else:
+        ui.discard_proposals()
+    begin = Mock(side_effect=AssertionError)
+    monkeypatch.setattr(ui.coordinator, "begin", begin)
+    monkeypatch.setattr(live.research, "available", lambda: True)
+    ui.task(route)
+    assert "Cancelled" in ui.status.get() and not ui.current_review()
+    assert not begin.called and not app.calls and not ui.lookup_window
+    assert app.commands == [("pause", "music")]
+    if replace:
+        assert ui.service.read_memory(ref)["body"].strip() == "Keep this"
 
 
 def test_speech_toggle_and_only_reviewed_lookup_can_be_approved(app, monkeypatch):

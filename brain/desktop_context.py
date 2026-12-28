@@ -105,6 +105,7 @@ class DesktopContext:
     def cancel_review(self):
         self.pending = None
         if self.dialog is not None:
+            self.ui.clear_displayed_review()
             self.dialog.destroy()
             self.dialog = None
 
@@ -347,6 +348,7 @@ class DesktopContext:
         ttk.Button(box, text="Use this once", command=self.approve).pack(side="left")
         ttk.Button(box, text="Cancel", command=self.cancel_review).pack(side="right")
         dialog.lift()
+        ui.display_review()
 
     def approve(self):
         ui = self.ui
