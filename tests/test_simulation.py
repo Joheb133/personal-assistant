@@ -46,6 +46,20 @@ def test_disposal_after_worker_failure_and_timeout(monkeypatch, tmp_path):
     assert not list(tmp_path.iterdir())
 
 
+@pytest.mark.parametrize(
+    "reason", ["trial exceeded duration limit", "cancelled", "worker exited"]
+)
+def test_lost_local_worker_metrics_are_unknown(reason):
+    from scripts.simulate import evaluate
+
+    failed = {"name": "local", "status": "failed", "reason": reason}
+    assert evaluate([failed])["provider_requests"] is None
+    failed["metrics"] = {"provider_requests": 1}
+    assert evaluate([failed])["provider_requests"] == 1
+    failed["metrics"]["provider_requests"] = 0
+    assert evaluate([failed])["provider_requests"] == 0
+
+
 def test_regression_uses_real_dispatch_and_effect_checks():
     from scripts.simulate import run
 

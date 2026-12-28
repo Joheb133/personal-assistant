@@ -485,6 +485,7 @@ def test_tighter_input_limit_rejects_both_comparison_routes_locally(monkeypatch)
     for legacy in (True, False):
         row = trial(CASES[0], provider=provider, legacy=legacy)
         assert row["reason"] == "context_limit"
+        assert row["requests"] == 0
     assert not provider.requests and not provider.stats
 
 

@@ -40,6 +40,7 @@ Replay a complete synthetic local dialogue offline with `& '.\Test Assistant.cmd
 
 ## Reading the evidence
 
+- A failed local trial reports `provider_requests` as `null` when the worker exits before returning its count. A timeout can occur after dispatch. Only a measured zero or a path that skips inference establishes that no request was sent.
 - Review `summary.scenario_status`, `complete`, `not_run`, coverage gaps and per-trial events before comparing runs. The report distinguishes successful conversational actions from direct negative tool checks. A small mode intentionally leaves gaps outside its scope.
 - Each text scenario represents one user goal. The runner counts explicit requests to press controls, look up commands or file notes with text patterns. It records consent, clarification and OS steps separately. This estimate can miss indirect wording. No human operates a GUI for a conversational pass.
 - A trial records its seed, user turns and expected outcomes, tool responses, event timings, CPU time and peak process memory. To reproduce a failure, use the same revision, mode and settings with the failed seed and one round. The code defines each synthetic starting state. Timing and random internal record IDs can differ.

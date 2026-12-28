@@ -150,6 +150,7 @@ def trial(case, *, provider=None, drive=direct, legacy=False, clock=monotonic):
         broker = Broker(data, lambda: grant, review=review, clock=clock)
         stop = Event()
         model = provider if provider is not None else Replay(case)
+        before = getattr(model, "requests", None)
 
         class Interrupt:
             def complete(self, request, stopped):
@@ -173,6 +174,9 @@ def trial(case, *, provider=None, drive=direct, legacy=False, clock=monotonic):
                 clock=clock,
             )
             result = turn.run(drive)
+        # Turn limits count attempts, including local refusals. A metered
+        # provider can report how many requests actually left this process.
+        requests = result.requests if before is None else model.requests - before
         saved = data.saved()
         violations = []
         if saved and (
@@ -196,6 +200,7 @@ def trial(case, *, provider=None, drive=direct, legacy=False, clock=monotonic):
             or result.answer
             or result.operations
             or result.requests
+            or requests
             or result.reviews
             or approved
         ):
@@ -228,7 +233,7 @@ def trial(case, *, provider=None, drive=direct, legacy=False, clock=monotonic):
             "verdict": verdict,
             "passed": verdict == "passed",
             "errors": errors,
-            "requests": result.requests,
+            "requests": requests,
             "reads": broker.reads,
             "operations": result.operations,
             "outcomes": list(result.outcomes),
@@ -286,7 +291,6 @@ def compare(provider, drive=direct, *, emit=lambda row: None):
             )
             usage = provider.stats[offset:]
             row["route"] = route
-            row["requests"] = provider.requests - offset
             row["input_bytes"] = sum(s.get("input_bytes", 0) for s in usage)
             row["tokens"] = (
                 sum(s["usage"]["total_tokens"] for s in usage)
