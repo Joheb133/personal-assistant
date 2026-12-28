@@ -590,17 +590,22 @@ class Client:
         self.side_bar.configure(padding=(16, 2))
         button(self.side_bar, "Back to answer", lambda: self.task("continue"))
         button(self.side_bar, "Dismiss", self.dismiss_side)
+        side_scroll = ttk.Scrollbar(self.side_bar, orient="vertical")
+        side_scroll.pack(side="right", fill="y")
         self.side_text = tk.Text(
             self.side_bar,
             font=("Segoe UI", 10),
             foreground=ink,
-            height=2,
+            # Job.display() separates the question and reply with a blank line.
+            height=3,
             width=1,
             state="disabled",
             wrap="word",
+            yscrollcommand=side_scroll.set,
             padx=6,
             pady=4,
         )
+        side_scroll.configure(command=self.side_text.yview)
         self.side_text.pack(side="left", expand=True, fill="x")
         self.side_bar.grid_remove()
         inputs = row(17)

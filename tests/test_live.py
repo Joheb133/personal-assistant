@@ -678,8 +678,13 @@ def test_busy_window_keeps_controls_and_transcript_readable(desktop, scale):
         client.mic_name.set("Synthetic test microphone")
         client.playback_status.set("Replay paused · say go on to continue")
         client.work_status.set("Background task in progress")
-        client.show_side("A short side answer")
+        client.task("side", "Can you hear me?")
         root.update()
+        answer = client.side_text.search("Yes, I'm here.", "1.0", exact=True)
+        assert answer and client.side_text.dlineinfo(answer)
+        assert client.side_text.dlineinfo(answer)[3] >= font.Font(
+            root=root, font=client.side_text["font"]
+        ).metrics("linespace")
         line = font.Font(root=root, font=client.output["font"]).metrics("linespace")
         assert client.output.winfo_height() - 2 * int(client.output["pady"]) >= 3 * line
         assert client.output.dlineinfo("end-1c")[3] >= line
