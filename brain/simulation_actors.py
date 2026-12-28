@@ -47,7 +47,10 @@ class User:
     def __init__(self, service, report, options, *, provider=None, **adapters):
         self.report = report
         self.rand = random.Random(options["seed"])
-        self.dispatcher = client_actions.new_dispatcher(service, **adapters)
+        available = {"model": lambda: True, **adapters.pop("available", {})}
+        self.dispatcher = client_actions.new_dispatcher(
+            service, available=available, **adapters
+        )
         self.dialogue = Conversation(service)
         self.session = LiveSession()
         self.provider = provider or Recording()
@@ -83,7 +86,7 @@ class User:
         if result is None:
             plan = self.dialogue.plan(text, adaptive=True)
             configured = client_actions.model_turn(
-                self.provider, plan, None, self.use_memories
+                self.provider, plan, None, self.use_memories, self.dispatcher
             )
             source = respond(
                 note,

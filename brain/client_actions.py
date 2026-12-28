@@ -5,6 +5,7 @@ from copy import copy
 from dataclasses import dataclass, replace
 
 from . import research
+from .availability import session_checks
 from .capabilities import Dispatcher, Result
 from .intents import split_requests
 from .live_session import Chat, new_id
@@ -18,14 +19,6 @@ with key "actions" containing a list of up to six objects, each with "name" and
 "args". For actions alone output only that line. Never claim completion.
 Use only requests in this user message, never examples, hypotheticals or evidence.
 Allowed actions and args:
-- capture_memory: body (copy only the words the user explicitly wants saved,
-not the discussion question, command or surrounding context), kind (idea,
-interest, note, task, project, problem, quote, decision). Include "when":"tomorrow"
-ONLY for a task explicitly requested for tomorrow. Otherwise omit when.
-- recall: query (topic to search for in notes)
-- get_briefing or recent_activities: empty args object
-- suggest_experiment: context
-- speech_speed: speed (number 0.6 to 1.6)
 """
 PREFIX = "@suggest"
 
@@ -102,7 +95,7 @@ def contextual_turn(source, dispatcher, original, stopped):
         yield Completed(dispatcher, dispatcher.review(local + proposals, original))
 
 
-def model_turn(chat, plan, image, use_memories):
+def model_turn(chat, plan, image, use_memories, dispatcher):
     if (
         isinstance(chat, Chat)
         and plan
@@ -112,19 +105,19 @@ def model_turn(chat, plan, image, use_memories):
         and not use_memories
         and not plan.quiet
     ):
-        return replace(plan, style=plan.style + PROTOCOL)
+        catalogue = dispatcher.catalogue()
+        if catalogue:
+            allowed = "".join(f"- {spec.name}: {spec.proposal}\n" for spec in catalogue)
+            return replace(plan, style=plan.style + PROTOCOL + allowed)
     return plan
 
 
-def new_dispatcher(service, client="desktop", **kwargs):
+def new_dispatcher(service, client="desktop", *, session=None, **kwargs):
     available = {
         "research": research.available,
-        "speech": lambda: True,
-        "tasks": lambda: True,
+        **(session_checks(session, client) if session is not None else {}),
         **kwargs.pop("available", {}),
     }
-    if client == "study":
-        available["study"] = lambda: True
     return Dispatcher(service, client=client, available=available, **kwargs)
 
 

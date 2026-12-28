@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from time import monotonic
 from uuid import uuid4
 
+from .availability import Availability
 from .intents import intent, split_requests
 from .inventory import CAPABILITIES, MEMORY, REVIEWABLE, TEACHING
 from .library import digest
@@ -27,13 +28,6 @@ __all__ = [
     "Result",
     "Status",
 ]
-
-HELP_EXTRAS = {
-    "speech": "Repeat the last sentence, resume your answer or read the rest",
-    "tasks": "Ask a side question, think in the background or read the results",
-    "research": "Look up a topic on Wikipedia after reviewing the search",
-    "study": "Bookmark this part or ask a question about the shared lesson",
-}
 
 
 def _article(kind):
@@ -73,84 +67,92 @@ class Dispatcher:
         if self.pending and self.pending[2].get("shared"):
             self.pending = None
 
-    def _reason(self, name):
-        if name in ("screen", "media_control") and (
-            self.client != "desktop" or name not in self.handlers
-        ):
-            return "requires the Windows desktop adapter"
-        if name in self.available and not self.available[name]():
-            return "not enabled in this session"
-        if name == "start_learning" and (
-            not self.focus
-            or not self.focus["ref"].startswith("personal:")
-            or self.focus["kind"] not in ("question", "interest", "resource")
-        ):
-            return "find or save a personal interest, question or resource first"
-        if name == "record_feedback" and not self.offer:
-            return "no current experiment"
-        if name == "weekly_action" and not self.weekly:
-            return "no weekly suggestion"
-        if name in ("read_memory", "link_project", "revise_memory") and not self.focus:
-            return "find or save a note first"
-        return ""
+    def unavailable_reason(self, name):
+        return Availability(self).reason(CAPABILITIES[name])
+
+    def catalogue(self):
+        """Only reviewed desktop suggestions for an otherwise eligible text turn."""
+        return tuple(
+            spec for spec, _, _ in Availability(self).project(proposals_only=True)
+        )
 
     def inventory(self):
         items = []
-        for name, spec in CAPABILITIES.items():
-            reason = self._reason(name)
+        for spec, reason, eligible in Availability(self).project():
+            example = spec.example
+            if spec.name == "read_aloud" and self.read_aloud:
+                example = "Turn off read aloud"
+            if self.client == "study" and spec.study_example:
+                example = spec.study_example
             items.append(
                 {
-                    "name": name,
-                    "example": spec.example,
+                    "id": spec.id,
+                    "version": spec.version,
+                    "name": spec.name,
+                    "owner": spec.owner,
+                    "purpose": spec.purpose,
+                    "example": example,
+                    "manual": spec.manual,
+                    "brief": spec.brief
+                    or (self.read_aloud and spec.name == "speech_speed"),
                     "clients": spec.clients,
+                    "inputs": tuple(spec.inputs.model_fields),
+                    "result_fields": spec.result_fields,
+                    "scope": spec.scope,
                     "effect": spec.effect,
+                    "disclose_effect": spec.disclose_effect,
                     "approval": spec.approval,
                     "cancel": spec.cancel,
                     "verify": spec.verify,
                     "available": not reason,
                     "reason": reason,
+                    "model_eligible": eligible,
                 }
             )
-        for name, example in HELP_EXTRAS.items():
-            if name in self.available:
-                reason = self._reason(name)
-                items.append(
-                    {
-                        "name": name,
-                        "example": example,
-                        "available": not reason,
-                        "reason": reason,
-                    }
-                )
         return items
 
     def describe(self, full=False):
         items = self.inventory()
+        ready = [i for i in items if i["available"]]
+        if not ready:
+            step = items[0]["reason"] if items else "use a supported client"
+            return step[0].upper() + step[1:] + "."
         if full:
-            return "\n".join(
-                i["example"] + ("." if i["available"] else " — " + i["reason"] + ".")
-                for i in items
-            )
-        examples = [
-            i["example"]
-            for i in items
-            if i["available"]
-            and i["name"]
-            in (
-                "capture_memory",
-                "recall",
-                "get_briefing",
-                "screen",
-                "media_control",
-                "study",
-                "speech_speed",
-            )
-        ]
-        return (
-            "Try saying “"
-            + "”, “".join(examples)
-            + "”. Say “list capabilities” for details."
-        )
+            lines = ["Available here"]
+            for item in ready:
+                example = item["example"]
+                if not item["manual"]:
+                    example = f"“{example}”"
+                if item["disclose_effect"]:
+                    example += f" ({item['effect']})"
+                lines.append(f"{item['purpose']} — {example}")
+            steps = {}
+            for item in items:
+                if item["reason"]:
+                    steps.setdefault(item["reason"], []).append(item["purpose"])
+            if steps:
+                lines.append("\nNeeds a step")
+                lines.extend(
+                    ", ".join(names) + " — " + step + "."
+                    for step, names in steps.items()
+                )
+            return "\n".join(lines)
+        examples = [f"“{i['example']}”" for i in ready if i["brief"]]
+        details = "Ask “List capabilities” for details."
+        if not examples:
+            return details
+        prompt = "Type"
+        if any(i["name"] == "listen" for i in ready):
+            prompt = "Type or say"
+            if not Availability(self).check("wake"):
+                prompt = "Type, or say “Hey Jarvis” first. Try"
+        last = examples.pop()
+        options = ", ".join(examples) + " or " + last if examples else last
+        end = "" if last.endswith("?”") else "."
+        return f"{prompt} {options}{end} {details}"
+
+    def cancel_pending(self):
+        self.pending = self.players = self._grant = None
 
     def _confirm(self, name, args, prompt, remaining=()):
         self.pending = (monotonic() + 60, name, args, remaining)
@@ -300,7 +302,11 @@ class Dispatcher:
         if not isinstance(proposal, dict) or set(proposal) != {"name", "args"}:
             raise ValueError
         name = proposal["name"]
-        if name not in REVIEWABLE:
+        if (
+            self.client != "desktop"
+            or name not in REVIEWABLE
+            or self.unavailable_reason(name)
+        ):
             raise ValueError
         raw = proposal["args"]
         if not isinstance(raw, dict):
@@ -353,6 +359,8 @@ class Dispatcher:
                 "recent_activities": "Check our recent activities?",
                 "suggest_experiment": "Look for an experiment in your notes?",
             }[name]
+            if CAPABILITIES[name].disclose_effect:
+                prompt += " This " + CAPABILITIES[name].effect + "."
         return name, args, prompt
 
     def _rate(self, args):
@@ -379,9 +387,14 @@ class Dispatcher:
 
     def _execute_request(self, name, args, confirmed, event_id, stopped):
         if isinstance(name, str) and name in CAPABILITIES:
-            reason = self._reason(name)
-            if reason:
-                return Result(name, "unavailable", reason.capitalize() + ".")
+            reason = self.unavailable_reason(name)
+            muting = (
+                name == "read_aloud"
+                and isinstance(args, dict)
+                and args.get("enabled") is False
+            )
+            if reason and not (muting and self.client in CAPABILITIES[name].clients):
+                return Result(name, "unavailable", reason[0].upper() + reason[1:] + ".")
         else:
             return Result("help", "unavailable", "That operation isn't available.")
         if stopped and stopped.is_set():

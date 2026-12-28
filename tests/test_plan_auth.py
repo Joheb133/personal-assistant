@@ -202,12 +202,16 @@ def test_shared_provider_selection_and_explicit_local_override(monkeypatch, tmp_
     monkeypatch.delenv("AI_TEACHER_PRACTICE", raising=False)
     assert selected() is None
     store = auth.Accounts()
+    assert store.selected_models("A") == (None, None)
+    assert not store.path.exists()
     with store.locked(write=True) as data:
         data["accounts"]["A"] = auth.credentials(tokens())
     store.select("A", "first")
     chat = selected()
     assert chat.model == "first"
     saved = store.path.read_bytes()
+    assert store.selected_models("A") == ("first", None)
+    assert store.selected_models("B") == (None, None)
     assert store.token("A", active_model="first") == "fake-access"
     assert store.path.read_bytes() == saved
     with monkeypatch.context() as m:
@@ -217,6 +221,7 @@ def test_shared_provider_selection_and_explicit_local_override(monkeypatch, tmp_
         m.setenv("AI_TEACHER_PRACTICE", "1")
         assert selected() is None
     store.select("A", "first", quick="fast")
+    assert store.selected_models("A") == ("first", "fast")
     assert selected().for_turn("Quick answer, please").model == "fast"
     assert store.token("A", active_model="first", quick_model="fast") == "fake-access"
     store.select("A", "first")
@@ -226,4 +231,5 @@ def test_shared_provider_selection_and_explicit_local_override(monkeypatch, tmp_
     with pytest.raises(auth.PlanError, match="Provider changed"):
         chat.store.token(chat.client, active_model=chat.model)
     store.select()
+    assert store.selected_models("A") == (None, None)
     assert selected() is None
