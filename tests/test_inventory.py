@@ -6,11 +6,12 @@ import sys
 import time
 from contextlib import closing
 from dataclasses import replace
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
-from brain import client_actions, coordinator, windows
+from brain import client_actions, coordinator, desktop, detour, windows
 from brain.agent_policy import Broker, Grant
 from brain.agent_types import Call
 from brain.availability import STEPS
@@ -28,6 +29,7 @@ from brain.inventory import (
     REVIEWABLE,
     choices,
 )
+from brain.live_session import LocalChat
 from brain.mcp_server import create_server
 from brain.memory import MemoryService
 from brain.plan_chat import PlanChat
@@ -185,6 +187,174 @@ def _options(dispatcher):
     return {entry["name"]: entry for entry in dispatcher.inventory()}
 
 
+@pytest.fixture
+def study(library, monkeypatch):
+    sent = []
+    host = Host(library, sent.append)
+    host.models = ["qwen3:8b"]
+    monkeypatch.setattr(host, "ensure_runtime", Mock(side_effect=AssertionError))
+    monkeypatch.setattr(host, "generate", Mock(side_effect=AssertionError))
+
+    def open_source(kind):
+        source = {
+            "kind": kind,
+            "title": "Geometry",
+            "url": "https://example.test/lesson",
+        }
+        host.dispatch({"op": "open", "source": source})
+        return host.activity
+
+    try:
+        yield host, open_source, sent
+    finally:
+        if host.activity and host.activity.active:
+            host.dispatch({"op": "stop", "session": host.activity.session})
+        host.speaker.close()
+        host.ensure_runtime.assert_not_called()
+        host.generate.assert_not_called()
+
+
+def test_detour_does_not_require_a_pin_until_returning(study):
+    host, open_source, _ = study
+    lesson = open_source("video")
+    options = _options(host.actions)
+    assert options["detour"]["available"]
+    assert not options["return"]["available"]
+    assert "start a teaching detour" in options["return"]["reason"]
+    detour.begin(lesson, "What is a derivative?")
+    assert _options(host.actions)["return"]["available"]
+    host.models = []
+    options = _options(host.actions)
+    assert not options["detour"]["available"] and options["return"]["available"]
+    detour.discard(lesson)
+    assert not _options(host.actions)["return"]["available"]
+
+
+@pytest.mark.parametrize("kind", ["article", "video"])
+def test_study_invitation_choices_are_manual_and_end_at_follow(study, kind):
+    host, open_source, _ = study
+    names = {"follow", "player_audio", "transcript_archive", "paste_transcript"}
+    # Only the panel knows the source kind before it opens the native session.
+    host.actions.available["video"] = lambda: kind == "video"
+    before = _options(host.actions)
+    assert {k for k, item in before.items() if item["available"]} == (
+        names if kind == "video" else {"follow"}
+    )
+    assert all(before[k]["manual"] and not before[k]["model_eligible"] for k in names)
+    assert len({before[k]["scope"] for k in names}) == len(names)
+    assert "captions" in before["player_audio"]["effect"]
+    assert "off by default" in before["transcript_archive"]["approval"]
+    assert "nearby passage" in before["paste_transcript"]["effect"]
+    assert "Follow along" in host.actions.describe()
+    activity = open_source(kind)
+    active = _options(host.actions)
+    for name in names:
+        assert not active[name]["available"]
+        assert "invitation" in active[name]["reason"]
+        assert host.actions.execute(name, {}).status == "unavailable"
+    assert not activity.archive and not host.actions.catalogue()
+    assert names.isdisjoint(_options(Dispatcher(host.lib)))
+
+
+@pytest.mark.parametrize(
+    "models, text, frames",
+    [
+        ([], False, False),
+        (["qwen3:8b"], True, False),
+        (["qwen3-vl:2b"], False, True),
+        (["qwen3:8b", "qwen3-vl:2b"], True, True),
+    ],
+)
+def test_study_video_help_checks_each_model_separately(study, models, text, frames):
+    host, open_source, _ = study
+    open_source("video")
+    host.models = models
+    options = _options(host.actions)
+    assert options["lesson_evidence"]["available"] is frames
+    assert options["lesson_text"]["available"] is text
+    assert options["discuss"]["available"] is text
+    full = host.actions.describe(True)
+    assert ("Current frame" in full) is frames
+    assert ("Text only" in full) is text
+    assert ("How do tides work?" in host.actions.describe()) is text
+    assert not host.actions.catalogue()
+
+
+def test_study_cold_help_needs_individual_local_models(study, tmp_path, monkeypatch):
+    host, open_source, _ = study
+    open_source("video")
+    host.models = None
+    portable = tmp_path / "worker"
+    monkeypatch.setattr(desktop, "PORTABLE", portable)
+    manifests = portable / "models" / "manifests" / "registry.ollama.ai" / "library"
+    (manifests / "qwen3").mkdir(parents=True)
+    (manifests / "qwen3-vl").mkdir()
+    (portable / "ollama.exe").touch()
+    assert not _options(host.actions)["discuss"]["available"]
+    assert not _options(host.actions)["lesson_evidence"]["available"]
+    (manifests / "qwen3" / "8b").touch()
+    assert _options(host.actions)["discuss"]["available"]
+    assert not _options(host.actions)["lesson_evidence"]["available"]
+    (manifests / "qwen3-vl" / "2b").touch()
+    assert _options(host.actions)["lesson_evidence"]["available"]
+    # A running worker's actual model list takes precedence over disk hints.
+    host.models = []
+    assert not _options(host.actions)["lesson_evidence"]["available"]
+
+
+def test_desktop_window_help_uses_only_the_image_route(library, monkeypatch):
+    connection = Mock(side_effect=AssertionError("unexpected model probe"))
+    monkeypatch.setattr("brain.live_session.HTTPConnection", connection)
+    ui = SimpleNamespace(cloud=False, chat=LocalChat("qwen3:8b"), text_chat=None)
+    ui.actions = client_actions.new_dispatcher(
+        library, session=ui, handlers={"screen": Mock()}
+    )
+    options = _options(ui.actions)
+    assert options["discuss"]["available"] and options["screen"]["available"]
+    assert not options["screen_review"]["available"]
+    assert "supports images" in options["screen_review"]["reason"]
+    ui.text_chat = LocalChat("qwen3-vl:2b")
+    assert not _options(ui.actions)["screen_review"]["available"]
+    ui.text_chat, ui.chat = ui.chat, ui.text_chat
+    assert _options(ui.actions)["screen_review"]["available"]
+    ui.chat = None
+    assert _options(ui.actions)["discuss"]["available"]
+    assert not _options(ui.actions)["screen_review"]["available"]
+    connection.assert_not_called()
+
+
+def test_jump_requires_a_usable_article_destination(study):
+    host, open_source, sent = study
+    article = open_source("article")
+
+    def mark(seq, anchor):
+        article.observe(
+            {
+                "session": article.session,
+                "seq": seq,
+                "epoch": 0,
+                "at": 0,
+                "heading": "Area",
+                "anchor": anchor,
+            }
+        )
+        host.bookmark(str(seq))
+        assert sent[-1]["op"] == "marked"
+        return sent[-1].get("jumpable", True)
+
+    assert not mark(1, "")
+    jump = _options(host.actions)["jump"]
+    assert not jump["available"] and "section ID" in jump["reason"]
+    assert not article.resume_info()["bookmarks"]
+    assert mark(2, "area")
+    for seq in range(3, 10):
+        assert not mark(seq, "")
+    assert _options(host.actions)["jump"]["available"]
+    # Keep every saved label. Only real destinations belong in the picker.
+    assert len(article.state["bookmarks"]) == 9
+    assert [m["anchor"] for m in article.resume_info()["bookmarks"]] == ["area"]
+
+
 def _offered(dispatcher, chat):
     plan = Plan(request="How do tides work?")
     configured = client_actions.model_turn(chat, plan, None, False, dispatcher)
@@ -268,6 +438,7 @@ def test_study_choices_follow_invitation_and_local_controls_survive_signout(
     generate = Mock(side_effect=AssertionError("unexpected inference"))
     monkeypatch.setattr(host, "generate", generate)
     monkeypatch.setattr(host.speaker, "warm", Mock())
+    monkeypatch.setattr(host.speaker, "wake_cue", Mock())
     monkeypatch.setattr(host.listener, "start", Mock())
     assert "Follow along" in host.actions.describe()
     host.dispatch(
@@ -297,6 +468,11 @@ def test_study_choices_follow_invitation_and_local_controls_survive_signout(
         options = _options(host.actions)
         account.selected_models.assert_called_once_with("fixture")
         assert options["player"]["available"] and options["pair"]["available"]
+        assert options["lesson_evidence"]["available"]
+        chat.supports_images = False
+        assert not _options(host.actions)["lesson_evidence"]["available"]
+        assert _options(host.actions)["lesson_text"]["available"]
+        chat.supports_images = True
         assert not options["handoff"]["available"] and not options["jump"]["available"]
         assert "screen" not in options and "media_control" not in options
         assert "Bookmark this part" in ask("What can you do?")
@@ -308,6 +484,7 @@ def test_study_choices_follow_invitation_and_local_controls_survive_signout(
         send("mic_mode", mode="off")
         account.selected_models.return_value = (None, None)
         assert not _options(host.actions)["pair"]["available"]
+        assert not _options(host.actions)["lesson_evidence"]["available"]
         assert "signed-in plan" in ask("List capabilities")
         assert "Bookmarked" in ask("Bookmark this part")
         assert _options(host.actions)["jump"]["available"]
@@ -361,6 +538,7 @@ def test_desktop_live_checks_and_buttons_need_no_provider(
     ui = Client(root, library, chat, [])
     monkeypatch.setattr(ui.listener, "start", Mock())
     monkeypatch.setattr(ui.speaker, "warm", Mock())
+    monkeypatch.setattr(ui.speaker, "wake_cue", Mock())
     monkeypatch.setattr(ui.speaker, "feed", Mock())
 
     def wait():
@@ -378,6 +556,10 @@ def test_desktop_live_checks_and_buttons_need_no_provider(
     try:
         ui.context.enabled = True
         assert "Watch this window" in say("What can you do right now?")
+        assert _options(ui.actions)["screen_review"]["available"]
+        chat.supports_images = False
+        assert not _options(ui.actions)["screen_review"]["available"]
+        chat.supports_images = True
         assert _offered(ui.actions, chat) == REVIEWABLE
         assert "Brief and detail" in say("List capabilities")
         account.selected_models.return_value = ("main", None)

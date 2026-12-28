@@ -984,8 +984,10 @@ $("follow").onclick = () => {
     }
     if (msg.op === "signal") $("signal").textContent = msg.text;
     if (msg.op === "marked") {
-      saved.bookmarks.push(msg.mark);
-      listMarks();
+      if (msg.jumpable !== false) {
+        saved.bookmarks.push(msg.mark);
+        listMarks();
+      }
       show("Saved bookmark · " + msg.mark.location);
     }
     if (msg.op === "status" || msg.op === "error") {

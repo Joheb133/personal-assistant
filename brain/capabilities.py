@@ -117,6 +117,8 @@ class Dispatcher:
         if not ready:
             step = items[0]["reason"] if items else "use a supported client"
             return step[0].upper() + step[1:] + "."
+        if not full and all(item["manual"] for item in ready):
+            return f"Choose {ready[0]['example']} to {ready[0]['purpose'].lower()}."
         if full:
             lines = ["Available here"]
             for item in ready:

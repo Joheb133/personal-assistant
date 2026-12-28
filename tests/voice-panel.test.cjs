@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
-function panel(planModel = null, capabilities = {}) {
+function panel(planModel = null, capabilities = {}, { kind = "video", invite } = {}) {
   let command;
   const elements = new Map();
   const timers = new Map();
@@ -63,10 +63,11 @@ function panel(planModel = null, capabilities = {}) {
         commands: { onCommand: { addListener(fn) { command = fn; } } },
       },
       window: { addEventListener() {} },
-      transcriptAt: () => "",
+      ...require("../browser/transcript.js"),
     },
   );
-  source.receive({ op: "source", source: { kind: "video", title: "Test" } });
+  source.receive({ op: "source", source: { kind, title: "Test" } });
+  invite?.(get);
   get("follow").onclick();
   host.receive({
     op: "ready",
@@ -78,6 +79,51 @@ function panel(planModel = null, capabilities = {}) {
   });
   return { host, source, get, timers, command };
 }
+
+test("saved article labels without a destination do not enter the Jump picker", () => {
+  const { host, source, get } = panel(null, {}, { kind: "article" });
+  const label = { location: "Area", label: "Question", anchor: "", at: 0 };
+  host.receive({ op: "marked", mark: label, jumpable: false });
+  assert.match(get("status").textContent, /Saved bookmark/);
+  assert.equal(get("marks").hidden, true);
+  get("jump").onclick();
+  assert.ok(!source.log.some((m) => m.op === "control"));
+  host.receive({ op: "marked", mark: { ...label, anchor: "area" }, jumpable: true });
+  host.receive({ op: "marked", mark: label, jumpable: false });
+  assert.equal(get("bookmarks").items.length, 1);
+  get("jump").onclick();
+  assert.equal(source.log.at(-1).anchor, "area");
+});
+
+test("the invitation keeps player audio, archival and pasted passages separate", () => {
+  const markup = fs.readFileSync(path.join(__dirname, "../browser/panel.html"), "utf8");
+  assert.match(markup, /<input[^>]*id="audio"[^>]* checked/);
+  assert.doesNotMatch(markup, /<input[^>]*id="archive"[^>]* checked/);
+  for (const [audio, archive] of [[true, false], [false, true]]) {
+    const { host, source, get } = panel(null, {}, {
+      invite(get) {
+        get("audio").checked = audio;
+        get("archive").checked = archive;
+        get("paste").value = "0:00 Near the start\n12:00 Unrelated material";
+        get("paste").oninput();
+      },
+    });
+    const opening = host.log.find((m) => m.op === "open");
+    const start = source.log.find((m) => m.op === "start");
+    assert.equal(opening.archive, archive);
+    assert.equal(start.audio, audio);
+    assert.ok(!("audio" in opening) && !("archive" in start));
+    assert.ok(!JSON.stringify([opening, start]).includes("Near the start"));
+    get("question").value = "Explain this.";
+    get("ask").onclick();
+    const request = source.log.at(-1).request;
+    source.receive({ op: "evidence", epoch: 0, request });
+    assert.match(host.log.at(-1).passage, /Near the start/);
+    assert.ok(!JSON.stringify(host.log).includes("Unrelated material"));
+    get("end").onclick();
+    assert.equal(get("paste").value, "");
+  }
+});
 
 test("a side question leaves the lesson stream live and requests no additional frame", () => {
   const { host, source, get } = panel("main", { coordination: true });

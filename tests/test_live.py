@@ -163,9 +163,11 @@ def test_ollama_local_only_interrupt(monkeypatch):
     with pytest.raises(ValueError):
         LocalChat("fake:cloud")
     chat = LocalChat("fake")
+    assert not chat.supports_images
     stop = Event()
     output = chat.stream("Ask", [], b"screen", stop)
     assert next(output) == "first."
+    assert chat.supports_images
     assert requests[1][1]["messages"][-1]["images"] == ["c2NyZWVu"]
     assert requests[1][1]["think"] is False
     stop.set()
@@ -173,6 +175,7 @@ def test_ollama_local_only_interrupt(monkeypatch):
     model_info["capabilities"] = []
     with pytest.raises(ValueError, match="vision"):
         list(chat.stream("Ask", [], b"screen", Event()))
+    assert not chat.supports_images
     model_info["remote_host"] = "forbidden"
     with pytest.raises(ValueError, match="Remote"):
         list(chat.stream("Ask", [], b"screen", Event()))

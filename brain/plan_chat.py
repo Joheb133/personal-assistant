@@ -76,6 +76,9 @@ def selected():
 
 class PlanChat(Chat):
     cloud = True
+    # This adapter accepts explicit frame requests. The account picker stores
+    # model names only, so the provider can still reject an input on submission.
+    supports_images = True
 
     def __init__(
         self, store, client, model, *, testing=False, quick=None, primary=None
