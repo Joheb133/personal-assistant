@@ -10,6 +10,28 @@ import httpx
 
 from .live_session import Chat
 from .plan_auth import API, Accounts, PlanError, checked
+from .provider_budget import (
+    MAX_FRAME_BYTES,
+    MAX_STREAM_BYTES,
+    BudgetError,
+    ProviderBudget,
+    encode,
+)
+
+
+async def response_data(response):
+    """Bound even a single unterminated SSE line before parsing provider data."""
+    pending = b""
+    received = 0
+    async for chunk in response.aiter_bytes():
+        received += len(chunk)
+        if received > MAX_STREAM_BYTES:
+            raise BudgetError("stream_limit")
+        lines = (pending + chunk).split(b"\n")
+        pending = lines.pop()
+        for line in lines:
+            if line.startswith(b"data:"):
+                yield line[5:].strip()
 
 
 def _quick_turn(request, *, side):
@@ -78,7 +100,15 @@ class PlanChat(Chat):
     cloud = True
 
     def __init__(
-        self, store, client, model, *, testing=False, quick=None, primary=None
+        self,
+        store,
+        client,
+        model,
+        *,
+        testing=False,
+        quick=None,
+        primary=None,
+        budget=None,
     ):
         self.store = store
         self.client = client
@@ -86,6 +116,9 @@ class PlanChat(Chat):
         self.testing = testing
         self.quick = quick
         self.primary = primary
+        self.budget = budget if budget is not None else ProviderBudget(plan=True)
+        if not self.budget.plan:
+            raise BudgetError("invalid_limit")
 
     def for_turn(self, request, *, side=False):
         """Only route on the user's own words, never on supplied context."""
@@ -97,7 +130,9 @@ class PlanChat(Chat):
         """Return the chosen quick model. The store rechecks both selections on send."""
         if not self.quick or self.quick == self.model:
             raise ValueError("Choose a second model in Assistant Models first.")
-        return PlanChat(self.store, self.client, self.quick, primary=self.model)
+        return PlanChat(
+            self.store, self.client, self.quick, primary=self.model, budget=self.budget
+        )
 
     def style(self, request):
         return (
@@ -108,13 +143,13 @@ class PlanChat(Chat):
         )
 
     def payload(self, question, history, image, style):
-        items = [
-            {"role": turn["role"], "content": turn["content"]}
-            for turn in history[-6:]
-            if turn["role"] in ("user", "assistant")
-        ]
+        items = []
         content = [{"type": "input_text", "text": question}]
         if image:
+            if self.primary:
+                raise PlanError("Use the main model for a selected frame.")
+            if len(image) > MAX_FRAME_BYTES:
+                raise BudgetError("image_limit")
             if image.startswith(b"\xff\xd8"):
                 mime = "jpeg"
             elif image.startswith(b"\x89PNG"):
@@ -139,33 +174,43 @@ class PlanChat(Chat):
             }
         )
         items.append({"role": "user", "content": content})
-        return {
+        body = {
             "model": self.model,
             "input": items,
             "store": False,
             "stream": True,
         }
+        if history:
+            items[:0] = self.budget.history(history, body, image)
+        return body
 
-    async def events(self, token, body):
+    def prepare(self, question, history, image, style):
+        wire = encode(self.payload(question, history, image, style))
+        self.budget.check_context(wire, image)
+        return wire
+
+    async def events(self, token, wire, before_send):
         async with (
-            httpx.AsyncClient(timeout=60, follow_redirects=False) as http,
+            httpx.AsyncClient(
+                timeout=60,
+                follow_redirects=False,
+                event_hooks={"request": [before_send]},
+            ) as http,
             http.stream(
                 "POST",
                 API + "/responses",
-                json=body,
+                content=wire,
                 headers={
                     "Authorization": "Bearer " + token,
                     "Accept": "text/event-stream",
+                    "Content-Type": "application/json",
                 },
             ) as response,
         ):
             checked(response)
             produced = False
-            async for line in response.aiter_lines():
-                if not line.startswith("data:"):
-                    continue
-                data = line[5:].strip()
-                if data == "[DONE]":
+            async for data in response_data(response):
+                if data == b"[DONE]":
                     break
                 event = json.loads(data)
                 kind = event["type"]
@@ -184,36 +229,48 @@ class PlanChat(Chat):
                     )
         raise PlanError("ChatGPT stream ended early. Please retry.")
 
-    def _stream(self, question, history, image, stopped, style):
+    def _stream(self, question, history, image, stopped, style, *, reservation=None):
         if stopped.is_set():
             return
         try:
-            body = self.payload(question, history, image, style)
-            if self.primary:
-                token = self.store.token(
-                    self.client, active_model=self.primary, quick_model=self.model
-                )
-            else:
-                token = self.store.token(
-                    self.client, active_model=None if self.testing else self.model
-                )
-            if stopped.is_set():
-                return
-            # Run on the client's inference thread. Cancel blocked network reads
-            # as well as discarding stale tokens after an interruption.
-            with asyncio.Runner() as runner:
-                events = self.events(token, body)
-                try:
-                    while not stopped.is_set():
-                        try:
-                            part = runner.run(next_part(events, stopped))
-                        except StopAsyncIteration:
-                            return
-                        if part:
-                            yield part
-                finally:
-                    runner.run(events.aclose())
-        except PlanError:
+            with reservation or self.budget.reserve(stopped=stopped) as slot:
+                wire = self.prepare(question, history, image, style)
+                if stopped.is_set():
+                    return
+                if self.primary:
+                    token = self.store.token(
+                        self.client, active_model=self.primary, quick_model=self.model
+                    )
+                else:
+                    token = self.store.token(
+                        self.client, active_model=None if self.testing else self.model
+                    )
+                if stopped.is_set():
+                    return
+
+                async def before_send(_request):
+                    # The runner and HTTP client can both take time to initialise.
+                    if stopped.is_set():
+                        raise asyncio.CancelledError
+                    self.budget.dispatch(slot, wire, image)
+
+                # Cancel blocked reads as well as discarding stale tokens.
+                with asyncio.Runner() as runner:
+                    events = self.events(token, wire, before_send)
+                    try:
+                        while not stopped.is_set():
+                            try:
+                                part = runner.run(next_part(events, stopped))
+                            except StopAsyncIteration:
+                                return
+                            if part:
+                                yield part
+                    finally:
+                        runner.run(events.aclose())
+        except asyncio.CancelledError:
+            if not stopped.is_set():
+                raise
+        except (PlanError, BudgetError):
             raise
         except Exception:  # noqa: BLE001 - prevent provider diagnostics from leaking to chat
             raise PlanError(

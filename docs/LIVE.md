@@ -13,6 +13,18 @@ The Windows client uses the same vault, SQLite configuration and legacy aliases 
 
 To run live checks, use `python -m scripts.plan_benchmark --compare gpt-6-luna --rounds 3` with an available comparison model. This sends five synthetic discussion turns and three voice transcriptions per model, using a disposable vault, generated frame and in-memory audio. `python -m scripts.course_smoke --plan` sends two synthetic Study Along questions and one frame. These checks use your plan allowance. The ordinary automated suites use simulated cloud responses.
 
+### Request limits
+
+Each desktop session and each Study Along invitation has its own allowance of **100 model requests**. All discussion branches share it, including quick replies, side questions, explicitly requested background work, research summaries and optional local preloads. A preload on speech leaves at least one request for the answer. Each Assistant Models window has a separate allowance of 100 requests shared across model changes, tests and retries.
+
+A paired answer or a test of two distinct models needs room for both requests before either starts. A reviewed Wikipedia lookup reserves one request and checks that a summary with at least one excerpt could fit before sending the topic. The full excerpts are checked again before inference. Cancelling before model dispatch returns the reservation. Interrupted or failed dispatches still count. Local save, recall and playback controls remain available at the limit.
+
+The app checks up to **32 KiB of UTF-8 JSON** per request, including instructions, history and evidence. It drops older optional history first. A selected frame has a separate limit of 1,500,000 bytes before encoding. A refusal leaves the provider selection unchanged. Try a narrower question or less evidence.
+
+You can lower these limits in the launching environment with `AI_TEACHER_MAX_REQUESTS` and `AI_TEACHER_MAX_INPUT_BYTES`. Use whole numbers. Zero disables model requests. Invalid values stop generation. A fresh client process starts a new allowance. Separate clients, the [idle worker](WORKER.md) and T3 have independent limits.
+
+ChatGPT manages plan allowance and credit use. A request count cannot guarantee a monetary ceiling. Setting `AI_TEACHER_MAX_SPEND_CENTS` to any value, including zero, blocks plan inference. Local models have no provider charge. No setting here enables paid API access or permits an autonomous plan job.
+
 ### Choosing a second model
 
 The main model handles every model request by default. In **Assistant Models**, choose **Load models**, keep your main choice and optionally pick a second model from the same account. **Test and use** sends a short check to each distinct selection. Restart the desktop or open a new Study Along session. Choose **Use main model** in the second list to turn this off.

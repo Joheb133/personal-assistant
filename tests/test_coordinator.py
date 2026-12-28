@@ -1,5 +1,6 @@
 """Concurrent turns without real credentials, voice devices or network calls."""
 
+import json
 from queue import Queue
 from threading import Event
 from time import monotonic, sleep
@@ -14,6 +15,7 @@ from brain.course_host import Host
 from brain.memory import MemoryService
 from brain.plan_auth import PlanError
 from brain.plan_chat import PlanChat
+from brain.provider_budget import BudgetError, ProviderBudget
 
 
 class ControlledChat:
@@ -214,8 +216,9 @@ def test_paired_cloud_requests_are_distinct_and_failure_is_isolated(monkeypatch)
     bodies = {}
     chat = PlanChat(Mock(), "account", "primary", quick="fast")
 
-    async def events(self, token, body):
-        bodies[self.model] = body
+    async def events(self, token, wire, before_send):
+        await before_send(None)
+        bodies[self.model] = json.loads(wire)
         if self.model == "primary":
             raise PlanError("Private provider diagnostic")
         yield "A concise explanation."
@@ -233,6 +236,113 @@ def test_paired_cloud_requests_are_distinct_and_failure_is_isolated(monkeypatch)
     assert "concrete example" in bodies["primary"]["input"][0]["content"]
     assert coord.work.error and "Private" not in coord.work.display()
     assert coord.side.answer == "A concise explanation."
+    assert chat.budget.requests == 2
+
+
+def test_pair_admission_is_all_or_nothing_and_a_failed_branch_counts(monkeypatch):
+    results = Queue()
+    budget = ProviderBudget(plan=True, max_requests=2)
+    chat = PlanChat(Mock(), "account", "primary", quick="fast", budget=budget)
+    coord = Coordinator(results.put, budget=budget)
+    conv = Conversation()
+    calls = []
+
+    async def events(self, token, wire, before_send):
+        await before_send(None)
+        calls.append(self.model)
+        if self.primary:
+            raise RuntimeError("private diagnostic")
+        yield "Main."
+
+    monkeypatch.setattr(PlanChat, "events", events)
+    with budget.reserve():
+        with pytest.raises(BudgetError, match="request limit"):
+            coord.begin("pair", "Question", conv, None, pair_model=chat)
+        assert not coord.work and not coord.side and not chat.store.token.called
+    coord.begin("pair", "Question", conv, None, pair_model=chat)
+    for _ in range(2):
+        assert coord.accept(results.get(timeout=3))
+    assert sorted(calls) == ["fast", "primary"] and budget.requests == 2
+    assert coord.work.answer == "Main." and "private" not in coord.side.error
+    coord.begin("think", "Another question", conv, lambda: chat)
+    assert coord.accept(results.get(timeout=3))
+    assert "request limit" in coord.status() and chat.store.token.call_count == 2
+    # Instant local controls remain available during exhaustion.
+    assert coord.begin("side", "Can you hear me?", conv, None).answer
+
+
+def test_research_holds_its_summary_slot_until_cancelled(monkeypatch):
+    started, release, ended = Event(), Event(), Event()
+    budget = ProviderBudget(plan=True, max_requests=1)
+    chat = PlanChat(Mock(), "account", "main", quick="fast", budget=budget)
+    results = Queue()
+    coord = Coordinator(results.put, budget=budget)
+    conv = Conversation()
+
+    def collect(query, stop):
+        started.set()
+        release.wait(3)
+        ended.set()
+        return [research.Source("T", "url", "Evidence")]
+
+    monkeypatch.setattr(research, "available", lambda: True)
+    monkeypatch.setattr(research, "collect", collect)
+    with budget.reserve():
+        with pytest.raises(BudgetError, match="request limit"):
+            coord.begin("research", "Topic", conv, lambda: chat)
+        assert not started.is_set()
+    coord.begin("research", "Topic", conv, lambda: chat)
+    try:
+        assert started.wait(2)
+        coord.begin("side", "What is a key?", conv, lambda: chat)
+        assert coord.accept(results.get(timeout=2))
+        assert "request limit" in coord.side.error
+        coord.cancel_work()
+        assert budget.remaining == 1
+    finally:
+        release.set()
+        assert ended.wait(2)
+    assert not budget.requests and not chat.store.token.called
+
+
+def test_research_rejects_an_impossible_summary_before_disclosing_the_topic(
+    monkeypatch,
+):
+    # The topic and source instructions alone fit. The full model envelope does not.
+    monkeypatch.setenv("AI_TEACHER_MAX_INPUT_BYTES", "1000")
+    monkeypatch.setenv("AI_TEACHER_MAX_REQUESTS", "1")
+    chat = PlanChat(Mock(), "account", "main")
+    results = Queue()
+    coord = Coordinator(results.put, budget=chat.budget)
+    monkeypatch.setattr(research, "available", lambda: True)
+    lookup = Mock(side_effect=AssertionError)
+    monkeypatch.setattr(research, "collect", lookup)
+    coord.begin("research", "Topic", Conversation(), lambda: chat)
+    assert coord.accept(results.get(timeout=2))
+    assert "context limit" in coord.status()
+    assert not chat.budget.requests and chat.budget.remaining == 1
+    lookup.assert_not_called()
+    chat.store.token.assert_not_called()
+
+
+def test_research_and_pair_include_their_full_context_before_sending(monkeypatch):
+    monkeypatch.setenv("AI_TEACHER_MAX_INPUT_BYTES", "2000")
+    chat = PlanChat(Mock(), "account", "main", quick="fast")
+    results = Queue()
+    coord = Coordinator(results.put, budget=chat.budget)
+    conv = Conversation()
+    monkeypatch.setattr(research, "available", lambda: True)
+    source = research.Source("T", "url", "🙂" * 1000)
+    lookup = Mock(return_value=[source])
+    monkeypatch.setattr(research, "collect", lookup)
+    coord.begin("research", "Topic", conv, lambda: chat)
+    assert coord.accept(results.get(timeout=2))
+    assert "context limit" in coord.status()
+    assert not coord.work.sources and not chat.budget.requests
+    lookup.assert_called_once()
+    with pytest.raises(BudgetError, match="context limit"):
+        coord.begin("pair", "🙂" * 600, conv, None, pair_model=chat)
+    assert not chat.store.token.called and chat.budget.remaining == 100
 
 
 def test_failed_job_is_safe_and_does_not_replace_main():

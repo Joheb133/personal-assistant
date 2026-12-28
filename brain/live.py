@@ -127,7 +127,9 @@ class Client:
         self.control_reply = False
         self.messages = queue.Queue()
         self.results = queue.Queue()
-        self.coordinator = coordinator.Coordinator(self.results.put)
+        self.coordinator = coordinator.Coordinator(
+            self.results.put, budget=getattr(text_chat or chat, "budget", None)
+        )
         self.work_window = None
         self.lookup_window = None
         self.voice_events = queue.Queue()
@@ -815,6 +817,9 @@ class Client:
             return
         if action in ("side", "think", "research", "pair"):
             chat = self.text_chat or self.chat
+            if action == "research" and not chat:
+                self.status.set("Select a discussion model before searching Wikipedia.")
+                return
             try:
                 coord.begin(
                     action,
@@ -1662,7 +1667,9 @@ def main():
         service,
         chat,
         args.exclude,
-        LocalChat(args.text_model) if args.text_model else None,
+        LocalChat(args.text_model, budget=chat.budget if chat else None)
+        if args.text_model
+        else None,
     )
     try:
         root.mainloop()

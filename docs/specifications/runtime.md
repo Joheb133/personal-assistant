@@ -22,6 +22,10 @@ T3 owns interactive authentication and usage limits. The selected model can see 
 
 Keep embedding, generation, speech and vision interfaces independent. Use an account-specific model list and verify each selection with a short request. For ChatGPT plan turns use streaming Responses with storage disabled. Display the active provider and link to usage controls. Keep the grant in a protected per-user store separate from T3 and the vault. Prevent fallback across providers, autonomous background plan requests and automatic frame uploads. Keep portable records and source references independent of provider conversation IDs.
 
+Apply [request limits](../LIVE.md#request-limits) to the complete serialised model input before dispatch. Share one allowance across concurrent branches in a client session or trial. Reserve both sides of a paired answer together and reserve a research summary before its public lookup. Release unused reservations on cancellation. Count failed dispatches, retries and every continuation even when the provider omits usage. Keep the [pilot ceilings](agent.md#limits-and-speech) and [evidence limits](context.md#input-budget) independently enforceable. A session limit does not grant permission for a trial.
+
+Treat plan allowance and credits as provider-managed. Only report a known monetary cost when the route can establish it. Refuse a metered trial under any monetary ceiling the route cannot enforce. Never add unsupported server-side controls or switch providers to satisfy a limit. Explain the refusal without exposing account details or payloads. Preserve local capture, recall and interruption.
+
 ## 2.7 Background work
 
 The local worker runs separately from MCP stdio. It may process explicitly connected notes, completed activities and queued ideas. Deliver suggestions at the next relevant interaction or through an enabled notification channel. A pending job never authorises new sensory input.
