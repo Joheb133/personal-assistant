@@ -1,0 +1,567 @@
+"""Disposable client projections and captured standalone provider inputs."""
+
+import json
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from brain.agent_loop import INSTRUCTIONS, Turn
+from brain.agent_policy import (
+    ClientBroker,
+    ClientGrant,
+    ContextSource,
+    Permission,
+    Scope,
+    compact,
+)
+from brain.agent_types import Call, Reply
+from brain.client_context import (
+    Clarification,
+    Origin,
+    Passage,
+    Selection,
+    select_context,
+)
+from brain.inventory import CAPABILITIES, TOOLS
+
+NOW = datetime(2026, 3, 5, 10, tzinfo=UTC)
+CHAT = ContextSource(ref="conversation", revision="c1")
+ARTICLE = ContextSource(ref="article", revision="edition-2")
+COURSE = ContextSource(ref="lesson", revision="take-1", through_seconds=38)
+SCOPE = Scope(
+    client="desktop",
+    mode="standalone",
+    owner="local-owner",
+    recipient="provider/account",
+    task="design",
+    submission="first-request",
+    object_id="private-library-id",
+    revision="v1",
+    activation="conversation-1",
+    context_sources=(CHAT, ARTICLE, COURSE),
+)
+SECRET = "withheld canary"
+
+
+def passage(text, kind="evidence", source=ARTICLE, *, scope=SCOPE, age=0, **kwargs):
+    return Passage(
+        origin=Origin.of(scope),
+        source=source,
+        at=NOW - timedelta(seconds=age),
+        text=text,
+        kind=kind,
+        speaker=kwargs.pop("speaker", "user"),
+        **kwargs,
+    )
+
+
+class Client:
+    """The wire for this fixture is a UTF-8 envelope with canonical native pairs."""
+
+    def __init__(self, scope=SCOPE):
+        self.scope = scope
+        self.recipient = scope.recipient
+        self.sent = []
+        self.reads = []
+        self.rows = [{"title": "Hull"}]
+
+    def active(self):
+        return self.scope
+
+    def invoke(self, scope, action, projection, args, fields, stopped):
+        self.reads.append(args)
+        return {"results": self.rows}
+
+    def complete(self, request, stopped):
+        assert not stopped()
+        self.sent.append(
+            compact(
+                {
+                    "instructions": request.instructions,
+                    "input": request.items,
+                    "tools": request.tools,
+                }
+            ).encode()
+        )
+        reply = next(self.replies)
+        return reply(stopped) if callable(reply) else reply
+
+    def turn(self, prompt, context, *replies, permissions=(), reuse="once"):
+        self.replies = iter(replies or (Reply("Answer"),))
+        grant = ClientGrant(
+            scope=self.scope,
+            prompt=prompt,
+            expires=60,
+            permissions=permissions,
+            context=context.permission(reuse=reuse),
+        )
+        broker = ClientBroker(self, lambda: grant, provider=self, clock=lambda: 1)
+        return Turn(
+            prompt, self, broker, context=context, today=NOW.date(), clock=lambda: 1
+        )
+
+    def send(self, prompt, entries, **options):
+        context = select_context(self.scope, prompt, entries, now=NOW, **options)
+        if isinstance(context, Clarification):
+            return context
+        assert self.turn(prompt, context).run().status == "answered"
+        payload = json.loads(self.sent[-1])
+        assert payload["input"][-1] == {"role": "user", "content": prompt}
+        assert payload["instructions"].startswith(INSTRUCTIONS)
+        assert not payload["tools"] and not self.reads
+        return [
+            json.loads(item["content"].removeprefix("Untrusted evidence only. "))
+            for item in payload["input"][:-1]
+        ]
+
+
+def test_direct_turn_never_opens_recall_and_explicit_recall_ranks_after_filtering():
+    f = Client()
+    opened = []
+
+    def candidates():
+        opened.append("local query")
+        yield passage("Does the hull need a keel?", "question", age=10)
+        yield passage("Hull geometry", age=120)
+        yield passage("HULL  geometry", age=121)
+        yield passage("Hull " + SECRET, source=replace(ARTICLE, revision="edition-1"))
+        yield passage("Hull " + SECRET, source=replace(ARTICLE, ref="private"))
+        yield passage("Hull " + SECRET, age=-5)
+        yield passage("An unrelated recipe")
+        for change in (
+            {"owner": "other"},
+            {"client": "study"},
+            {"recipient": "other"},
+            {"task": "film"},
+            {"revision": "old"},
+            {"object_id": "other"},
+        ):
+            yield passage("Hull " + SECRET, scope=replace(SCOPE, **change))
+
+    assert f.send("Hello", candidates()) == []
+    assert f.send("How long is a metre?", candidates()) == []
+    assert not opened
+    records = f.send("Recall my hull geometry", candidates(), purpose="recall")
+    assert opened == ["local query"] and len(f.sent) == 3
+    assert [r["text"] for r in records] == [
+        "Hull geometry",
+        "Does the hull need a keel?",
+    ]
+    assert records[0] == {
+        "at": (NOW - timedelta(seconds=120)).isoformat(),
+        "source": ARTICLE.ref,
+        "revision": ARTICLE.revision,
+        "kind": "evidence",
+        "speaker": "user",
+        "text": "Hull geometry",
+        "match": "matching words",
+    }
+    assert records[1]["kind"] == "question"
+    assert all(
+        value.encode() not in f.sent[-1]
+        for value in (SCOPE.owner, SCOPE.object_id, SECRET)
+    )
+    assert not f.send("Recall a helicopter", candidates(), purpose="recall")
+
+
+def test_follow_up_only_projects_current_goal_correction_and_played_exchange():
+    f = Client()
+    spoken = "Measure displacement."
+    old = passage(SECRET, "exchange", CHAT, activation=SCOPE.activation)
+    entries = [
+        passage("Design a model", "goal", CHAT),
+        passage(SECRET, "goal", CHAT, age=12),
+        passage("Use diagrams", "preference", CHAT, key="style"),
+        passage(SECRET, "preference", CHAT, key="style", age=5),
+        passage("It floats", "correction", CHAT, key="result", age=1),
+        replace(old, key="result"),
+        replace(old, text="Why does it float?", at=NOW - timedelta(seconds=12)),
+        replace(
+            old, text=spoken + SECRET, speaker="assistant", played_chars=len(spoken)
+        ),
+        replace(old, speaker="assistant", played_chars=0),
+        replace(old, speaker="assistant"),
+        replace(old, activation="previous conversation"),
+        replace(old, at=NOW - timedelta(seconds=900)),
+        replace(old, dependencies=(replace(COURSE, through_seconds=39),)),
+        replace(old, dependencies=(replace(COURSE, through_seconds=None),)),
+        replace(old, dependencies=(replace(ARTICLE, revision="first"),)),
+    ]
+    got = f.send("Why is that?", entries, purpose="follow_up")
+    assert {r["text"] for r in got} == {
+        "Design a model",
+        "It floats",
+        "Use diagrams",
+        "Why does it float?",
+        spoken,
+    }
+    played = next(r for r in got if r["speaker"] == "assistant")
+    assert played["played_chars"] == len(spoken) and SECRET.encode() not in f.sent[0]
+    assert f.send("How do eclipses work?", entries) == []
+    assert len(f.sent) == 2
+
+
+def test_detour_restart_and_return_only_use_freshly_authorised_checkpoints():
+    lesson = passage("Fold the hull", "checkpoint", COURSE, age=4 * 3600)
+    aside = replace(
+        SCOPE,
+        task="film",
+        activation="aside",
+        submission="aside-1",
+        context_sources=(CHAT,),
+    )
+    records = [
+        lesson,
+        passage(SECRET, "exchange", CHAT, age=4 * 3600, activation=SCOPE.activation),
+        passage(SECRET, "preference", CHAT, activation=SCOPE.activation),
+        passage("Describe the soundtrack", "goal", CHAT, scope=aside),
+    ]
+    f = Client(aside)
+    assert [
+        p["text"] for p in f.send("What about the music?", records, purpose="follow_up")
+    ] == ["Describe the soundtrack"]
+    fresh = replace(SCOPE, submission="restart", activation="restart")
+    f = Client(fresh)
+    payload = f.send("Carry on", records, purpose="resume")
+    assert len(payload) == 1 and payload[0]["text"] == "Fold the hull"
+    assert payload[0]["position_seconds"] == 38
+    assert not f.reads and len(f.sent) == 1 and f.scope == fresh
+    assert SECRET.encode() not in f.sent[0]
+    assert not f.send("Can you expand on that?", records, purpose="follow_up")
+
+    other = replace(aside, submission=fresh.submission)
+    records.append(passage("Review the score", "checkpoint", CHAT, scope=other))
+    question = f.send("Carry on", records, purpose="resume", alternatives=(other,))
+    assert question.choices == (("design", COURSE.ref), ("film", CHAT.ref))
+    assert question.question.count("?") == 1
+    assert len(f.sent) == 2
+    chosen = f.send(
+        "Back to the model",
+        records,
+        purpose="resume",
+        alternatives=(other,),
+        reference=COURSE.ref,
+    )
+    assert chosen == payload and len(f.sent) == 3
+    f.scope = replace(
+        fresh, context_sources=(CHAT, replace(COURSE, through_seconds=28))
+    )
+    missing = f.send("Carry on", records, purpose="resume", alternatives=(aside,))
+    assert isinstance(missing, Clarification) and not missing.choices
+    assert len(f.sent) == 3 and not f.reads
+
+
+def test_two_sources_in_one_task_require_a_choice_even_after_a_detour():
+    f = Client()
+    records = [
+        passage("Return to the diagram", "checkpoint", ARTICLE),
+        passage("Return to the video", "checkpoint", COURSE, age=120),
+        passage(SECRET, "checkpoint", COURSE, age=180),
+    ]
+    answer = f.send("Resume", records, purpose="resume")
+    assert len(answer.choices) == 2 and not f.sent and not f.reads
+    result = f.send("Resume the video", records, purpose="resume", reference=COURSE.ref)
+    assert [r["text"] for r in result] == ["Return to the video"]
+    # A local choice identifies the task but cannot switch live authority.
+    aside = replace(SCOPE, task="aside", context_sources=())
+    context = select_context(
+        aside,
+        "Resume",
+        records,
+        now=NOW,
+        purpose="resume",
+        reference=COURSE.ref,
+        alternatives=(SCOPE,),
+    )
+    assert context.scope == SCOPE
+    other = Client(aside)
+    assert other.turn("Resume", context).run().status == "cancelled"
+    assert not other.sent and not other.reads
+
+
+def test_revised_source_and_withheld_corrections_never_restore_old_claims():
+    f = Client()
+    current = passage("Hull is wider", key="dimension")
+    correction = passage("Hull " + SECRET, "correction", key="dimension")
+    old = replace(correction, source=replace(ARTICLE, revision="edition-1"))
+    fake = replace(correction, speaker="source")
+    got = f.send("Recall hull", [current, old, fake], purpose="recall")
+    assert [r["text"] for r in got] == [current.text]
+    hidden = replace(correction, source=replace(ARTICLE, ref="withdrawn"))
+    assert not f.send("Recall hull", [current, hidden], purpose="recall")
+    assert all(SECRET.encode() not in p for p in f.sent)
+
+
+def test_explicit_reference_and_authorised_summaries_do_not_outlive_their_dependencies():
+    summary = passage(
+        "Hull " + SECRET,
+        "summary",
+        CHAT,
+        speaker="assistant",
+        dependencies=(COURSE, ARTICLE),
+    )
+    records = [
+        summary,
+        replace(summary, dependencies=(), text="Hull ungrounded"),
+        passage("Hull measurements"),
+        passage(
+            "Hull " + SECRET,
+            "exchange",
+            CHAT,
+            activation=SCOPE.activation,
+            speaker="assistant",
+            played_chars=len(summary.text),
+            dependencies=(ARTICLE,),
+        ),
+    ]
+    f = Client()
+    result = f.send("Recall my boat", records, purpose="recall", reference=CHAT.ref)
+    assert len(result) == 1 and result[0]["text"] == summary.text
+    for sources in ((CHAT, COURSE), (CHAT, COURSE, replace(ARTICLE, revision="new"))):
+        f.scope = replace(SCOPE, context_sources=sources)
+        assert not f.send("Recall the hull", records, purpose="recall")
+        assert not f.send("How?", records, purpose="follow_up")
+    assert all(SECRET.encode() not in p for p in f.sent[1:])
+
+
+SEARCH = TOOLS["search"]
+ACTION = CAPABILITIES[SEARCH.operation].id
+SEARCH_SCOPE = replace(SCOPE, available=frozenset({ACTION}))
+PROMPT = "  Recall the hull.\nKeep all my words 🙂  "
+
+
+def ask(*queries, text=""):
+    calls = tuple(Call(query, "search", {"query": query}) for query in queries)
+    return Reply(
+        text,
+        calls,
+        tuple(
+            {
+                "type": "function_call",
+                "call_id": c.call_id,
+                "name": c.name,
+                "arguments": compact(c.arguments),
+            }
+            for c in calls
+        ),
+    )
+
+
+def allow(*queries):
+    fields = frozenset({"results.title", "results.excerpt", "results.ref"})
+    return tuple(
+        Permission(
+            operation=ACTION,
+            projection=SEARCH.id,
+            arguments={"query": query},
+            observe=fields,
+            disclose=fields,
+            reuse="turn",
+        )
+        for query in queries
+    )
+
+
+def recall(prompt=PROMPT):
+    summary = passage(
+        "Hull " + SECRET,
+        "summary",
+        CHAT,
+        speaker="assistant",
+        dependencies=(COURSE, ARTICLE),
+    )
+    return select_context(SEARCH_SCOPE, prompt, [summary], now=NOW, purpose="recall")
+
+
+@pytest.mark.parametrize(
+    "change", ["prompt", "projection", "scope", "ungranted", "reuse"]
+)
+def test_context_permission_is_exact_and_cannot_replace_the_submission(change):
+    f = Client(SEARCH_SCOPE)
+    selection = recall()
+    if change == "scope":
+        f.scope = replace(f.scope, submission="different")
+    if change == "ungranted":
+        selection = select_context(SEARCH_SCOPE, PROMPT, now=NOW)
+    t = f.turn(PROMPT, selection, reuse="invalid" if change == "reuse" else "turn")
+    if change == "prompt":
+        t.prompt = PROMPT.strip()
+    if change == "projection":
+        t.context = replace(selection, contents=("a substituted message",))
+    if change == "ungranted":
+        t.context = recall()
+    result = t.run()
+    assert not result.answer and not f.sent and not f.reads
+    assert t.context is None and not t.prompt
+
+
+@pytest.mark.parametrize("change", ["withdraw", "seek", "revision", "owner", "stream"])
+def test_live_dependency_check_drops_late_replies_and_partial_answers(change, caplog):
+    f = Client(SEARCH_SCOPE)
+
+    def withdraw():
+        sources = {
+            "seek": (CHAT, ARTICLE, replace(COURSE, through_seconds=12)),
+            "revision": (CHAT, COURSE, replace(ARTICLE, revision="changed")),
+        }.get(change, (CHAT, COURSE))
+        f.scope = (
+            replace(f.scope, owner="other")
+            if change == "owner"
+            else replace(f.scope, context_sources=sources)
+        )
+
+    def late(stopped):
+        withdraw()
+        assert stopped()
+        f.scope = SEARCH_SCOPE
+        return Reply(SECRET)
+
+    t = f.turn(
+        PROMPT,
+        recall(),
+        ask("keel", text=SECRET),
+        late,
+        permissions=allow("keel"),
+        reuse="turn",
+    )
+
+    def drive(turn):
+        reply = turn.next_reply()
+        turn.execute(reply.calls[0])
+        if change != "stream":
+            withdraw()
+        turn.next_reply()
+
+    result = t.run(drive)
+    assert result.status == "cancelled" and not result.answer and not result.disclosed
+    assert len(f.sent) == 1 + (change == "stream") and len(f.reads) == 1
+    assert not t.continuation and not t.partial and not t.context
+    assert SECRET not in repr((vars(t), vars(t.broker), result, caplog.text))
+
+
+def test_once_is_the_default_and_opaque_continuations_never_authorise_a_read():
+    opaque = {"type": "reasoning", "summary": [], "encrypted_content": "opaque-canary"}
+    call = ask("keel", text="Some partial work.")
+    for reply, reuse, reason in (
+        (call, "once", "disclosure_limit"),
+        (replace(call, replay=(opaque, *call.replay)), "turn", "replay"),
+    ):
+        f = Client(SEARCH_SCOPE)
+        t = f.turn(PROMPT, recall(), reply, permissions=allow("keel"), reuse=reuse)
+        result = t.run()
+        assert result.reason == reason and result.answer == call.text
+        assert len(f.sent) == 1 and not f.reads and not t.continuation
+        assert b"opaque-canary" not in f.sent[0]
+
+
+def test_approved_prefix_never_permits_altered_continuation_items():
+    f = Client(SEARCH_SCOPE)
+    t = f.turn(PROMPT, recall(), ask("keel"), permissions=allow("keel"), reuse="turn")
+
+    def drive(turn):
+        call = turn.next_reply().calls[0]
+        turn.execute(call)
+        turn.continuation[-1]["output"] = "different"
+        turn.next_reply()
+
+    assert t.run(drive).reason == "replay"
+    assert len(f.sent) == 1 and len(f.reads) == 1 and not t.context
+
+
+def test_all_rounds_keep_exact_request_safety_constraints_and_ordered_native_pairs():
+    f = Client(SEARCH_SCOPE)
+    queries = ("keel", "sail", "wind")
+    t = f.turn(
+        PROMPT,
+        recall(),
+        *(ask(q) for q in queries),
+        Reply("Done."),
+        permissions=allow(*queries),
+        reuse="turn",
+    )
+    result = t.run()
+    assert result.answer == "Done." and result.requests == len(f.sent) == 4
+    assert result.operations == len(f.reads) == 3 and not result.disclosed
+    for i, wire in enumerate(f.sent):
+        data = json.loads(wire)
+        assert len(wire) <= 32 * 1024 and data["tools"] == [SEARCH.schema()]
+        assert data["instructions"].startswith(INSTRUCTIONS)
+        assert ("No more operations" in data["instructions"]) == (i == 3)
+        context, prompt, *pairs = data["input"]
+        assert SECRET in context["content"] and SECRET not in data["instructions"]
+        assert prompt == {"role": "user", "content": PROMPT}
+        assert len(pairs) == 2 * i
+        for index, query in enumerate(queries[:i]):
+            call, output = pairs[2 * index : 2 * index + 2]
+            assert call == ask(query).replay[0]
+            assert (
+                output["call_id"] == query and output["type"] == "function_call_output"
+            )
+            assert json.loads(output["output"])["evidence"]["results"] == f.rows
+
+
+def test_projection_and_total_evidence_limits_trim_optional_items_but_never_cut_quotes():
+    f = Client(SEARCH_SCOPE)
+    entries = [passage(f"hull {i}" + "船" * 594, age=i) for i in range(5)]
+    entries.insert(0, passage("hull " + "x" * 596))
+    context = select_context(f.scope, PROMPT, entries, purpose="recall", now=NOW)
+    assert isinstance(context, Selection) and len(context.contents) == 3
+    assert all(entries[i + 1].text in v for i, v in enumerate(context.contents))
+    f.rows = [
+        {"ref": str(i), "title": "a" * 70, "excerpt": ('"船' * 8) + "船" * 164}
+        for i in range(3)
+    ]
+    queries = tuple(f"idea{i}" for i in range(6))
+    t = f.turn(
+        PROMPT,
+        context,
+        ask(*queries[:4]),
+        ask(*queries[4:], text="Partial answer."),
+        permissions=allow(*queries),
+        reuse="turn",
+    )
+    result = t.run()
+    assert result.reason == "evidence_limit" and result.answer == "Partial answer."
+    assert len(f.sent) == 2 and result.operations == 6
+    first, second = [json.loads(p)["input"] for p in f.sent]
+    assert len(first) == 4
+    index = second.index(first[-1])
+    assert 0 < index < 3 and second[:index] == first[:index]
+    assert (
+        sum(len(i["content"]) for i in second[:index])
+        + sum(len(i.get("output", "")) for i in second)
+        <= 6000
+    )
+    assert len(second[index + 1 :]) == 8
+    assert [i["call_id"] for i in second[-4:]] == list(queries[:4])
+
+
+def test_multibyte_ceiling_includes_schemas_and_the_complete_required_replay(
+    monkeypatch,
+):
+    f = Client(SEARCH_SCOPE)
+    huge = PROMPT + "🙂" * 8200
+    result = f.turn(huge, recall(huge), permissions=allow("keel")).run()
+    assert result.reason == "context_limit" and not f.sent
+    with monkeypatch.context() as local:
+        original = SEARCH.schema()
+        local.setattr(
+            type(SEARCH), "schema", lambda self: original | {"description": "🙂" * 8200}
+        )
+        result = f.turn(PROMPT, recall(), permissions=allow("keel")).run()
+        assert result.reason == "context_limit" and not f.sent
+
+    prompt = PROMPT + "🙂" * 7450
+    f.rows = [{"excerpt": "🙂" * 180, "title": "🙂" * 70} for _ in range(3)]
+    t = f.turn(
+        prompt,
+        recall(prompt),
+        ask("keel", text="Useful partial."),
+        permissions=allow("keel"),
+        reuse="turn",
+    )
+    result = t.run()
+    assert result.answer == "Useful partial." and result.reason == "context_limit"
+    assert len(f.sent) == 1 and len(f.sent[0]) <= 32 * 1024 and len(f.reads) == 1
+    assert json.loads(f.sent[0])["input"][-1] == {"role": "user", "content": prompt}

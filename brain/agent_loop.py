@@ -8,6 +8,7 @@ from time import monotonic
 from .agent_context import Context, build_request
 from .agent_policy import Broker, compact
 from .agent_types import Call, PilotError, Provider, Reply
+from .client_context import Selection
 
 INSTRUCTIONS = (
     "You are Jarvis. Answer this user's actual question directly, in short natural sentences. "
@@ -88,7 +89,10 @@ class Turn:
         self.cancelled = cancelled
         self.tools = broker.catalogue()
         # Pilot segments carry no standalone object, activation or field grant.
-        self.context = (context or Context()) if broker.pilot else Context()
+        if broker.pilot:
+            self.context = context or Context()
+        else:
+            self.context = context if type(context) is Selection else None
         self.resume = resume
         self.instructions = (
             INSTRUCTIONS + " Today's local date is " + today.isoformat() + "."
@@ -113,6 +117,7 @@ class Turn:
         self.partial = ""
         if not self.broker.pilot:
             self.prompt = self.answer = ""
+            self.context = None
 
     def stopped(self):
         if self.cancelled():
@@ -137,18 +142,26 @@ class Turn:
             raise PilotError("turn_order")
         if self.requests >= 4:
             raise PilotError("request_limit")
-        segments = (
-            self.context.select(self.broker.grant, self.clock(), resume=self.resume)
-            if self.broker.pilot
-            else ()
-        )
+        context = self.context
+        segments = prefix = ()
+        if self.broker.pilot:
+            segments = context.select(
+                self.broker.grant, self.clock(), resume=self.resume
+            )
+        elif type(context) is Selection:
+            prefix = context.items()
         instructions = self.instructions
         if self.requests == 3 or len(self.ids) >= 6:
             instructions += (
                 " No more operations remain. Answer using the available evidence."
             )
         request = build_request(
-            instructions, self.prompt, self.tools, segments, tuple(self.continuation)
+            instructions,
+            self.prompt,
+            self.tools,
+            segments,
+            tuple(self.continuation),
+            prefix=prefix,
         )
         if not self.broker.pilot:
             self.broker.before_send(self.provider, request)

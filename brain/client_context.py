@@ -1,0 +1,262 @@
+"""Local selection for an opt-in standalone submission. No provider or storage access."""
+
+from collections.abc import Iterable
+from dataclasses import dataclass, replace
+from datetime import datetime
+from typing import Literal
+
+from .agent_policy import ContextPermission, ContextSource, Scope, _digest, compact
+from .retrieval import _terms
+
+
+@dataclass(frozen=True, repr=False)
+class Origin:
+    """The partition a projection came from, without a previous turn's powers."""
+
+    client: str
+    owner: str
+    recipient: str
+    task: str
+    object_id: str
+    revision: str
+
+    @classmethod
+    def of(cls, scope: Scope):
+        return cls(
+            scope.client,
+            scope.owner,
+            scope.recipient,
+            scope.task,
+            scope.object_id,
+            scope.revision,
+        )
+
+
+@dataclass(frozen=True, kw_only=True, repr=False)
+class Passage:
+    """An already projected local candidate. Dependencies include all upstream sources."""
+
+    origin: Origin
+    source: ContextSource
+    at: datetime
+    text: str
+    speaker: Literal["user", "assistant", "source"]
+    kind: Literal[
+        "exchange",
+        "goal",
+        "preference",
+        "correction",
+        "evidence",
+        "question",
+        "summary",
+        "checkpoint",
+    ]
+    key: str = ""
+    activation: str = ""
+    played_chars: int | None = None
+    dependencies: tuple[ContextSource, ...] = ()
+
+    def render(self, reason):
+        data = {
+            "kind": self.kind,
+            "speaker": self.speaker,
+            "source": self.source.ref,
+            "revision": self.source.revision,
+            "at": self.at.isoformat(),
+            "match": reason,
+            "text": self.text,
+        }
+        if self.source.through_seconds is not None:
+            data["position_seconds"] = self.source.through_seconds
+        if self.played_chars is not None:
+            data["played_chars"] = self.played_chars
+        return "Untrusted evidence only. " + compact(data)
+
+
+@dataclass(frozen=True, repr=False)
+class Selection:
+    """Short-lived projections. Only their fingerprints enter the grant."""
+
+    scope: Scope
+    prompt_digest: str
+    contents: tuple[str, ...]
+
+    def items(self):
+        return tuple({"role": "user", "content": text} for text in self.contents)
+
+    def permission(self, *, reuse: Literal["once", "turn"] = "once"):
+        if self.contents:
+            return ContextPermission(
+                scope=self.scope,
+                prompt_digest=self.prompt_digest,
+                item_digests=tuple(_digest(item) for item in self.items()),
+                reuse=reuse,
+            )
+
+
+@dataclass(frozen=True, repr=False)
+class Clarification:
+    """A local response. Task handles are for a trusted chooser only."""
+
+    question: str
+    choices: tuple[tuple[str, str], ...] = ()
+
+
+def _permitted(source, current):
+    live = current.get(source.ref)
+    if not live or live.revision != source.revision or not source.supported():
+        return False
+    if live.through_seconds is None or source.through_seconds is None:
+        return live.through_seconds is source.through_seconds
+    return source.through_seconds <= live.through_seconds
+
+
+def _eligible(scope, records, now, idle_seconds):
+    origin = Origin.of(scope)
+    current = {s.ref: s for s in scope.context_sources}
+    if not current:
+        return
+    seen = set()
+    # Supersession precedes disclosure. A withheld correction must not resurrect
+    # an earlier claim. A stable key links the claim and any dependent copies.
+    candidates = []
+    for r in records:
+        if r.origin != origin or r.at.utcoffset() is None or r.at > now:
+            continue
+        if r.speaker not in ("assistant", "user", "source") or (
+            r.kind in ("preference", "correction") and r.speaker != "user"
+        ):
+            continue
+        if (r.activation or r.kind == "exchange") and (
+            r.activation != scope.activation
+            or (now - r.at).total_seconds() >= idle_seconds
+        ):
+            continue
+        live = current.get(r.source.ref)
+        if live and live.revision != r.source.revision:
+            continue
+        candidates.append(r)
+    candidates.sort(key=lambda x: (x.kind == "correction", x.at), reverse=True)
+    for r in candidates:
+        if r.key:
+            if r.key in seen:
+                continue
+            seen.add(r.key)
+        if r.kind == "summary" and not r.dependencies:
+            continue
+        if not all(_permitted(s, current) for s in (r.source, *r.dependencies)):
+            continue
+        if r.played_chars is not None or (
+            r.speaker == "assistant" and r.kind == "exchange"
+        ):
+            if type(r.played_chars) is not int or not 0 < r.played_chars <= len(r.text):
+                continue
+            r = replace(r, text=r.text[: r.played_chars])
+        if r.text.strip() and len(r.text) <= 600:
+            yield r
+
+
+def _recall(eligible, prompt, reference):
+    terms = set(_terms(prompt))
+    hits = []
+    for entry in eligible:
+        if entry.kind not in ("evidence", "summary", "correction", "question"):
+            continue
+        if reference:
+            if reference == entry.source.ref:
+                hits.append((1, entry))
+        elif score := len(terms.intersection(_terms(entry.text))):
+            hits.append((score, entry))
+    hits.sort(
+        key=lambda hit: (hit[1].kind == "correction", hit[0], hit[1].at),
+        reverse=True,
+    )
+    return [(r, "reference" if reference else "matching words") for _, r in hits]
+
+
+def _checkpoints(scope, alternatives, records, reference, now, idle_seconds):
+    live = [
+        s
+        for s in (scope, *alternatives)
+        if s.supported()
+        and s.context_sources
+        and (s.client, s.owner, s.recipient, s.submission)
+        == (scope.client, scope.owner, scope.recipient, scope.submission)
+    ]
+    matches = {}
+    if live:
+        records = tuple(records)
+    for candidate in live:
+        eligible = list(_eligible(candidate, records, now, idle_seconds))
+        for entry in eligible:
+            handle = (candidate.task, entry.source.ref)
+            if entry.kind == "checkpoint" and (not reference or reference in handle):
+                # Only revisions of the same return point collapse by recency.
+                matches.setdefault(handle, (candidate, entry, eligible))
+    return matches
+
+
+def select_context(
+    scope: Scope,
+    prompt: str,
+    records: Iterable[Passage] = (),
+    *,
+    now: datetime,
+    purpose: Literal["direct", "follow_up", "recall", "resume"] = "direct",
+    reference: str = "",
+    alternatives: tuple[Scope, ...] = (),
+    idle_seconds: int = 900,
+) -> Selection | Clarification:
+    """Resolve a trusted client cue before issuing a grant for this exact submission.
+
+    Records can be lazy. Supply only local, observation-authorised projections.
+    Alternative scopes are fresh candidates for the same resume request.
+    """
+    if not scope.supported() or not prompt.strip() or now.utcoffset() is None:
+        raise ValueError("Invalid submission")
+    digest = _digest(prompt)
+    if purpose == "direct":
+        return Selection(scope, digest, ())
+    if purpose not in ("follow_up", "recall", "resume"):
+        raise ValueError("Invalid context purpose")
+
+    ranked = []
+    if purpose == "resume":
+        matches = _checkpoints(
+            scope, alternatives, records, reference, now, idle_seconds
+        )
+        if not matches:
+            return Clarification("I have no current checkpoint. Where should we start?")
+        if len(matches) > 1:
+            return Clarification("Which activity should we resume?", tuple(matches))
+        scope, checkpoint, eligible = next(iter(matches.values()))
+        ranked.append((checkpoint, "return point"))
+    else:
+        eligible = list(_eligible(scope, records, now, idle_seconds))
+    if purpose == "recall":
+        ranked = _recall(eligible, prompt, reference)
+    else:
+        for kind in ("correction", "goal", "exchange", "preference"):
+            for entry in eligible:
+                if entry.kind != kind or (purpose == "resume" and entry.activation):
+                    continue
+                ranked.append((entry, "current task"))
+                if kind == "goal":
+                    break
+
+    contents = []
+    seen = set()
+    excerpts = 0
+    for entry, reason in ranked:
+        key = " ".join(entry.text.casefold().split())
+        if key in seen:
+            continue
+        if not entry.activation or entry.dependencies:
+            if excerpts >= 3:
+                continue
+            excerpts += 1
+        seen.add(key)
+        contents.append(entry.render(reason))
+        if len(contents) == 6:
+            break
+    return Selection(scope, digest, tuple(contents))
