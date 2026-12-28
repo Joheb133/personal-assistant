@@ -13,6 +13,14 @@ from . import client_actions, coordinator, research
 from . import windows as win
 from .conversation import Conversation
 from .desktop_context import DesktopContext
+from .intents import (
+    MIC_STOPS,
+    SCREEN_APPROVALS,
+    SEARCH_APPROVALS,
+    control_phrase,
+    help_request,
+    isolated_control,
+)
 from .live_session import (
     LiveSession,
     LocalChat,
@@ -489,6 +497,7 @@ class Client:
             command=lambda: None if self.preload.get() else self.warmup.cancel(),
         ).pack(side="left")
         self.review = tk.BooleanVar()
+        self.heard_review = None
         ttk.Checkbutton(bar, text="Review speech", variable=self.review).pack(
             side="left"
         )
@@ -675,6 +684,8 @@ class Client:
             self.send()
             self.editor.delete("1.0", "end")
             self.editor.focus_set()
+        else:
+            self.discard_proposals()
         return "break"
 
     def start_message(self, text):
@@ -691,6 +702,7 @@ class Client:
         self.output.configure(state="disabled")
 
     def dismiss_side(self):
+        self.discard_proposals()
         self.coordinator.cancel_side()
         self.speaker.suspend()
         self.show_side("")
@@ -715,6 +727,10 @@ class Client:
         import tkinter as tk
         from tkinter import ttk
 
+        self.discard_proposals()
+        if isolated_control(query):
+            self.status.set("Cancelled. Enter a public search topic.")
+            return
         if not research.available():
             self.status.set("Online research disabled in this session.")
             return
@@ -767,11 +783,13 @@ class Client:
         ttk.Button(box, text="Cancel", command=dialog.destroy).pack(side="right")
         dialog.bind("<Escape>", lambda _: dialog.destroy())
 
-    def show_work(self):
+    def show_work(self, *, refresh=False):
         import tkinter as tk
         import webbrowser
         from tkinter import ttk
 
+        if not refresh:
+            self.discard_proposals()
         work = self.coordinator.work
         if not work:
             self.work_status.set("No background task.")
@@ -807,10 +825,20 @@ class Client:
         )
 
     def task(self, action, query=None, *, aloud=False):
+        # A task is a different submission even if validation fails. It can
+        # neither answer a preview nor turn a local decision into a new topic.
+        self.discard_proposals()
         coord = self.coordinator
         coord.listening = False
         if query is None:
             query = self.editor.get("1.0", "end").strip()
+        if action in ("side", "think", "research", "pair", "review"):
+            if isolated_control(query):
+                self.status.set("Cancelled. Enter a question to start a task.")
+                return
+            if help_request(query):
+                self.send(spoken=query)
+                return
         if action == "review":
             self.review_lookup(query)
             return
@@ -875,14 +903,16 @@ class Client:
         else:
             self.work_status.set(job.error or "Ready · open Results")
             if self.work_window and self.work_window.winfo_exists():
-                self.show_work()
+                self.show_work(refresh=True)
 
     def playback(self, command):
+        self.discard_proposals()
         self.coordinator.cancel_side()
         self.coordinator.listening = False
         self.playback_status.set(self.speaker.replay(command))
 
     def audio_settings(self):
+        self.discard_proposals()
         import tkinter as tk
         from tkinter import ttk
 
@@ -966,6 +996,7 @@ class Client:
         dialog.grab_set()
 
     def set_terms(self):
+        self.discard_proposals()
         try:
             self.listener.set_terms(
                 [s.strip() for s in self.terms.get().split(",") if s.strip()]
@@ -975,18 +1006,26 @@ class Client:
             self.status.set(str(exc))
 
     def discard_heard(self):
+        self.heard_review = None
         self.heard.delete(0, "end")
         self.review_bar.grid_remove()
 
     def discard_review(self):
+        self.discard_proposals()
         self.discard_heard()
         self.coordinator.empty(self.speaker, self.speak.get())
 
     def submit_heard(self):
         text = self.heard.get().strip()
+        if isolated_control(text) and self.heard_review is not self.actions.pending:
+            self.discard_review()
+            self.status.set("The review changed. Ask again for a new prompt.")
+            return
         if text:
             self.discard_heard()
             self.send("Discuss", spoken=text)
+        else:
+            self.discard_review()
 
     def write(self, text, clear=False):
         self.output.configure(state="normal")
@@ -1019,6 +1058,7 @@ class Client:
         self.picker.set("")
 
     def stop_screen(self):
+        self.actions.cancel_pending()
         self.capture_stopped.set()
         self.context.clear()
         if self.next_sample is not None:
@@ -1165,6 +1205,8 @@ class Client:
         mode = ("off", "wake", "chat", "conversation")[self.mode.current()]
         self.mic_mode = mode
         if mode == "off":
+            if event is not None:
+                self.discard_proposals()
             self.meter["value"] = 0
             self.mic_name.set("")
             self.warmup.cancel()
@@ -1326,6 +1368,7 @@ class Client:
                 self.warmup.start(chat, enabled=True)
             self.mic_label.set("Listening...")
         elif key == "empty":
+            self.discard_proposals()
             self.coordinator.empty(self.speaker, self.speak.get())
         elif key == "decoding":
             self.mic_label.set("Transcribing...")
@@ -1335,10 +1378,7 @@ class Client:
             self.discard_review()
             self.status.set(text)
         elif key == "voice":
-            if self.mode.current() and text.casefold().strip(" .!?") in (
-                "stop listening",
-                "microphone off",
-            ):
+            if self.mode.current() and control_phrase(text) in MIC_STOPS:
                 self.stop_and_cancel()
                 return
             if self.mode.current() == 0:
@@ -1352,6 +1392,7 @@ class Client:
             elif self.review.get():
                 self.mode.current(0)
                 self.change_mode()
+                self.heard_review = self.actions.pending
                 self.heard.insert(0, text)
                 self.review_bar.grid()
                 self.heard.focus_set()
@@ -1360,7 +1401,7 @@ class Client:
                 self.send("Discuss", spoken=text)
 
     def manual_action(self, name, **args):
-        self.actions.cancel_pending()
+        self.discard_proposals()
         self.write("", clear=True)
         client_actions.run_action(self, (name, args, False), manual=True)
 
@@ -1381,9 +1422,21 @@ class Client:
     def send(self, action="Discuss", spoken=None):
         text = spoken or self.editor.get("1.0", "end").strip()
         if not text:
+            self.discard_proposals()
             self.status.set("Enter or dictate some text first.")
             return
-        key = text.casefold().strip(".!? ")
+        key = control_phrase(text)
+        if action != "Discuss":
+            reviewing = (
+                self.actions.pending or self.actions.players or self.context.pending
+            )
+            self.discard_proposals()
+            if reviewing and isolated_control(text):
+                self.status.set("Cancelled. Enter the text to save or find.")
+                return
+        elif key in MIC_STOPS:
+            self.stop_and_cancel()
+            return
         if action == "Discuss" and key in (
             "pause all",
             "clear the session",
@@ -1398,11 +1451,7 @@ class Client:
             and self.lookup_window
             and self.lookup_window.winfo_exists()
         ):
-            if key in (
-                "approve the search",
-                "search that topic",
-                "approve this search",
-            ):
+            if key in SEARCH_APPROVALS:
                 self.submit_lookup()
                 return
             self.lookup_window.destroy()
@@ -1419,7 +1468,7 @@ class Client:
         context.voice_start = None
         if context.pending:
             key = text.casefold().strip(".!? ")
-            if key in ("use this once", "share this once", "send this once"):
+            if key in SCREEN_APPROVALS:
                 context.approve()
                 return
             context.cancel_review()
@@ -1451,6 +1500,18 @@ class Client:
                 text, self.speaker, self.speak.get()
             ):
                 self.task(*request)
+                return
+            if isolated_control(text):
+                self.discard_proposals()
+                self.start_message(text)
+                client_actions.run_action(
+                    self,
+                    client_actions.Result(
+                        "help",
+                        "cancelled",
+                        "No pending action. Ask again for a new review.",
+                    ),
+                )
                 return
             hint = self.coordinator.context(self.speaker)
         if spoken:
