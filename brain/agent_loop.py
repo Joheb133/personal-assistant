@@ -87,7 +87,8 @@ class Turn:
         self.start = clock()
         self.cancelled = cancelled
         self.tools = broker.catalogue()
-        self.context = context or Context()
+        # Pilot segments carry no standalone object, activation or field grant.
+        self.context = (context or Context()) if broker.pilot else Context()
         self.resume = resume
         self.instructions = (
             INSTRUCTIONS + " Today's local date is " + today.isoformat() + "."
@@ -104,17 +105,17 @@ class Turn:
         self.used = False
 
     def stopped(self):
-        return (
-            self.cancelled()
-            or self.clock() - self.start - self.broker.review_seconds >= 30
-        )
+        if self.cancelled():
+            self.broker.revoke()
+            return True
+        return self.clock() - self.start - self.broker.review_seconds >= 30
 
     def check(self):
         if self.cancelled():
             raise PilotError("cancelled")
         if self.stopped():
             raise PilotError("timeout")
-        if not self.broker.valid():
+        if not self.broker.valid_for(self.provider):
             raise PilotError("revoked")
 
     def next_reply(self) -> Reply:
@@ -123,8 +124,10 @@ class Turn:
             raise PilotError("turn_order")
         if self.requests >= 4:
             raise PilotError("request_limit")
-        segments = self.context.select(
-            self.broker.grant, self.clock(), resume=self.resume
+        segments = (
+            self.context.select(self.broker.grant, self.clock(), resume=self.resume)
+            if self.broker.pilot
+            else ()
         )
         instructions = self.instructions
         if self.requests == 3 or len(self.ids) >= 6:
@@ -134,21 +137,32 @@ class Turn:
         request = build_request(
             instructions, self.prompt, self.tools, segments, tuple(self.continuation)
         )
+        if not self.broker.pilot:
+            self.broker.before_send(self.provider, request)
         self.check()
         self.requests += 1
         self.input_bytes += len(
             compact([instructions, request.items, request.tools]).encode()
         )
-        self.disclosed = [
-            x["output"]
-            for x in self.continuation
-            if x["type"] == "function_call_output"
-        ]
+        if self.broker.pilot:
+            self.disclosed = [
+                x["output"]
+                for x in self.continuation
+                if x["type"] == "function_call_output"
+            ]
         # A revocation while the provider is streaming must cancel that stream
         # even if the user's microphone and other local controls stay active.
-        reply = self.provider.complete(
-            request, lambda: self.stopped() or not self.broker.valid()
-        )
+        try:
+            reply = self.provider.complete(
+                request,
+                lambda: self.stopped() or not self.broker.valid_for(self.provider),
+            )
+        except Exception as error:
+            if self.broker.pilot or (
+                isinstance(error, PilotError) and str(error) in ("cancelled", "timeout")
+            ):
+                raise
+            raise PilotError("provider_failure") from None
         self.check()
         if len(reply.text.encode()) > 32768:
             raise PilotError("response_limit")
@@ -174,6 +188,8 @@ class Turn:
             x.get("call_id") for x in reply.replay if x.get("type") == "function_call"
         ] != [c.call_id for c in reply.calls]:
             raise PilotError("replay")
+        if not self.broker.pilot:
+            self.broker.check_calls(reply)
         self.ids.update(identifiers)
         self.pending.extend(reply.calls)
         self.continuation.extend(reply.replay)
@@ -188,7 +204,7 @@ class Turn:
         self.outcomes.append(outcome.status)
         if outcome.status == "unknown":
             raise PilotError("unknown_effect")
-        output = compact({"status": outcome.status, "evidence": outcome.result})
+        output = outcome.output()
         self.continuation.append(
             {"type": "function_call_output", "call_id": call.call_id, "output": output}
         )
@@ -198,6 +214,18 @@ class Turn:
         if self.used:
             raise PilotError("used_turn")
         self.used = True
+        try:
+            return self._run(drive)
+        finally:
+            self.continuation.clear()
+            self.pending.clear()
+            self.ids.clear()
+            self.partial = ""
+            self.broker.revoke()
+            if not self.broker.pilot:
+                self.prompt = self.answer = ""
+
+    def _run(self, drive):
         status, reason = "answered", ""
         try:
             drive(self)
@@ -213,10 +241,7 @@ class Turn:
             else:
                 status = "failed"
             self.answer = "" if status == "cancelled" else self.partial
-        finally:
-            self.continuation.clear()
-            self.pending.clear()
-        if not self.broker.valid() or self.cancelled():
+        if not self.broker.valid_for(self.provider) or self.cancelled():
             self.disclosed.clear()
             self.answer = ""
             status = "cancelled"
@@ -225,8 +250,6 @@ class Turn:
         if status == "cancelled":
             self.answer = ""
             self.disclosed.clear()
-        self.partial = ""
-        self.broker.revoke()
         return Result(
             status,
             self.answer,
