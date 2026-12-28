@@ -6,6 +6,7 @@ import os
 import queue
 import time
 from copy import copy
+from dataclasses import dataclass
 from datetime import timedelta
 from threading import Event, Thread
 
@@ -33,10 +34,32 @@ from .playback import playback_command
 from .voice import Listener, Speaker, audio_options, save_audio
 
 
+@dataclass(frozen=True, eq=False)
+class _Unconfirmed:
+    """Keep local reply vocabulary without the identity of an active prompt."""
+
+    players: frozenset[PlayerChoice]
+
+
+def _player_choices(*prompts):
+    for prompt in prompts:
+        if isinstance(prompt, PlayerChoice):
+            yield prompt
+        elif isinstance(prompt, _Unconfirmed):
+            yield from prompt.players
+
+
+def _shared_review(first, second):
+    # Combining drafts can only narrow permission. Neither an edit nor a
+    # second dictation can confer authority on words from a different prompt.
+    if first is second:
+        return first
+    return _Unconfirmed(frozenset(_player_choices(first, second)))
+
+
 def _is_review_answer(text, *prompts):
     return isolated_control(text) or any(
-        isinstance(prompt, PlayerChoice) and prompt.match(text) is not None
-        for prompt in prompts
+        prompt.match(text) is not None for prompt in _player_choices(*prompts)
     )
 
 
@@ -152,7 +175,8 @@ class Client:
         self.lookup_window = None
         self.voice_events = queue.Queue()
         self.voice_epoch = self.recording_epoch = object()
-        self.displayed_review = (None, None)
+        self.interrupted_at = float("-inf")
+        self.displayed_review = (None, None, 0)
         self.display_review_id = None
         self.speaker = Speaker(
             lambda err: self.voice_events.put((self.speaker.stop, "sound_error", err))
@@ -1057,13 +1081,17 @@ class Client:
         if review is None:
             return
 
+        # A player name is already a local reply while the widget is being
+        # drawn. It may only select that player after display, never before.
+        token = review if isinstance(review, PlayerChoice) else object()
+        self.displayed_review = (token, review, None)
+
         def displayed():
             self.display_review_id = None
             if self.current_review() is review:
-                # Only a player choice needs its vocabulary after replacement.
-                # Keep Tk objects and action arguments out of the voice queue.
-                token = review if isinstance(review, PlayerChoice) else object()
-                self.displayed_review = (token, review)
+                self.displayed_review = (token, review, time.monotonic())
+            else:
+                self.clear_displayed_review()
 
         self.display_review_id = self.root.after_idle(displayed)
 
@@ -1071,7 +1099,7 @@ class Client:
         if self.display_review_id is not None:
             self.root.after_cancel(self.display_review_id)
             self.display_review_id = None
-        self.displayed_review = (None, None)
+        self.displayed_review = (None, None, 0)
 
     def stale_decision(self, text, review):
         current = self.current_review()
@@ -1287,6 +1315,7 @@ class Client:
     def cancel_request(self):
         # Leave the chosen microphone mode alone, but retire both queued
         # events and a recognition still in progress at the time of Interrupt.
+        self.interrupted_at = time.monotonic()
         self.voice_epoch = object()
         self.recording_review = None
         if self.mode.current() == 0:
@@ -1409,7 +1438,18 @@ class Client:
         # Called from the listener thread. A preview or edit can arrive before
         # Tk processes this onset, even during the very same UI tick.
         epoch = self.voice_epoch
-        origin = self.displayed_review[0] if key == "onset" else None
+        origin = None
+        if key == "onset":
+            # Device samples can be older than the listener's detection.
+            captured = getattr(self.listener, "onset_at", None)
+            if captured is not None and captured <= self.interrupted_at:
+                return
+            origin, _, displayed_at = self.displayed_review
+            # Directly emitted events have no buffer but still require display.
+            if displayed_at is None or (
+                captured is not None and captured <= displayed_at
+            ):
+                origin = _Unconfirmed(frozenset(_player_choices(origin)))
         self.voice_events.put((tag, key, text, epoch, origin))
 
     def voice_event(self, tag, key, text, epoch=None, origin=None):
@@ -1442,13 +1482,15 @@ class Client:
             )
         elif key == "onset":
             current = self.current_review()
-            token, shown = self.displayed_review
+            token, shown, _ = self.displayed_review
             # Direct UI events have no queue delay. For listener events even
             # an absent prompt at onset is binding, never infer it later.
             if epoch is None or (origin is token and shown is current):
                 self.recording_review = current
             else:
-                self.recording_review = origin
+                self.recording_review = _Unconfirmed(
+                    frozenset(_player_choices(origin, current))
+                )
             self.context.voice_start = time.monotonic()
             self.mic_activity = time.monotonic()
             if self.coordinator.discussing or self.coordinator.side:
@@ -1477,16 +1519,18 @@ class Client:
             self.discard_review()
             self.status.set(text)
         elif key == "voice":
-            review, self.recording_review = self.recording_review, None
+            review = _shared_review(self.recording_review, self.current_review())
+            self.recording_review = None
             if self.mode.current() and control_phrase(text) in MIC_STOPS:
                 self.stop_and_cancel()
                 return
             if self.mode.current() == 0:
                 self.change_mode()
                 self.coordinator.listening = False
-                self.editor.insert(
-                    "end", (" " if self.editor.get("1.0", "end").strip() else "") + text
-                )
+                previous = self.editor.get("1.0", "end").strip()
+                if previous:
+                    review = _shared_review(self.dictated_review, review)
+                self.editor.insert("end", (" " if previous else "") + text)
                 self.dictated = self.editor.get("1.0", "end").strip()
                 self.dictated_review = review
                 self.status.set("Draft ready")

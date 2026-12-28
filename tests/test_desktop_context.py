@@ -231,6 +231,105 @@ def _deliver_speech(ui, route):
 
 
 @pytest.mark.parametrize("route", ["direct", "reviewed", "dictated"])
+@pytest.mark.parametrize("action", ["delete", "player", "lookup"])
+def test_speech_captured_before_the_preview_cannot_gain_approval_during_detection(
+    app, monkeypatch, route, action
+):
+    ui = app.ui
+    task = Mock()
+    monkeypatch.setattr(ui, "task", task)
+    if action == "lookup":
+        monkeypatch.setattr(live.research, "available", lambda: True)
+        ui.review_lookup("First topic")
+        ui.root.update_idletasks()
+    elif action == "player":
+        assert app.ask("Pause the music") == "Which player?"
+    started = time.monotonic()
+    if action == "lookup":
+        _lookup_entry(ui).insert("end", " with an edit")
+        ui.root.update_idletasks()
+        words = "Approve this search"
+    elif action == "player":
+        assert app.ask("Skip this song") == "Which player?"
+        words = "Second."
+    else:
+        ref = _deletion(app)
+        words = "Yes."
+    monkeypatch.setattr(ui.listener, "onset_at", started, raising=False)
+    _queue_speech(ui, route, words)
+    _deliver_speech(ui, route)
+    assert "review changed" in ui.status.get() and not ui.current_review()
+    if action == "delete":
+        assert ui.service.read_memory(ref)["body"].strip() == "Keep this"
+    assert not app.calls and not task.called
+    assert all(target == "music" for _, target in app.commands)
+
+
+@pytest.mark.parametrize("second", ["please", "unrelated", "new draft"])
+def test_appending_fresh_dictation_cannot_authorise_an_earlier_yes(app, second):
+    ui = app.ui
+    _queue_speech(ui, "dictated", "Yes")
+    ui.tick()
+    assert ui.dictated == "Yes"
+    ref = _deletion(app)
+    if second == "new draft":
+        _edit(ui, "")
+    _queue_speech(ui, "dictated", "Yes" if second == "new draft" else second)
+    ui.tick()
+    if second == "unrelated":
+        _edit(ui, "Yes")
+    ui.submit_text()
+    if second == "new draft":
+        app.wait(lambda: ui.status.get() == "Ready")
+        assert "Deleted" in ui.reply
+    else:
+        assert "review changed" in ui.status.get()
+        assert ui.service.read_memory(ref)["body"].strip() == "Keep this"
+    assert not app.calls and not ui.current_review()
+
+
+@pytest.mark.parametrize("route", ["side", "think", "send", "reviewed"])
+@pytest.mark.parametrize("edited", [False, True])
+def test_speech_before_player_display_cannot_be_forwarded_after_replacement(
+    app, monkeypatch, route, edited
+):
+    ui = app.ui
+    original = ui.display_review
+
+    def before_display():
+        original()
+        if ui.actions.players:
+            mode = "reviewed" if route == "reviewed" else "dictated"
+            _queue_speech(ui, mode, "Secant" if edited else "Second.")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ui, "display_review", before_display)
+        assert app.ask("Pause the music") == "Which player?"
+    ui.tick()
+    assert (ui.heard.get() if route == "reviewed" else ui.dictated) == (
+        "Secant" if edited else "Second."
+    )
+    ui.discard_proposals()
+    if edited:
+        if route == "reviewed":
+            ui.heard.delete(0, "end")
+            ui.heard.insert(0, "Second.")
+        else:
+            _edit(ui, "Second.")
+    monkeypatch.setattr(ui.coordinator, "begin", Mock(side_effect=AssertionError))
+    if route in ("side", "think"):
+        ui.task(route)
+        assert "Cancelled" in ui.status.get()
+    else:
+        if route == "reviewed":
+            ui.submit_heard()
+        else:
+            ui.submit_text()
+        assert "review changed" in ui.status.get()
+    assert not app.calls and app.commands == [("pause", "music")]
+
+
+@pytest.mark.parametrize("route", ["direct", "reviewed", "dictated"])
 @pytest.mark.parametrize("action", ["delete", "player"])
 @pytest.mark.parametrize("when", ["before adoption", "before display", "after display"])
 def test_queued_desktop_speech_requires_an_already_displayed_prompt(
