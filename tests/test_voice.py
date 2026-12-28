@@ -1,14 +1,159 @@
 """Exercise voice boundaries without ever selecting a physical audio device."""
 
+from itertools import islice
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
 
+from brain import voice
 from brain.course_host import Host
 from brain.memory import MemoryService
 from brain.voice import Listener, Speaker
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    now = Mock(return_value=10.0)
+    monkeypatch.setattr(voice, "time", SimpleNamespace(monotonic=now))
+    return now
+
+
+@pytest.mark.parametrize("mode", ["once", "chat", "wake", "conversation"])
+@pytest.mark.parametrize(
+    "timing, expected",
+    [
+        (None, 9.98),
+        (SimpleNamespace(currentTime=45.25, inputBufferAdcTime=45.0), 9.75),
+        (SimpleNamespace(currentTime=45.01, inputBufferAdcTime=45.0), 9.98),
+        (SimpleNamespace(currentTime=45.0, inputBufferAdcTime=float("nan")), 9.98),
+    ],
+)
+def test_queued_speech_predates_review_even_when_detection_is_late(
+    mode, timing, expected, clock
+):
+    mic = voice.MicBuffer()
+    for i in range(12):
+        clock.return_value = 10.0 + i * 0.02
+        mic.receive(b"\x00\x00AA" * 320, 320, timing if i == 0 else None, None)
+    shown = 11.0
+    clock.return_value = 12.0
+    listener = Listener(None)
+    detector = Mock()
+    detector.predict.side_effect = [{"wake": 0.0}, {"wake": 0.0}, {"wake": 1.0}]
+    onsets = []
+
+    def send(key, text=""):
+        if key == "onset":
+            onsets.append(listener.onset_at)
+        else:
+            assert listener.onset_at is None
+
+    stop = Event()
+    blocks = voice.input_blocks(mic, 2, stop, send, "2")
+    with (
+        patch("webrtcvad.Vad.is_speech", side_effect=lambda b, rate: bool(b[0])),
+        patch("brain.voice.likely_speech", side_effect=[False, False, True]),
+    ):
+        listener.consume(mode, islice(blocks, 12), send, detector, stop)
+    assert onsets == [pytest.approx(expected)]
+    assert onsets[0] < shown
+    assert listener.onset_at is None
+
+
+@pytest.mark.parametrize("loss", ["queue", "device"])
+def test_lost_audio_cannot_advance_onset_and_clear_restores_fresh_capture(loss, clock):
+    mic = voice.MicBuffer()
+    listener = Listener(None)
+    onsets = []
+
+    def send(key, text=""):
+        if key == "onset":
+            onsets.append(listener.onset_at)
+
+    def stream():
+        # VAD misses a continuous signal longer than the entire pre-roll.
+        for i in range(25):
+            overflow = loss == "device" and not onsets and i == 0
+            mic.receive(b"B" * 640, 320, None, SimpleNamespace(input_overflow=overflow))
+        blocks = voice.input_blocks(mic, 1, Event(), send)
+        yield from islice(blocks, 25)
+        for _ in range(5):
+            mic.receive(b"A" * 640, 320, None, None)
+        yield from islice(blocks, 4)
+
+    if loss == "queue":
+        mic.receive(b"A" * 640, 320, None, None)
+    shown = 11.0
+    with patch("webrtcvad.Vad.is_speech", side_effect=lambda b, rate: b[0] == ord("A")):
+        for now in (12.0, 15.0):
+            clock.return_value = now
+            listener.consume("once", stream(), send, None, Event())
+            mic.clear()
+    assert onsets[0] < shown < onsets[1]
+    assert onsets[1] == pytest.approx(14.98)
+
+
+def test_direct_consumption_keeps_pre_roll_before_vad_and_clears_on_error(clock):
+    listener = Listener(None)
+    assert listener.onset_at is None
+    shown = []
+
+    def vad(block, rate):
+        if not shown:
+            clock.return_value = 11.0
+            shown.append(clock())
+        return block[0] == ord("A")
+
+    def send(key, text=""):
+        if key == "onset":
+            assert listener.onset_at < shown[0]
+            raise RuntimeError("interrupted")
+
+    frames = [b"B" * 640] + [b"A" * 640] * 4
+    with (
+        patch("webrtcvad.Vad.is_speech", side_effect=vad),
+        pytest.raises(RuntimeError, match="interrupted"),
+    ):
+        listener.consume("once", frames, send, None, Event())
+    assert listener.onset_at is None
+
+
+def test_conversation_dates_followup_before_confirmation_and_resets_on_rearm(clock):
+    listener = Listener(None)
+    listener.engine.words = Mock(return_value="Yes")
+    detector = Mock()
+    detector.predict.return_value = {"wake": 1.0}
+    onsets = []
+
+    def send(key, text=""):
+        if key == "onset":
+            onsets.append((text, listener.onset_at, clock()))
+        else:
+            assert listener.onset_at is None
+
+    def stream():
+        yield from [b"A" * 640] * 8  # Wake and first turn.
+        yield from [bytes(640)] * 50
+        clock.return_value = 20.0
+        yield from [b"B" * 640] * 8  # Follow-up after silent pre-roll.
+        listener.rearm.set()
+        yield from [b"C" * 640] * 2  # Incomplete wake detection.
+        listener.rearm.set()
+        clock.return_value = 30.0
+        yield from [b"D" * 640] * 4
+
+    def confirm(frames):
+        clock.return_value += 1.0  # Simulate display during confirmation.
+        return True
+
+    with (
+        patch("webrtcvad.Vad.is_speech", side_effect=lambda b, rate: bool(b[0])),
+        patch("brain.voice.likely_speech", side_effect=confirm),
+    ):
+        listener.consume("conversation", stream(), send, detector, Event())
+    assert onsets == [("", 10.0, 10.0), ("follow", 20.0, 21.0), ("", 30.0, 30.0)]
 
 
 def test_wake_cue_is_prepared_silently_and_reused():
@@ -103,8 +248,6 @@ def test_audio_settings_round_trip_and_routing(tmp_path, monkeypatch):
 
     import sounddevice as sd
 
-    from brain import voice
-
     monkeypatch.setattr(voice, "ROOT", tmp_path)
     monkeypatch.setattr(sd, "query_hostapis", lambda: [{"name": "Windows DirectSound"}])
     devices = [
@@ -159,8 +302,6 @@ def test_audio_settings_round_trip_and_routing(tmp_path, monkeypatch):
 
 def test_named_stereo_input_and_level(tmp_path, monkeypatch):
     import struct
-
-    from brain import voice
 
     monkeypatch.setattr(voice, "ROOT", tmp_path)
     sd = Mock()
@@ -225,11 +366,20 @@ def test_mock_device_releases_input_before_recognition(monkeypatch, tmp_path):
         return device
 
     monkeypatch.setattr(sd, "RawInputStream", stream)
-    listener = Listener(lambda tag, key, text: state.append(key))
+    onsets = []
+
+    def emit(tag, key, text):
+        state.append(key)
+        if key == "onset":
+            onsets.append(listener.onset_at)
+
+    listener = Listener(emit)
     listener.engine.words = lambda pcm: "Hello"
     listener.engine.prepare = Mock()
     with patch("webrtcvad.Vad.is_speech", side_effect=lambda b, rate: bool(b[0])):
         listener._run("once", Event())
+    assert len(onsets) == 1 and isinstance(onsets[0], float)
+    assert listener.onset_at is None
     assert [s for s in state if s != "level"] == [
         "device",
         "ready",
