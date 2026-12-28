@@ -71,28 +71,26 @@ class SelectedMemory:
         )
 
 
-# Remove delimited links as a unit. Treat ambiguous paths as private through
-# the whole line, since spaces can be part of the filename.
-# Match at the closing bracket even if the label is nested. A closing
-# parenthesis inside <...> or preceded by a backslash is part of the target.
-_DESTINATION = re.compile(
-    r"""
-    (?:!?\[[^\[\]]*)?\]
-    (?:
-        :[ \t]*(?:\n[ \t]*)? (?:<(?:[^<>\\]|\\.)*>)? [^\n]*  # definition
-        (?:\n[ \t]*["'(][^\n]*)?
-      | \s*\(
-        (?:
-            (?: [^()<>\\] | \\. | <(?:[^<>\\]|\\.)*> | \([^()<>\\]*\) )* \)
-          | [ \t]*\n?[^\n]*  # ambiguous syntax, withhold the destination line
-        )
-    )
-    """,
-    re.VERBOSE,
+# Recognise the closing bracket even if the label is nested. Check inline
+# links and definitions independently, since a citation can precede either.
+_LABEL = r"(?:!?\[[^\[\]]*)?\]"
+# Stop a fallback at the start of another destination, even if an earlier
+# link is malformed. Otherwise it can hide the next multiline link opener.
+_REST = r"(?:[^\n\]]|\](?!:|\s*\())*"
+_INLINE = re.compile(
+    rf"{_LABEL}\s*\("
+    r"(?:(?:[^()<>\\]|\\.|<(?:[^<>\\]|\\.)*>|\([^()<>\\]*\))*\)"
+    rf"|[ \t]*\n?{_REST})"
 )
+_DEFINITION = re.compile(
+    rf"{_LABEL}:[ \t]*(?:\n[ \t]*)?(?:<(?:[^<>\\]|\\.)*>)?{_REST}"
+    rf"""(?:\n[ \t]*["'(]{_REST})?"""
+)
+# Mask the entire HTML tag, including multiline and quoted attributes.
+# A greater-than sign in an attribute does not terminate the tag.
+_TAG = re.compile(r"""</?[a-zA-Z][\w:.-]*(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*+>""")
 _LINK = re.compile(
     r"!?\[\[[^\[\]]*\]\]|!?\[[^\[\]]*\]\s*\[[^\[\]]*\]"
-    r"|<[^<>]*\b(?:href|src)\s*=[^<>]*>"
     r"|\b(?:https?|ftp)://[^\s<>]+"
     r"|(?<![\w-])[a-z][a-z0-9_-]*:[^\s:/\\]+\.md\b",
     re.IGNORECASE,
@@ -110,11 +108,13 @@ def _safe(text, limit, *, passage=None, display=False):
     # path must not turn its tail into apparently ordinary, searchable text.
     start, end = passage or (0, len(text))
 
-    def mask(match):
-        return "\0" * len(match[0])
-
-    # A preceding reference can otherwise consume the next link's label.
-    masked = _LINK.sub(mask, _DESTINATION.sub(mask, text))
+    # Match the original each time. Masking one range first could hide the
+    # opening delimiter of another and expose the rest of its destination.
+    chars = list(text)
+    for pattern in (_INLINE, _DEFINITION, _TAG, _LINK):
+        for match in pattern.finditer(text):
+            chars[match.start() : match.end()] = "\0" * len(match[0])
+    masked = "".join(chars)
     left = masked.rfind("\n", 0, start) + 1
     right = masked.find("\n", end)
     lines = masked[left : None if right == -1 else right].split("\n")
@@ -223,6 +223,7 @@ class MemoryAdapter:
         self._owner = owner
         self._current = current
         self._used = {}
+        self._policy_revision = None
         if (
             not 1 <= len(selected) <= 12
             or not all(
@@ -351,13 +352,30 @@ class MemoryAdapter:
         check()
         return check
 
-    def _eligible(self, sources, check):
-        controls = self._read(self._root / "_assistant" / "preferences.md", check)
-        excluded = [] if controls is None else json.loads(controls)["excluded"]
+    def _read_guard(self, sources, check):
+        path = self._root / "_assistant" / "preferences.md"
+        controls = self._read(path, check)
+        if controls is None:
+            # active() checks that this path stays absent.
+            return check
+        revision = digest(controls)
+        if self._policy_revision not in (None, revision):
+            raise PilotError("revoked")
+        self._policy_revision = revision
+        excluded = json.loads(controls)["excluded"]
         if type(excluded) is not list or any(
             digest(s.ref) in excluded for s in sources
         ):
             raise ValueError("Excluded selection")
+
+        def recheck():
+            # A writable mapping can change the exclusions between records,
+            # even while a file is open and all its metadata is unchanged.
+            if digest(self._read(path, check)) != revision:
+                raise PilotError("revoked")
+            check()
+
+        return recheck
 
     def _targets(self, projection, matches):
         if projection == TOOLS["read"].id:
@@ -380,12 +398,10 @@ class MemoryAdapter:
             if not targets:
                 return False
             sources.update((s.ref, s) for s in targets)
-        # A writable mapping can change visible bytes without changing metadata.
-        # Never reopen an excluded source. Check policy again after the reads.
-        self._eligible(sources.values(), check)
+        check = self._read_guard(sources.values(), check)
         for source in sources.values():
             self._checked_text(source, check)
-        self._eligible(sources.values(), check)
+        check()
         return True
 
     def invoke(self, scope, action, projection, args, fields, stopped):
@@ -417,7 +433,7 @@ class MemoryAdapter:
             if name == "search" and not fields & {"title", "excerpt"}:
                 raise ValueError("No searchable text")
 
-        self._eligible(sources, check)
+        check = self._read_guard(sources, check)
         rows = {s.ref: self._record(s, fields, check) for s in sources}
         check()
         if name == "read":
