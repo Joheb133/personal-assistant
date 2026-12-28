@@ -73,7 +73,7 @@ class Context:
         )
 
 
-def build_request(instructions, prompt, tools, segments, continuation):
+def build_request(instructions, prompt, tools, segments, continuation, *, prefix=()):
     """Trim optional history only. Preserve complete user input and native call pairs."""
     if not prompt.strip():
         raise PilotError("empty_request")
@@ -85,6 +85,14 @@ def build_request(instructions, prompt, tools, segments, continuation):
     if evidence > MAX_EVIDENCE_CHARS:
         raise PilotError("evidence_limit")
     items = ({"role": "user", "content": prompt}, *continuation)
+    # Standalone projections are already ranked. Charge the complete attributed
+    # evidence, including copied replies, before optional context enters a request.
+    ranked = []
+    for item in prefix:
+        evidence += len(item["content"])
+        if evidence > MAX_EVIDENCE_CHARS:
+            break
+        ranked.append(item)
     selected = []
     count = 0
     for segment in reversed(segments):
@@ -108,10 +116,13 @@ def build_request(instructions, prompt, tools, segments, continuation):
             )
         selected.append({"role": segment.role, "content": content})
     while True:
-        full = (*reversed(selected), *items)
+        full = (*ranked, *reversed(selected), *items)
         # Allow room for the transport envelope. The plan adapter checks exact bytes.
         if len(compact([instructions, full, tools]).encode()) <= MAX_INPUT_BYTES - 512:
             return Request(instructions, full, tools)
-        if not selected:
+        if ranked:
+            ranked.pop()
+        elif selected:
+            selected.pop()
+        else:
             raise PilotError("context_limit")
-        selected.pop()

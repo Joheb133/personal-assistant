@@ -211,7 +211,53 @@ def flush(conn):
     return warning
 
 
-def _terms(query):
+# Common English request words alone cannot justify sending stored material.
+_RECALL_FRAMING = {
+    "any",
+    "ask",
+    "asked",
+    "can",
+    "could",
+    "did",
+    "discuss",
+    "discussed",
+    "do",
+    "does",
+    "ever",
+    "find",
+    "have",
+    "how",
+    "mention",
+    "mentioned",
+    "note",
+    "notes",
+    "our",
+    "please",
+    "recall",
+    "regarding",
+    "remind",
+    "said",
+    "save",
+    "saved",
+    "say",
+    "search",
+    "show",
+    "tell",
+    "we",
+    "were",
+    "when",
+    "which",
+    "who",
+    "why",
+    "would",
+    "write",
+    "wrote",
+    "you",
+    "your",
+}
+
+
+def _terms(query, *, subject_only=False):
     words = list(dict.fromkeys(re.findall(r"\w+", query.lower())))[:48]
     stop = {
         "a",
@@ -243,7 +289,7 @@ def _terms(query):
         "with",
     }
     content = [word for word in words if word not in stop]
-    if len(content) >= 5:
+    if subject_only or len(content) >= 5:
         # Spoken recall often includes uncertainty and self-corrections.
         fillers = {
             "think",
@@ -254,6 +300,8 @@ def _terms(query):
             "maybe",
             "involving",
         }
+        if subject_only:
+            return [w for w in content if w not in fillers and w not in _RECALL_FRAMING]
         return [word for word in content if word not in fillers] or content
     return content or words
 
