@@ -211,8 +211,112 @@ def flush(conn):
     return warning
 
 
-def _terms(query):
-    words = list(dict.fromkeys(re.findall(r"\w+", query.lower())))[:48]
+# Common English request words alone cannot justify sending stored material.
+_RECALL_FRAMING = {
+    "again",
+    "am",
+    "any",
+    "anything",
+    "ask",
+    "asked",
+    "been",
+    "before",
+    "being",
+    "can",
+    "cannot",
+    "could",
+    "did",
+    "discuss",
+    "discussed",
+    "do",
+    "does",
+    "earlier",
+    "else",
+    "ever",
+    "find",
+    "got",
+    "has",
+    "have",
+    "he",
+    "her",
+    "him",
+    "his",
+    "how",
+    "its",
+    "knew",
+    "know",
+    "known",
+    "look",
+    "may",
+    "mention",
+    "mentioned",
+    "might",
+    "must",
+    "not",
+    "note",
+    "notes",
+    "other",
+    "our",
+    "please",
+    "previously",
+    "recall",
+    "regarding",
+    "remind",
+    "said",
+    "save",
+    "saved",
+    "say",
+    "search",
+    "shall",
+    "she",
+    "should",
+    "show",
+    "speak",
+    "spoke",
+    "spoken",
+    "sure",
+    "talk",
+    "talked",
+    "tell",
+    "their",
+    "them",
+    "there",
+    "these",
+    "they",
+    "those",
+    "told",
+    "up",
+    "us",
+    "we",
+    "were",
+    "when",
+    "which",
+    "who",
+    "why",
+    "will",
+    "would",
+    "write",
+    "written",
+    "wrote",
+    "you",
+    "your",
+}
+_APOSTROPHES = str.maketrans("’‘ʼ＇", "''''")
+
+
+def _terms(query, *, subject_only=False):
+    query = query.lower()
+    if subject_only:
+        # Match both sides of standalone recall the same way. Keep names like
+        # O'Reilly whole and never turn a possessive or contraction into a hit.
+        query = query.translate(_APOSTROPHES)
+        query = re.sub(r"\b(?:can|won|shan|ain)'t(?:'ve)?\b", " ", query)
+        query = re.sub(r"(?<=\w)(?:n't|'(?:d|ll|m|re|s|ve))\b", "", query)
+        query = re.sub(r"\b(?:last\s+time|so\s+far)\b", " ", query)
+        tokens = re.findall(r"\w+(?:'\w+)*", query)
+    else:
+        tokens = re.findall(r"\w+", query)
+    words = list(dict.fromkeys(tokens))[:48]
     stop = {
         "a",
         "an",
@@ -243,7 +347,7 @@ def _terms(query):
         "with",
     }
     content = [word for word in words if word not in stop]
-    if len(content) >= 5:
+    if subject_only or len(content) >= 5:
         # Spoken recall often includes uncertainty and self-corrections.
         fillers = {
             "think",
@@ -254,6 +358,8 @@ def _terms(query):
             "maybe",
             "involving",
         }
+        if subject_only:
+            return [w for w in content if w not in fillers and w not in _RECALL_FRAMING]
         return [word for word in content if word not in fillers] or content
     return content or words
 
@@ -298,6 +404,8 @@ def search(
     since=None,
     until=None,
     status=None,
+    *,
+    lexical_only=False,
 ):
     """Combine exact terms, vector similarity and explicit links. Filter before ranking."""
     query = (query or "").strip()[:2000]
@@ -319,7 +427,7 @@ def search(
                 else value
             )
     where = " AND ".join(clauses) or "1"
-    encode, warning = _model(conn)
+    encode, warning = (None, None) if lexical_only else _model(conn)
     response = {
         "results": [],
         "semantic": bool(encode),

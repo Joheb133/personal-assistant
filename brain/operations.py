@@ -258,30 +258,45 @@ class Record(Arguments):
 
 @dataclass(frozen=True, kw_only=True)
 class Tool(Operation):
-    """A pilot schema. Standalone adapters require an explicit operation pairing."""
+    """A pilot schema that can also have a narrower standalone description."""
 
     source: str
     operation: str | None = None
     review: bool = False
+    standalone_purpose: str = ""
 
     @property
     def description(self):
         return self.purpose
 
-    def schema(self):
+    def describe(self, *, standalone=False):
+        if standalone and self.standalone_purpose:
+            return self.standalone_purpose
+        return self.description
+
+    def schema(self, *, standalone=False):
         parameters = self.inputs.model_json_schema()
         parameters.setdefault("required", [])
         return {
             "type": "function",
             "name": self.name,
-            "description": self.description,
+            "description": self.describe(standalone=standalone),
             "parameters": parameters,
             "strict": True,
         }
 
 
 def pilot(
-    name, purpose, inputs, source, fields, verify, *, operation=None, review=False
+    name,
+    purpose,
+    inputs,
+    source,
+    fields,
+    verify,
+    *,
+    operation=None,
+    review=False,
+    standalone_purpose="",
 ):
     return Tool(
         owner="pilot",
@@ -292,6 +307,7 @@ def pilot(
         source=source,
         operation=operation,
         review=review,
+        standalone_purpose=standalone_purpose,
         result=dict,
         result_fields=tuple(fields.split()),
         scope=f"disposable {source} for this task and recipient",

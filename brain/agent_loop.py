@@ -17,6 +17,7 @@ from .agent_policy import (
     turn_instructions,
 )
 from .agent_types import Call, PilotError, Provider, Reply
+from .client_context import Selection
 
 __all__ = ["INSTRUCTIONS", "Result", "Turn", "direct"]
 
@@ -120,7 +121,9 @@ def _check_client_reply(reply):
         or any(type(item) is not dict for item in reply.replay)
     ):
         raise PilotError("invalid_response")
-    if len(reply.replay) != len(reply.calls):
+    # With calls, validate the exact pairs after preserving independent text.
+    # An opaque continuation still stops the batch before the first lookup.
+    if not reply.calls and reply.replay:
         raise PilotError("replay")
 
 
@@ -147,7 +150,10 @@ class Turn:
         self.cancelled = cancelled
         self.tools = broker.catalogue()
         # Pilot segments carry no standalone object, activation or field grant.
-        self.context = (context or Context()) if broker.pilot else Context()
+        if broker.pilot:
+            self.context = context or Context()
+        else:
+            self.context = context if type(context) is Selection else None
         self.resume = resume
         self.instructions = turn_instructions(today)
         self.continuation = []
@@ -171,6 +177,7 @@ class Turn:
         if not self.broker.pilot:
             self.prompt = self.answer = self.instructions = ""
             self.tools = ()
+            self.context = None
 
     def _stop_reason(self):
         if self.cancelled():
@@ -215,11 +222,14 @@ class Turn:
             raise PilotError("turn_order")
         if self.requests >= 4:
             raise PilotError("request_limit")
-        segments = (
-            self.context.select(self.broker.grant, self.clock(), resume=self.resume)
-            if self.broker.pilot
-            else ()
-        )
+        context = self.context
+        segments = prefix = ()
+        if self.broker.pilot:
+            segments = context.select(
+                self.broker.grant, self.clock(), resume=self.resume
+            )
+        elif type(context) is Selection:
+            prefix = context.items()
         instructions = self.instructions
         if self.requests == 3 or len(self.ids) >= 6:
             instructions += FINAL_INSTRUCTION
@@ -230,9 +240,12 @@ class Turn:
                 self.tools,
                 segments,
                 tuple(self.continuation),
+                prefix=prefix,
             )
             if not self.broker.pilot:
-                request = self.broker.before_send(self.provider, request)
+                request = self.broker.before_send(
+                    self.provider, request, stopped=self._provider_stopped
+                )
         except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
             if self.broker.pilot:
                 raise

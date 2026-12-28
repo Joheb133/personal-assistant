@@ -33,11 +33,14 @@ __all__ = [
     "ClientBroker",
     "ClientGrant",
     "ClientProvider",
+    "ContextPermission",
+    "ContextSource",
     "Decision",
     "Grant",
     "Outcome",
     "Permission",
     "Preview",
+    "ReadInterrupted",
     "Scope",
     "compact",
     "inventory",
@@ -128,6 +131,10 @@ class _ActiveTimeout(PilotError):
         super().__init__("timeout")
 
 
+class ReadInterrupted(PilotError):
+    """A read yielded to stopped(). Only the broker knows why the poll fired."""
+
+
 class Broker:
     """The frozen disposable pilot. A client name cannot opt into another route."""
 
@@ -191,7 +198,7 @@ class Broker:
         return tool.source in g.observe and (local or tool.source in g.disclose)
 
     def catalogue(self):
-        return tuple(t.schema() for t, _ in self._choices())
+        return tuple(t.schema(standalone=not self.pilot) for t, _ in self._choices())
 
     def _choices(self, full=False):
         return choices("pilot", self._reason, full=full)
@@ -200,7 +207,10 @@ class Broker:
         return "" if self.allows(tool) else "Unavailable for this turn"
 
     def help(self, full=False):
-        return [(t.name, reason or t.description) for t, reason in self._choices(full)]
+        return [
+            (t.name, reason or t.describe(standalone=not self.pilot))
+            for t, reason in self._choices(full)
+        ]
 
     def _approve(self, args, stopped, *, scope=None, operation=""):
         start = self.clock()
@@ -310,6 +320,22 @@ for _name, _action in OBSERVATIONS.items():
 
 
 @dataclass(frozen=True, kw_only=True, repr=False)
+class ContextSource:
+    """A shareable reference within the bound object. A timed source needs a ceiling."""
+
+    ref: str
+    revision: str
+    through_seconds: float | None = None
+
+    def supported(self):
+        end = self.through_seconds
+        return all(
+            type(s) is str and 0 < len(s) <= 128 and s == s.strip() and s.isprintable()
+            for s in (self.ref, self.revision)
+        ) and (end is None or type(end) in (int, float) and 0 <= end <= 1e9)
+
+
+@dataclass(frozen=True, kw_only=True, repr=False)
 class Scope:
     """Independently reported live binding. Rotate activation on every transition."""
 
@@ -323,12 +349,18 @@ class Scope:
     revision: str
     activation: str
     available: frozenset[str] = frozenset()
+    context_sources: tuple[ContextSource, ...] = ()
 
     def supported(self):
         return (
             self.client in ("desktop", "study")
             and self.mode == "standalone"
             and type(self.available) is frozenset
+            and type(self.context_sources) is tuple
+            and all(
+                type(s) is ContextSource and s.supported() for s in self.context_sources
+            )
+            and len({s.ref for s in self.context_sources}) == len(self.context_sources)
             and all(
                 type(v) is str and v.strip()
                 for v in (
@@ -341,6 +373,34 @@ class Scope:
                     self.activation,
                 )
             )
+        )
+
+
+def _finite_time(value):
+    return type(value) in (float, int) and isfinite(value)
+
+
+@dataclass(frozen=True, kw_only=True, repr=False)
+class ContextPermission:
+    """Exact ordered projections approved by the issuer, bound to one submission."""
+
+    scope: Scope
+    prompt_digest: str
+    item_digests: tuple[str, ...]
+    reuse: Literal["once", "turn"] = "once"
+    expires: float | None = None
+
+    def matches(self, scope, prompt_digest):
+        return (
+            type(self.scope) is Scope
+            and self.scope == scope
+            and bool(scope.context_sources)
+            and self.prompt_digest == prompt_digest
+            and self.reuse in ("once", "turn")
+            and (self.expires is None or _finite_time(self.expires))
+            and type(self.item_digests) is tuple
+            and 0 < len(self.item_digests) <= 6
+            and all(type(d) is str for d in self.item_digests)
         )
 
 
@@ -424,6 +484,10 @@ class Permission:
             raise ValueError("Invalid field or reuse rule")
         object.__setattr__(self, "fingerprint", fingerprint)
 
+    def matches(self, args):
+        """Check a normalised input without retaining the original arguments."""
+        return _digest([self.operation, self.projection, args]) == self.fingerprint
+
 
 @dataclass(frozen=True, kw_only=True, eq=False)
 class ClientGrant:
@@ -432,6 +496,7 @@ class ClientGrant:
     scope: Scope
     expires: float
     permissions: tuple[Permission, ...] = ()
+    context: ContextPermission | None = None
     prompt: InitVar[str | None] = None
     prompt_digest: str | None = field(init=False, repr=False)
     _claim: Lock = field(default_factory=Lock, init=False, repr=False)
@@ -444,17 +509,31 @@ class ClientGrant:
             object.__setattr__(self, "_issued_to", ref(self))
         digest = _digest(prompt) if type(prompt) is str and prompt.strip() else None
         object.__setattr__(self, "prompt_digest", digest)
+        # All existing checks, including provider polls and approval deadlines,
+        # must stop at the first expiry. Invalid times still fail claim().
+        if (
+            type(self.context) is ContextPermission
+            and _finite_time(self.context.expires)
+            and _finite_time(self.expires)
+        ):
+            object.__setattr__(self, "expires", min(self.expires, self.context.expires))
 
     def claim(self):
         return (
             self._issued_to() is self
             and type(self.scope) is Scope
             and self.scope.supported()
-            and type(self.expires) in (float, int)
-            and isfinite(self.expires)
+            and _finite_time(self.expires)
             and type(self.permissions) is tuple
             and all(type(p) is Permission for p in self.permissions)
             and len({p.fingerprint for p in self.permissions}) == len(self.permissions)
+            and (
+                self.context is None
+                or (
+                    type(self.context) is ContextPermission
+                    and self.context.matches(self.scope, self.prompt_digest)
+                )
+            )
             and self._claim.acquire(blocking=False)
         )
 
@@ -539,6 +618,7 @@ class ClientBroker(Broker):
         )
         self._provider = provider
         self._reviewer = review
+        self._validate_disclosure = getattr(sources, "validate_disclosure", None)
         self._issued = self.grant
         self._busy = Lock()
         self._clear_turn = None
@@ -751,6 +831,14 @@ class ClientBroker(Broker):
             return True
         return False
 
+    def _abort_read(self):
+        # A poll can signal the active deadline without withdrawing a valid
+        # draft. An explicit adapter cancellation never uses this signal.
+        if self._timed_out and not self._revoked:
+            raise _ActiveTimeout() from None
+        self.revoke()
+        raise PilotError("cancelled") from None
+
     def check_calls(self, reply):
         # Refuse a hidden name or mismatched replay before any effect in a batch.
         if self._unknown_effect:
@@ -815,7 +903,7 @@ class ClientBroker(Broker):
                     "output": outcome.output(),
                 }
                 self._replay.append(_digest(output))
-                self._outputs.append(permission)
+                self._outputs.append((permission, outcome.status == "ok"))
             return outcome
         except _ActiveTimeout:
             raise
@@ -840,7 +928,7 @@ class ClientBroker(Broker):
                 return denied
             args = {"ref": ref}
         for p in self._permissions(tool, local):
-            if _digest([p.operation, p.projection, args]) == p.fingerprint:
+            if p.matches(args):
                 break
         else:
             return denied
@@ -909,6 +997,8 @@ class ClientBroker(Broker):
                 return Outcome("unknown", {}), p
             raise
         except (Exception, AsyncCancelledError) as error:  # noqa: BLE001 - no adapter diagnostics
+            if not tool.review and isinstance(error, ReadInterrupted):
+                self._abort_read()
             if isinstance(error, (AsyncCancelledError, FutureCancelledError)) or (
                 isinstance(error, PilotError) and str(error) in ("cancelled", "revoked")
             ):
@@ -922,13 +1012,40 @@ class ClientBroker(Broker):
             active = False
         return Outcome("verified" if tool.review else "ok", result), p
 
-    def before_send(self, provider, request: Request) -> Request:
+    def before_send(self, provider, request: Request, *, stopped=None) -> Request:
         """Return the exact, detached payload authorised for this send."""
         if not self._busy.acquire(blocking=False):
             raise PilotError("turn_order")
         try:
             snapshot = deepcopy(request)
-            self._reserve_send(provider, snapshot)
+            reads = self._reserve_send(provider, snapshot)
+            if reads and self._validate_disclosure is not None:
+                # Only successful reads in the approved replay can be rechecked.
+                # Discovery, local results and provider polls never enter here.
+                active = True
+
+                def interrupted():
+                    return not active or self._interrupted(stopped)
+
+                try:
+                    if stopped is None:
+                        raise PilotError("revoked")
+                    self._check(stopped)
+                    if (
+                        self._validate_disclosure(self.grant.scope, reads, interrupted)
+                        is not True
+                    ):
+                        raise PilotError("revoked")
+                    self._check(stopped)
+                except _ActiveTimeout:
+                    raise
+                except ReadInterrupted:
+                    self._abort_read()
+                except (Exception, AsyncCancelledError):  # noqa: BLE001 - discard stale evidence and local diagnostics
+                    self.revoke()
+                    raise PilotError("revoked") from None
+                finally:
+                    active = False
             return snapshot
         finally:
             self._busy.release()
@@ -947,7 +1064,18 @@ class ClientBroker(Broker):
         instructions = self._instructions
         if self._sends == 3 or len(self._outputs) >= 6:
             instructions += FINAL_INSTRUCTION
-        prompt, *replay = request.items
+        # Only the low-priority end of the approved context may be trimmed.
+        # The submitted message and complete call sequence have fixed positions.
+        permission = self.grant.context
+        approved = permission.item_digests if permission else ()
+        count = len(request.items) - len(self._replay) - 1
+        if (
+            not 0 <= count <= len(approved)
+            or tuple(_digest(item) for item in request.items[:count])
+            != approved[:count]
+        ):
+            raise PilotError("replay")
+        prompt, *replay = request.items[count:]
         if (
             type(request.instructions) is not str
             or request.instructions != instructions
@@ -964,14 +1092,20 @@ class ClientBroker(Broker):
             raise PilotError("replay")
         if self._sent_once:
             raise PilotError("disclosure_limit")
-        for p in self._outputs:
+        if count and permission.reuse == "once":
+            self._sent_once = True
+        reads = []
+        for p, successful_read in self._outputs:
             if p is None:
                 # Required replay would resend unapproved arguments.
                 raise PilotError("denied")
             _, tool = _ROUTES[p.operation, p.projection]
             if p not in self._permissions(tool, False):
                 raise PilotError("revoked")
+            if successful_read:
+                reads.append(p)
             if p.reuse == "once":
                 self._sent_once = True
         self._delivered = len(self._outputs)
         self._sends += 1
+        return tuple(reads)
