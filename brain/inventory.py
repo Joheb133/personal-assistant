@@ -1267,7 +1267,7 @@ MCP = (
 )
 
 
-# Native function schemas stay restricted to the six reviewed fixture adapters.
+# Standalone clients reuse selected input schemas with their own disclosure limits.
 PILOT = (
     pilot(
         "search",
@@ -1277,6 +1277,7 @@ PILOT = (
         "results",
         "bounded excerpts and issued references",
         operation="recall",
+        standalone_purpose="Search selected note titles and passages by keyword or phrase.",
     ),
     pilot(
         "read",
@@ -1286,6 +1287,7 @@ PILOT = (
         "ref kind title date origin body",
         "reference issued within this turn",
         operation="read_memory",
+        standalone_purpose="Read an approved note passage using a reference from search.",
     ),
     pilot(
         "recent",
@@ -1295,6 +1297,10 @@ PILOT = (
         "results",
         "bounded recent excerpts and issued references",
         operation="recent_activities",
+        standalone_purpose=(
+            "List selected activity checkpoints by last update. "
+            "Their references cannot open activity text."
+        ),
     ),
     pilot(
         "processes",

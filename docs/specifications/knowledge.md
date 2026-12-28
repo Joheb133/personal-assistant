@@ -43,6 +43,24 @@ Combine full-text search, semantic similarity, linked notes, dates and personal 
 
 Use the same retrieval path for contextual suggestions. A new skill, approaching date or recurring theme can make an old idea relevant. Record what was shown, why, and any response. Suppress dismissed suggestions and respect snooze dates. Keep these records separate from FSRS reviews.
 
+### Standalone read-only previews
+
+The [memory adapter](../../brain/agent_memory.py) requires a trusted [standalone grant](permissions.md#standalone-adapter-contract) and an explicit selection of up to 12 known managed records in one owner's vault. No client enables it automatically. Bind the selection to the live scope using its object ID and revision. Each note has one approved body range of up to 600 characters. A checkpoint permits activity facts only. Keep qualified references local. A passage read needs its own permission for that reference and a handle issued by the broker for the same turn and audience.
+
+Pin file identity at explicit selection. On Windows this requires a readable per-file update sequence number. If unavailable, decline the lookup and leave filesystem settings unchanged. Check exclusions before reading note contents. Verify the complete Markdown revision locally, with a 256 KiB limit per file. Withdraw the continuation when live authority, source identity or exclusions change.
+
+An open writable mapping can change content while file metadata stays unchanged. Before each disclosure, check exclusions, verify the content revision of each selected record used in the approved results and check exclusions again. Include earlier results in the replay and candidates that affected ranking. Keep discovery and streaming polls free of content reads. This is a point-in-time verification. A subsequent change cannot recall evidence already sent.
+
+Search only permitted titles and selected passages, returning at most three matches and 180 characters per excerpt. Recent lookup orders up to five selected checkpoints by their last update. The date field is the capture date. Keep paths, links, source URLs, discussion history, transcripts and derived notes out of the projection.
+
+Mask links, including multiline destinations and reference definitions, and qualified references before clipping a passage. Withhold the whole line for an ambiguous path or filename, even if the selected range excludes the extension. This can hide prose that resembles a filename. Preserve ordinary fractions and decimals such as `3/4` and `12.5`. Omit a number cut by a selection boundary. A passage can show a redaction label. Keep that label out of the search index and excerpts.
+
+Check titles derived from a note against the original line before projecting only the permitted title prefix. A filename extension may fall beyond the stored title. Withhold checkpoint titles at the browser's 220 UTF-16 unit limit because the remainder is unavailable for inspection. Keep other approved checkpoint fields usable.
+
+For search the [service](../../brain/memory.py) builds a temporary in-memory SQLite index over local references and permitted text. Search uses lexical retrieval without embeddings. Recent previews rank only local references and update times, with no index. Ordinary library transactions can scan other roots, reconcile persistent indexes and remove obsolete experiments. Previews skip that maintenance and all suggestion, activity and grading updates. The [offline checks](../../tests/test_agent_memory.py) compare service and MCP facts on a disposable vault.
+
+Previews, the service and MCP order checkpoints by the instant of the last update, falling back to capture time when the update is absent. Compare timezone-aware ISO timestamps newest first and break ties by ascending local reference. The library sorts invalid or unzoned times last. A standalone preview requires valid timestamps with offsets.
+
 ## 2.4 Personal assistant MCP operations
 
 These additive operations leave the v1 teaching tools intact.

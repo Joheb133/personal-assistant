@@ -243,7 +243,9 @@ class Turn:
                 prefix=prefix,
             )
             if not self.broker.pilot:
-                request = self.broker.before_send(self.provider, request)
+                request = self.broker.before_send(
+                    self.provider, request, stopped=self._provider_stopped
+                )
         except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
             if self.broker.pilot:
                 raise
