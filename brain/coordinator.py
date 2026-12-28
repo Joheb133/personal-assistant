@@ -11,6 +11,7 @@ from threading import Event, Thread
 
 from . import research
 from .conversation import Conversation, Plan
+from .intents import BACKGROUND_STOPS, control_phrase
 from .provider_budget import BudgetError, ProviderBudget, Reservation
 
 
@@ -53,12 +54,7 @@ def command(text, *, discussing=False):
             "what day is it",
         }:
             return "side", text
-    if key in {
-        "stop research",
-        "cancel research",
-        "cancel background task",
-        "stop thinking about that",
-    }:
+    if control_phrase(text) in BACKGROUND_STOPS:
         return "cancel_work", ""
     if match := re.fullmatch(
         r"(?:brief (?:and|plus) detail|overview and details?)[,.:!? -]+(.+)",

@@ -17,9 +17,12 @@ from brain.agent_types import Call, Reply
 from brain.capabilities import PlayerChoice
 from brain.client_context import Clarification, Origin, Passage, select_context
 from brain.desktop_turn import Binding
+from brain.intents import intent, isolated_control, review_reply
 from brain.inventory import CAPABILITIES, TOOLS
 from brain.live import Client
 from brain.live_session import Chat
+from brain.memory import MemoryService
+from brain.playback import playback_command
 from brain.provider_budget import ProviderBudget, encode
 
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="optional Windows desktop")
@@ -187,8 +190,7 @@ class Legacy(Chat):
             yield "Ordinary answer."
 
 
-@pytest.fixture
-def ui(desktop, monkeypatch):
+def client_window(desktop, monkeypatch, service=None):
     import tkinter as tk
 
     monkeypatch.setattr(voice, "preferences", dict)
@@ -198,7 +200,7 @@ def ui(desktop, monkeypatch):
     )
     root = tk.Toplevel(desktop)
     root.withdraw()
-    client = Client(root, None, Legacy(), [])
+    client = Client(root, service, Legacy(), [])
     client.speaker._start = lambda: None
     client.speak.set(True)
     try:
@@ -206,6 +208,20 @@ def ui(desktop, monkeypatch):
     finally:
         client.close()
         assert not callbacks
+
+
+@pytest.fixture
+def ui(desktop, monkeypatch):
+    yield from client_window(desktop, monkeypatch)
+
+
+@pytest.fixture
+def stored_ui(desktop, monkeypatch, tmp_path):
+    service = MemoryService(tmp_path / "vault", tmp_path / "brain.db", {})
+    try:
+        yield from client_window(desktop, monkeypatch, service)
+    finally:
+        service.close()
 
 
 @pytest.fixture
@@ -262,6 +278,160 @@ def native_preview(ui):
     wait(ui, lambda: ui.native_dialog)
     assert ui.current_review() is ui.native_dialog
     return fixture
+
+
+@pytest.mark.parametrize(
+    "route",
+    [
+        "typed",
+        "selected",
+        "spoken",
+        "reviewed",
+        "dictation",
+        "Save",
+        "Find",
+        "think",
+        "stale",
+        "ordinary",
+    ],
+)
+def test_save_once_label_never_writes_a_task_or_a_markdown_note(
+    stored_ui, tmp_path, route
+):
+    ui = stored_ui
+    fixture = native_preview(ui)
+    old = ui.native
+    if route in ("spoken", "reviewed", "dictation"):
+        ui.review.set(route == "reviewed")
+        ui.mode.current(0 if route == "dictation" else 2)
+        tag = ui.listener.stop = Event()
+        ui.listener.emit(tag, "onset", "")
+        ui.listener.emit(tag, "voice", "Save once.")
+        ui.tick()
+        assert (
+            not ui.native
+            and not ui.heard.get()
+            and not ui.editor.get("1.0", "end").strip()
+        )
+    else:
+        if route in ("stale", "ordinary"):
+            ui.cancel_request()
+            if route == "ordinary":
+                legacy_preview(ui)
+        ui.editor.insert("end", "Save once")
+        if route in ("Save", "Find"):
+            ui.send(route)
+        elif route == "think":
+            ui.task("think")
+        elif route == "selected":
+            ui.send(native=fixture.prepare)
+        else:
+            ui.submit_text()
+        if route in ("typed", "selected"):
+            assert (
+                ui.native is old and ui.native_dialog and not old.review.ready.is_set()
+            )
+            button(ui, "Skip").invoke()
+            finished(ui)
+        elif ui.status.get().startswith("Working"):
+            wait(ui, lambda: ui.status.get() == "Ready")
+    assert (
+        "verified" not in old.outcomes and not fixture.records and not fixture.invoked
+    )
+    assert not ui.current_review() and not ui.coordinator.work
+    assert not ui.service.recall()["results"] and not list(
+        (tmp_path / "vault").rglob("*.md")
+    )
+    assert len(fixture.sent) == 1 and not ui.chat.sent and ui.chat.budget.requests == 1
+
+
+@pytest.mark.parametrize("new_prompt", [False, True])
+def test_one_off_save_once_draft_cannot_become_a_note_or_approve_a_later_preview(
+    stored_ui, tmp_path, new_prompt
+):
+    ui = stored_ui
+    words = "Please save once."
+    assert isolated_control(words) and not review_reply(words) and not intent(words)
+    tag = ui.listener.stop = Event()
+    ui.listener.emit(tag, "onset", "")
+    ui.listener.emit(tag, "voice", words)
+    ui.tick()
+    assert ui.dictated == words
+    if new_prompt:
+        fixture = native_preview(ui)
+    ui.submit_text()
+    if new_prompt:
+        assert not ui.native and not fixture.records and not fixture.invoked
+    else:
+        wait(ui, lambda: ui.status.get() == "Ready")
+    assert not ui.chat.sent and not ui.service.recall()["results"]
+    assert not list((tmp_path / "vault").rglob("*.md"))
+
+
+def test_actual_save_button_writes_only_the_reviewed_synthetic_task(
+    stored_ui, tmp_path
+):
+    ui = stored_ui
+    fixture = Fixture(
+        batch(SAVE), Reply("The hull is ready."), permissions=(allow(SAVE),)
+    )
+    ui.send(spoken=PROMPT, native=fixture.prepare)
+    wait(ui, lambda: ui.native_dialog)
+    button(ui, "Save once").invoke()
+    assert finished(ui) == "The hull is ready."
+    assert ui.native.outcomes == ("verified",) and len(fixture.records) == 1
+    assert not ui.service.recall()["results"] and not list(
+        (tmp_path / "vault").rglob("*.md")
+    )
+    ui.send("Save", spoken="A separate ordinary note.")
+    wait(ui, lambda: ui.status.get() == "Ready")
+    assert len(list((tmp_path / "vault").rglob("*.md"))) == 1
+    assert (
+        ui.service.read_memory(ui.actions.focus["ref"])["body"].strip()
+        == "A separate ordinary note."
+    )
+
+
+@pytest.mark.parametrize("review_speech", [False, True])
+@pytest.mark.parametrize(
+    "words", ["Please pause all.", "Could you cancel background task?"]
+)
+def test_polite_local_stops_after_native_interruption_never_disclose_history(
+    ui, review_speech, words
+):
+    ui.send(spoken="Explain buoyancy.")
+    wait(ui, lambda: ui.status.get() == "Ready")
+    session = ui.session.id
+    history = tuple(ui.session.history)
+    assert history
+    work = ui.coordinator.work = coordinator.Job("think", "An unrelated job.")
+    fixture = native_preview(ui)
+    ui.mode.current(2)
+    ui.review.set(review_speech)
+    tag = ui.listener.stop = Event()
+    ui.listener.emit(tag, "onset", "")
+    ui.tick()
+    assert not ui.native
+    ui.listener.emit(tag, "voice", words)
+    ui.tick()
+    assert work.stop.is_set() and not ui.coordinator.work
+    assert not ui.heard.get() and len(fixture.sent) == 1 and not fixture.invoked
+    assert len(ui.chat.sent) == 1 and ui.chat.budget.requests == 2
+    if words == "Please pause all.":
+        assert (
+            ui.session.id != session
+            and not ui.session.history
+            and not ui.mode.current()
+        )
+        assert "Explain buoyancy." not in transcript(ui) and tag.is_set()
+    else:
+        assert coordinator.command(words) == ("cancel_work", "")
+        assert (
+            ui.mode.current() == 2
+            and not tag.is_set()
+            and tuple(ui.session.history) == history
+        )
+        assert "cleared" in ui.playback_status.get()
 
 
 @pytest.mark.parametrize(
@@ -442,6 +612,8 @@ def test_other_desktop_entries_retire_a_native_preview_without_using_the_reply(
         "Cancel, please. What else can I do?",
         "Share this once and describe the model.",
         "Stop listening, then compare the boats.",
+        "Please pause all. Explain what happens next.",
+        "Could you cancel background task and explain why it started?",
         "Save it and explain why it floats.",
     ],
 )
@@ -502,13 +674,41 @@ def test_native_answer_never_becomes_a_legacy_save_or_playback_hint(ui):
     assert not ui.chat.sent and not ui.session.history
 
 
+@pytest.mark.parametrize(
+    "topic", ["hulls and keels", "1.5 times speed", "a wide, flat hull"]
+)
+def test_topic_replay_stays_local_for_compounds_decimals_and_descriptions(ui, topic):
+    answer = f"This section is about {topic}."
+    fixture = Fixture(Reply(answer))
+    ui.send(spoken=PROMPT, native=fixture.prepare)
+    assert finished(ui) == answer
+    old = ui.native
+    prompt = f"Repeat the part about {topic}."
+    assert playback_command(prompt, desktop=True) == "about " + topic
+    for selected in (None, fixture.prepare):
+        ui.send(spoken=prompt, native=selected)
+        assert (
+            ui.native is old
+            and ui.playback_status.get() == "Local repeat. Resume to continue."
+        )
+        assert ui.speaker.text.get_nowait()[1] == answer
+    assert len(fixture.sent) == 1 and not ui.chat.sent and ui.chat.budget.requests == 1
+
+
 @pytest.mark.parametrize("route", ["trial", "ordinary"])
-def test_mixed_playback_request_keeps_the_whole_goal(ui, route):
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "Repeat the part about hulls. Explain why they float.",
+        "Repeat the part about hulls and explain why they float.",
+    ],
+)
+def test_mixed_playback_request_keeps_the_whole_goal(ui, route, prompt):
     ui.send(spoken=PROMPT, native=Fixture(Reply("Hulls displace water.")).prepare)
     assert finished(ui) == "Hulls displace water."
     ui.send(spoken="Repeat the part about hulls.", native=pytest.fail)
     assert ui.speaker.text.get_nowait()[1] == "Hulls displace water."
-    prompt = "Repeat the part about hulls. Explain why they float."
+    assert playback_command(prompt, desktop=True) is None
     if route == "trial":
         fixture = Fixture(Reply("A hollow hull displaces water."))
         ui.send(spoken=prompt, native=fixture.prepare)

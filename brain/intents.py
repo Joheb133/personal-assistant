@@ -5,6 +5,17 @@ import re
 from .conversation import saved_preference
 from .inventory import REVIEWABLE
 
+# A conjunction or comma separates requests only when a new request follows.
+# Replay uses the same boundary to keep compound topic names intact.
+REQUEST_SEPARATOR = re.compile(
+    r"(?:[;\n]+\s*|(?<=[.!?])\s+|,?\s+(?:and(?: then)?|then)\s+|,\s+)"
+    r"(?=(?:(?:also|then|and)[, ]+)?(?:(?:can|could|would) you |i(?:['’]d| would) like to )?(?:please )?"
+    r"(?:save|remember|capture|keep|add to my|find|search|check my|look up|show|give me|"
+    r"speak|talk|suggest|explain|tell me|why|how|what|when|where|compare|describe|summari[sz]e|"
+    r"write down|note down|store|jot down|make a note of|brief me|where did we leave off)\b)",
+    re.IGNORECASE,
+)
+
 
 def split_requests(text):
     """Keep single commands intact. Separate explicit requests for desktop review."""
@@ -15,15 +26,7 @@ def split_requests(text):
         re.IGNORECASE,
     ):
         return [], True
-    parts = re.split(
-        r"(?:[;\n]+\s*|(?<=[.!?])\s+|,?\s+(?:and(?: then)?|then)\s+|,\s+)"
-        r"(?=(?:(?:also|then|and)[, ]+)?(?:(?:can|could|would) you |i(?:['’]d| would) like to )?(?:please )?"
-        r"(?:save|remember|capture|keep|add to my|find|search|check my|look up|show|give me|"
-        r"speak|talk|suggest|explain|tell me|why|how|what|when|where|compare|describe|summari[sz]e|"
-        r"write down|note down|store|jot down|make a note of|brief me|where did we leave off)\b)",
-        text,
-        flags=re.IGNORECASE,
-    )
+    parts = REQUEST_SEPARATOR.split(text)
     requests = []
     discussion = False
     if len(parts) > 1:
@@ -147,6 +150,20 @@ def review_reply(text):
 SCREEN_APPROVALS = ("use this once", "share this once", "send this once")
 SEARCH_APPROVALS = ("approve the search", "approve this search", "search that topic")
 MIC_STOPS = ("stop listening", "microphone off")
+PRIVACY_STOPS = (
+    "pause all",
+    "clear the session",
+    "clear this session",
+    "privacy pause",
+    "clear our session",
+)
+BACKGROUND_STOPS = (
+    "stop research",
+    "cancel research",
+    "cancel background task",
+    "stop thinking about that",
+)
+PREVIEW_BUTTONS = ("save once", "approve")
 
 
 def isolated_control(text):
@@ -155,6 +172,9 @@ def isolated_control(text):
         *SCREEN_APPROVALS,
         *SEARCH_APPROVALS,
         *MIC_STOPS,
+        *PRIVACY_STOPS,
+        *BACKGROUND_STOPS,
+        *PREVIEW_BUTTONS,
         "cancel the search",
     )
 
@@ -188,6 +208,9 @@ def intent(text, previous=""):
         return None
     raw = _request(text)
     phrase = control_phrase(text)
+    if phrase in PREVIEW_BUTTONS:
+        # A button label supplies neither approval nor a note body.
+        return None
     if phrase in (
         "enable read aloud",
         "turn on read aloud",

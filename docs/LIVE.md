@@ -45,11 +45,15 @@ $env:AI_TEACHER_EMBEDDINGS = "off"
 
 The tests drive hidden client windows with a recording fake provider and in-memory tools. Speech tests run the real queue workers with fake synthesis and an in-memory output, including withdrawal during playback, replay and return from an aside. They use no audio device. The timing check prints first and repeated measurements for a direct answer, visible progress and the answer after a read. It deliberately holds the second reply until progress is visible. These figures measure local UI and queue delivery and exclude synthesis and hardware.
 
-To try a different synthetic exchange, adapt `Fixture.prepare` and the linked-read test. The trusted caller passes `client.send(native=fixture.prepare)` with a draft in the editor, or `client.send(spoken=words, native=fixture.prepare)` for a simulated transcription. Keep the frame detached and related notes off. Supply a session budget on the fake discussion client. A task preview accepts **Save once**, **Skip** or **Cancel all** in its own window. Speech cannot approve a task.
+To try a different synthetic exchange, adapt `Fixture.prepare` and the linked-read test. The trusted caller passes `client.send(native=fixture.prepare)` with a draft in the editor, or `client.send(spoken=words, native=fixture.prepare)` for a simulated transcription. Keep the frame detached and related notes off. Supply a session budget on the fake discussion client.
+
+Choose **Save once**, **Skip** or **Cancel all** in the task preview. Only the **Save once** button approves that task. Typing or saying “Save once” creates no task or ordinary note.
 
 Use the application status to check a save. The trial filters known protocol fragments and English completion claims from provider text. The filter can miss paraphrases or hide a sentence that uses the same words.
 
-**Interrupt** stops outstanding work and dismisses review. If you interrupt or replace a turn, **Earlier turns** keeps the count of verified saves and a warning about any unconfirmed save. Check the target before trying again. **Pause all** clears this notice with the rest of the session.
+**Interrupt** stops outstanding work, dismisses review and drops speech waiting for transcription or delivery. Start a fresh utterance to replace the question. Speaking over a pending trial cancels it and keeps the new utterance. “Pause all” and “Cancel background task” stay local even with **Review speech** on.
+
+If you interrupt or replace a turn, **Earlier turns** keeps the count of verified saves and a warning about any unconfirmed save. Check the target before trying again. **Pause all** clears this notice with the rest of the session.
 
 To switch off, omit `native` on the next new submission. The recovery tests check ordinary discussion and local controls in the same client. A failed trial never resubmits the draft, restores spent requests or replays an earlier answer.
 

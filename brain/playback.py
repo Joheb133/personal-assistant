@@ -37,7 +37,12 @@ def playback_command(text, *, desktop=False):
         r"(?:repeat|replay|read) (?:the )?(?:part|bit|sentence|section) (?:about|on|with|where you (?:said|mentioned)) (.{1,140})",
         phrase,
     ):
-        return "about " + match[1]
+        from .intents import REQUEST_SEPARATOR
+
+        topic = match[1]
+        if re.search(r"[.!?](?=\s)|[;…—]", topic) or REQUEST_SEPARATOR.search(topic):
+            return None
+        return "about " + topic
     return None
 
 

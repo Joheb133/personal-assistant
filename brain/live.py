@@ -4,7 +4,6 @@ import argparse
 import io
 import os
 import queue
-import re
 import time
 from copy import copy
 from datetime import timedelta
@@ -16,7 +15,9 @@ from .capabilities import PlayerChoice
 from .conversation import Conversation, Plan
 from .desktop_context import DesktopContext
 from .intents import (
+    BACKGROUND_STOPS,
     MIC_STOPS,
+    PRIVACY_STOPS,
     SCREEN_APPROVALS,
     SEARCH_APPROVALS,
     control_phrase,
@@ -37,12 +38,9 @@ from .voice import Listener, Speaker, audio_options, save_audio
 
 
 def _desktop_decision(text, *prompts):
-    """Keep button labels local without turning them into verbal approvals."""
-    key = control_phrase(text)
-    if key in ("interrupt", "stop answering"):
+    """Keep exact prompt replies local, including a previous player choice."""
+    if control_phrase(text) in ("interrupt", "stop answering"):
         return "cancel"
-    if key in ("approve", "save once"):
-        return "button"
     if isolated_control(text):
         return review_reply(text) or "local"
     if any(
@@ -50,19 +48,6 @@ def _desktop_decision(text, *prompts):
         for prompt in prompts
     ):
         return "player"
-
-
-def _desktop_playback(text):
-    command = playback_command(text, desktop=True)
-    # "About" accepts an open-ended topic. A second clause is a discussion
-    # request and must reach the selected route with all the user's words.
-    if (
-        command
-        and command.startswith("about ")
-        and re.search(r"[.!?;:,—…]|\b(?:then|and|but|also)\b", command)
-    ):
-        return None
-    return command
 
 
 def identify(hwnd, excluded=()):
@@ -1313,6 +1298,18 @@ class Client:
         self.stop()
         self.discard_proposals()
 
+    def immediate_control(self, key):
+        """These stops apply even during speech review or after a turn ended."""
+        if key in MIC_STOPS:
+            self.stop_and_cancel()
+        elif key in PRIVACY_STOPS:
+            self.pause()
+        elif key in BACKGROUND_STOPS:
+            self.task("cancel_work")
+        else:
+            return False
+        return True
+
     def discard_proposals(self):
         # A replacement must retire a native preview too, including one the
         # worker has offered but Tk has not displayed yet.
@@ -1528,8 +1525,9 @@ class Client:
             interrupted = self.native_onset is tag
             self.native_onset = None
             review, self.recording_review = self.recording_review, None
-            if self.mode.current() and control_phrase(text) in MIC_STOPS:
-                self.stop_and_cancel()
+            if (self.mode.current() or interrupted) and self.immediate_control(
+                control_phrase(text)
+            ):
                 return
             # Onset already revoked the worker. Never send its stop or review
             # response to the ordinary discussion provider after transcription.
@@ -1582,6 +1580,9 @@ class Client:
             self.discard_proposals()
             self.status.set("Enter or dictate some text first.")
             return
+        key = control_phrase(text)
+        if action == "Discuss" and self.immediate_control(key):
+            return
         if (
             not spoken
             and self.dictated
@@ -1589,25 +1590,12 @@ class Client:
         ):
             return
         trial = self.native is not None or native is not None
-        key = control_phrase(text)
         decision = _desktop_decision(text, self.current_review())
         if action != "Discuss":
             self.discard_proposals()
             if decision:
                 self.status.set("Cancelled. Enter the text to save or find.")
                 return
-        elif key in MIC_STOPS:
-            self.stop_and_cancel()
-            return
-        if action == "Discuss" and key in (
-            "pause all",
-            "clear the session",
-            "clear this session",
-            "privacy pause",
-            "clear our session",
-        ):
-            self.pause()
-            return
         if action == "Discuss" and trial:
             if decision == "cancel":
                 self.cancel_request()
@@ -1615,14 +1603,13 @@ class Client:
             if self.native and self.native.review and decision:
                 self.status.set("Use the buttons on the current preview.")
                 return
-            if command := _desktop_playback(key):
+            if command := playback_command(key, desktop=True):
                 self.playback(command)
                 return
             control = coordinator.command(
                 key, discussing=bool(self.native or self.coordinator.discussing)
             )
             if control and control[0] in (
-                "cancel_work",
                 "status",
                 "read_work",
                 "hold",
@@ -1700,7 +1687,11 @@ class Client:
                     request = self.actions.execute(*request)
                 client_actions.run_action(self, request)
                 return
-        if action == "Discuss" and not trial and (command := _desktop_playback(key)):
+        if (
+            action == "Discuss"
+            and not trial
+            and (command := playback_command(key, desktop=True))
+        ):
             self.playback(command)
             return
         hint = ""
