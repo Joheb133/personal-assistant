@@ -4,6 +4,8 @@ Watch or read normally. The assistant follows one invited source, keeps your pla
 
 ## First use on this PC
 
+If you moved to a different checkout, run [Set up Study Along.cmd](../Set%20up%20Study%20Along.cmd) there first. It tests a disposable lesson, shows the registered paths and waits for you to type **USE** before switching. Press Enter to leave the settings alone.
+
 1. Open `chrome://extensions` in Chrome or `edge://extensions` in Edge. Enable **Developer mode**, click **Load unpacked** and select `<checkout>\browser`. Pin **Study Along** if you prefer a button. Repeat only for other profiles you want to use.
 2. Open a YouTube course of your choice in a regular tab. Wait for the lesson itself. Turn on CC if available. Click the extension or press **Alt+Shift+J**, check the title and select **Follow along**.
 3. Keep the tab visible. Watch at 1.5×, pause or rewind. With the source tab focused, **Alt+Shift+Q** pauses and listens for one question. The panel also has **Speak**, a text box and **Read aloud**. Try “Why would the speaker think that?” or “Explain the diagram in simpler terms.” **Interrupt** cancels the current turn. **Play** resumes.
@@ -113,7 +115,7 @@ Matching uses links, distinctive shared words and a small set of cross-topic rul
 
 ## Setup and removal
 
-This PC already has the project environment, portable runtime, model files and per-user Windows registration. For a new Windows checkout, follow the [README](../README.md) and choose a ChatGPT model or provision the portable Ollama runtime and both models as described in [worker setup](WORKER.md). Run from the project root before loading the extension.
+For a new Windows checkout, follow the [README](../README.md) and choose a ChatGPT model or provision the portable Ollama runtime and both models as described in [worker setup](WORKER.md). Run from the project root before loading the extension.
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -e ".[course,live,semantic,voice]"
@@ -122,6 +124,8 @@ This PC already has the project environment, portable runtime, model files and p
 .\.venv\Scripts\python.exe -m brain.course_host install
 .\.venv\Scripts\python.exe -m brain.desktop --check
 ```
+
+Run `.\.venv\Scripts\python.exe -m brain.course_host check` to test the launcher and inspect the three registrations without changing them. The ordinary install and remove commands stop if another checkout owns a registration. To switch, close active lessons, run [Set up Study Along.cmd](../Set%20up%20Study%20Along.cmd) in the intended checkout and review the paths. Load the `browser` folder from that same checkout. Reloading an extension from an old folder keeps using the old panel. To switch back to a checkout without the helper, remove the registration from the new checkout first, then run the original installer and load its extension.
 
 The installer points the current user's Chrome, Edge and Chromium native messaging entries for `org.personal.study_along` to `data/study-host.json`. The host accepts the unpacked extension ID `icigdmfkoakehbblffgckbhnbkooeioj`. Keep the checkout in place. If the bridge is unavailable, check the ID and rerun the installer. To uninstall, remove the extension in the browser and run `.\.venv\Scripts\python.exe -m brain.course_host remove` from the original directory. This leaves saved activities and model weights in place.
 

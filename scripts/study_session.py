@@ -21,11 +21,12 @@ from types import SimpleNamespace
 from playwright.sync_api import sync_playwright
 
 from brain.activity import Activity
-from brain.course_host import ORIGIN, ROOT, Host
+from brain.course_host import Host
 from brain.memory import MemoryService
 from brain.plan_chat import PlanChat, selected
 from brain.provider_budget import ProviderBudget
 from brain.service import BrainService
+from brain.study_bridge import ORIGIN, ROOT
 
 WORDS = (
     "Why do we divide distance by time to find average speed?",

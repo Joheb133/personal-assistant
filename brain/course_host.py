@@ -6,11 +6,11 @@ import os
 import re
 import sqlite3
 import struct
+import subprocess
 import sys
 import time
 from contextlib import ExitStack
 from dataclasses import dataclass
-from pathlib import Path
 from queue import Empty, Queue
 from threading import Event, Lock, Thread
 from uuid import uuid4
@@ -26,12 +26,10 @@ from .live_session import LOCAL_TEXT_MODEL, LOCAL_VISION_MODEL, LocalChat, Voice
 from .memory import MemoryService
 from .playback import playback_command
 from .provider_budget import ProviderBudget
+from .study_bridge import ORIGIN, register, setup
 from .study_practice import Practice
 from .voice import Listener, Speaker, audio_options, save_audio
 
-ROOT = Path(__file__).resolve().parents[1]
-ORIGIN = "chrome-extension://icigdmfkoakehbblffgckbhnbkooeioj/"
-NAME = "org.personal.study_along"
 IDLE = 15 * 60
 # Prefer the stronger language model for lecture questions. The panel can
 # always override this cue for a question about a picture or a previous slide.
@@ -42,43 +40,6 @@ VISUAL_REFERENCE = re.compile(
     r"notation|drawing|frame|whiteboard|blackboard|written|code)\b",
     re.IGNORECASE,
 )
-
-
-def register(remove=False):
-    import winreg
-
-    manifest = ROOT / "data" / "study-host.json"
-    if not remove:
-        manifest.parent.mkdir(exist_ok=True)
-        manifest.write_text(
-            json.dumps(
-                {
-                    "name": NAME,
-                    "description": "Study Along local host",
-                    "path": str(ROOT / "scripts" / "course-host.cmd"),
-                    "type": "stdio",
-                    "allowed_origins": [ORIGIN],
-                },
-                indent=2,
-            ),
-            encoding="utf-8",
-        )
-    for browser in ("Google\\Chrome", "Microsoft\\Edge", "Chromium"):
-        path = f"Software\\{browser}\\NativeMessagingHosts\\{NAME}"
-        try:
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path) as key:
-                if Path(winreg.QueryValueEx(key, "")[0]) != manifest:
-                    raise RuntimeError("Host already registered to another checkout")
-        except FileNotFoundError:
-            if remove:
-                continue
-        if remove:
-            winreg.DeleteKey(winreg.HKEY_CURRENT_USER, path)
-        else:
-            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, path) as key:
-                winreg.SetValueEx(key, "", 0, winreg.REG_SZ, str(manifest))
-    if remove:
-        manifest.unlink(missing_ok=True)
 
 
 def read_messages(stream, queue):
@@ -1513,6 +1474,12 @@ class Host:
 
 
 def main():
+    if len(sys.argv) == 2 and sys.argv[1] in ("setup", "check"):
+        try:
+            setup(check_only=sys.argv[1] == "check")
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+            raise SystemExit(f"Study Along setup failed. {exc}") from None
+        return
     if len(sys.argv) > 1 and sys.argv[1] in ("install", "remove"):
         register(sys.argv[1] == "remove")
         return
