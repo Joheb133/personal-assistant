@@ -157,7 +157,7 @@ class Client:
         self.tick_id = None
         root.bind("<Destroy>", self.on_destroy, add="+")
         root.bind("<Escape>", lambda _: self.pause())
-        root.bind("<Control-Shift-M>", lambda _: self.stop())
+        root.bind("<Control-Shift-M>", lambda _: self.stop_and_cancel())
         root.columnconfigure(0, weight=1)
         root.rowconfigure(2, weight=1)
 
@@ -178,21 +178,62 @@ class Client:
         def button(bar, text, callback):
             ttk.Button(bar, text=text, command=callback).pack(side="left", padx=3)
 
-        header = ttk.Frame(root, padding=(12, 9))
-        header.grid(row=0, column=0, sticky="ew")
-        ttk.Label(
+        ink, muted, accent = "#172d43", "#495e72", "#006963"
+        paper = "#f1f5f8"
+        root.configure(background=paper)
+        style = ttk.Style(root)
+        style.configure("Conversation.TFrame", background=paper)
+        style.configure("Conversation.TCheckbutton", background=paper, foreground=ink)
+        style.configure("Conversation.TLabel", background=paper, foreground=muted)
+
+        header = tk.Frame(root, bg=ink, padx=18, pady=10)
+        header.grid(row=0, sticky="ew")
+        tk.Label(
             header,
             text="Practice" if practice else "Personal Assistant",
+            bg=ink,
+            fg="white",
             font=("Segoe UI", 13, "bold"),
-        ).pack(side="left", padx=(4, 16))
-        button(header, "Interrupt", self.cancel_request)
-        button(header, "Pause all · Esc", self.pause)
-        ttk.Button(header, text="Advanced", command=self.show_advanced).pack(
-            side="right", padx=4
-        )
-        ttk.Button(header, text="Audio settings", command=self.audio_settings).pack(
-            side="right", padx=4
-        )
+        ).pack(side="left")
+        tk.Label(
+            header,
+            bg=ink,
+            fg="#c2d7e7",
+            font=("Segoe UI", 10),
+            text="Temporary vault"
+            if practice
+            else "ChatGPT plan"
+            if self.cloud
+            else "Local session",
+        ).pack(side="left", padx=12)
+
+        def action(parent, label, callback, color):
+            return tk.Button(
+                parent,
+                text=label,
+                command=callback,
+                font=("Segoe UI", 10),
+                bg=color,
+                fg="white",
+                activebackground="#405e76",
+                activeforeground="white",
+                relief="flat",
+                borderwidth=0,
+                padx=10,
+                pady=4,
+                highlightthickness=1,
+                highlightbackground=color,
+                highlightcolor="white",
+                takefocus=True,
+            )
+
+        for label, callback, color in (
+            ("Interrupt", self.cancel_request, "#344e65"),
+            ("Pause all · Esc", self.pause, "#344e65"),
+            ("Advanced", self.show_advanced, ink),
+            ("Audio settings", self.audio_settings, ink),
+        ):
+            action(header, label, callback, color).pack(side="right", padx=3)
         bar = row(0)
         button(bar, "List windows", self.list_windows)
         self.picker = ttk.Combobox(bar, state="readonly")
@@ -204,40 +245,92 @@ class Client:
         bar = row(1)
         self.screen = tk.StringVar(value="Screen off")
         ttk.Label(bar, textvariable=self.screen).pack(side="left")
-        self.activity_bar = ttk.Frame(root, padding=(16, 2, 16, 6))
-        self.activity_bar.grid(row=1, column=0, sticky="ew")
+        self.activity_bar = tk.Frame(root, bg=paper, padx=18, pady=6)
+        self.activity_bar.grid(row=1, sticky="ew")
+        self.mic_label = tk.StringVar(value="Microphone off")
+        tk.Label(
+            self.activity_bar,
+            textvariable=self.mic_label,
+            bg=paper,
+            fg=ink,
+            font=("Segoe UI", 10, "bold"),
+        ).pack(side="left")
+        button(self.activity_bar, "Stop mic & work", self.stop_and_cancel)
         self.end_capture = ttk.Button(
             self.activity_bar, text="Clear screen", command=self.stop_screen
         )
-        ttk.Label(self.activity_bar, textvariable=self.screen, wraplength=550).pack(
-            side="left"
-        )
         self.sharing = tk.StringVar()
-        ttk.Label(
-            self.activity_bar, textvariable=self.sharing, foreground="#8d4917"
+        tk.Label(
+            self.activity_bar, textvariable=self.sharing, bg=paper, fg="#8d4917"
         ).pack(side="right")
+        self.screen_label = tk.Label(
+            self.activity_bar,
+            textvariable=self.screen,
+            bg=paper,
+            fg=muted,
+            wraplength=250,
+            justify="left",
+            font=("Segoe UI", 10),
+        )
+        self.screen_label.pack(side="left", padx=(14, 4))
         self.frame = ttk.Combobox(bar, state="readonly", width=33)
         self.frame.pack(side="right")
         self.frame.set("No attachment")
         ttk.Label(bar, text="Discuss with").pack(side="right", padx=5)
 
+        transcript = tk.Frame(
+            root, bg="white", highlightthickness=1, highlightbackground="#d2dde6"
+        )
+        transcript.grid(row=2, sticky="nsew", padx=18)
+        scroll = ttk.Scrollbar(transcript, orient="vertical")
+        scroll.pack(side="right", fill="y")
         self.output = tk.Text(
-            root,
+            transcript,
+            width=1,
+            height=4,
             state="disabled",
             wrap="word",
-            padx=12,
-            pady=12,
-            height=10,
+            padx=16,
+            pady=10,
+            borderwidth=0,
+            highlightthickness=0,
+            bg="white",
+            fg=ink,
             font=("Segoe UI", 11),
+            spacing2=2,
         )
-        self.output.grid(row=2, column=0, sticky="nsew", padx=16)
+        self.output.pack(fill="both", expand=True)
+        scroll.configure(command=self.output.yview)
+
+        # Tk estimates scroll fractions for wrapped lines. Track whether the
+        # last line was visible before resizing without pulling readers forward.
+        at_end = True
+
+        def update_scroll(first, last):
+            nonlocal at_end
+            scroll.set(first, last)
+            at_end = self.output.dlineinfo("end-1c") is not None
+
+        def keep_latest(_):
+            if at_end:
+                self.output.see("end")
+
+        self.output.configure(yscrollcommand=update_scroll)
+        self.output.bind("<Configure>", keep_latest)
+        self.output.tag_configure("intro", foreground=muted, font=("Segoe UI", 10))
         self.output.tag_configure(
-            "user",
-            foreground="#25517d",
-            font=("Segoe UI", 11, "bold"),
-            spacing1=9,
-            spacing3=5,
+            "prompt", foreground=ink, font=("Segoe UI", 12, "bold"), spacing3=4
         )
+        for role, color in (("You", "#235697"), ("Assistant", accent)):
+            self.output.tag_configure(
+                role,
+                foreground=color,
+                font=("Segoe UI", 10, "bold"),
+                spacing1=12,
+                tabs=("68p",),
+            )
+        self.output.tag_configure("body", lmargin2="68p", lmargin1="68p")
+        self.transcript_role = None
         self.write(
             "Ask a question, share an idea or say “What can you do?”\n"
             + (
@@ -252,8 +345,34 @@ class Client:
                 else "Start with --model for local discussion."
             )
         )
-        self.editor = tk.Text(root, height=3, wrap="word", font=("Segoe UI", 11))
-        self.editor.grid(row=3, column=0, sticky="ew", padx=16, pady=8)
+        self.output.tag_add("intro", "1.0", "end-1c")
+        self.output.tag_add("prompt", "1.0", "1.end")
+        composer = tk.Frame(
+            root,
+            bg="white",
+            highlightthickness=2,
+            highlightbackground="#9eafbf",
+            highlightcolor=accent,
+        )
+        composer.grid(row=3, sticky="ew", padx=18, pady=(10, 0))
+        self.editor = tk.Text(
+            composer,
+            height=3,
+            wrap="word",
+            font=("Segoe UI", 11),
+            bg="white",
+            fg=ink,
+            insertbackground=ink,
+            padx=12,
+            pady=7,
+            borderwidth=0,
+            highlightthickness=0,
+            width=1,
+        )
+        self.editor.pack(side="left", fill="both", expand=True)
+        action(composer, "Send  ↵", self.submit_text, accent).pack(
+            side="right", padx=10
+        )
         self.editor.focus_set()
         self.editor.bind("<Return>", self.submit_text)
         self.editor.bind("<Shift-Return>", lambda _: None)
@@ -288,12 +407,16 @@ class Client:
         button(bar, "Save", lambda: self.send("Save"))
         button(bar, "Briefing", self.briefing)
         button(bar, "Experiment", self.experiment)
-        bar = row(5)
-        button(bar, "Send", self.submit_text)
+        bar = toolbar = row(5)
+        bar.configure(style="Conversation.TFrame", padding=(15, 8, 18, 4))
         button(bar, "Dictate", self.listen)
         self.speak = tk.BooleanVar()
         ttk.Checkbutton(
-            bar, text="Read aloud", variable=self.speak, command=self.toggle_speech
+            bar,
+            style="Conversation.TCheckbutton",
+            text="Read aloud",
+            variable=self.speak,
+            command=self.toggle_speech,
         ).pack(side="left")
         self.mode = ttk.Combobox(
             bar,
@@ -309,20 +432,42 @@ class Client:
         self.mode.current(0)
         self.mode.pack(side="left", padx=5)
         self.mode.bind("<<ComboboxSelected>>", self.change_mode)
-        self.mic_label = tk.StringVar(value="Microphone off")
         self.mic_activity = time.monotonic()
-        ttk.Label(bar, textvariable=self.mic_label).pack(side="left")
-        self.status = tk.StringVar(value="Ready")
-        bar = row(6)
-        self.mic_name = tk.StringVar()
-        self.meter = ttk.Progressbar(bar, length=85, maximum=100)
-        self.meter.pack(side="left", padx=4)
-        ttk.Label(bar, textvariable=self.mic_name).pack(side="left", padx=4)
         self.add_memories = tk.BooleanVar()
         ttk.Checkbutton(
-            bar, text="Discuss with related notes", variable=self.add_memories
+            bar,
+            style="Conversation.TCheckbutton",
+            text="Discuss with related notes",
+            variable=self.add_memories,
         ).pack(side="right")
-        ttk.Label(bar, textvariable=self.status, wraplength=340).pack(side="left")
+        ttk.Label(
+            bar, style="Conversation.TLabel", text="Shift+Enter for a new line"
+        ).pack(side="left", padx=5)
+        self.status = tk.StringVar(value="Ready")
+        bar = row(6)
+        bar.configure(style="Conversation.TFrame", padding=(18, 3, 18, 8))
+        self.mic_name = tk.StringVar()
+        self.meter = ttk.Progressbar(bar, length=70, maximum=100)
+
+        def show_meter(*_):
+            if self.mic_name.get():
+                self.meter.pack(side="right", padx=4)
+            else:
+                self.meter.pack_forget()
+
+        self.mic_name.trace_add("write", show_meter)
+        ttk.Label(
+            bar, style="Conversation.TLabel", textvariable=self.mic_name, wraplength=170
+        ).pack(side="right", padx=6)
+        tk.Label(
+            bar,
+            textvariable=self.status,
+            bg=paper,
+            fg=accent,
+            wraplength=455,
+            justify="left",
+            font=("Segoe UI", 10, "bold"),
+        ).pack(side="left")
         self.offer_id = None
         self.feedback_bar = row(7)
         ttk.Label(self.feedback_bar, text="This experiment").pack(side="left")
@@ -424,6 +569,17 @@ class Client:
             side="left", padx=6
         )
         activity = row(16)
+        activity.configure(padding=(16, 2))
+        activity.grid_remove()
+
+        def show_activity(*_):
+            if self.playback_status.get() or self.work_status.get():
+                activity.grid()
+            else:
+                activity.grid_remove()
+
+        self.playback_status.trace_add("write", show_activity)
+        self.work_status.trace_add("write", show_activity)
         ttk.Label(activity, textvariable=self.playback_status, wraplength=410).pack(
             side="left"
         )
@@ -431,18 +587,26 @@ class Client:
             side="right"
         )
         self.side_bar = row(15)
+        self.side_bar.configure(padding=(16, 2))
+        button(self.side_bar, "Back to answer", lambda: self.task("continue"))
+        button(self.side_bar, "Dismiss", self.dismiss_side)
+        side_scroll = ttk.Scrollbar(self.side_bar, orient="vertical")
+        side_scroll.pack(side="right", fill="y")
         self.side_text = tk.Text(
             self.side_bar,
+            font=("Segoe UI", 10),
+            foreground=ink,
+            # Job.display() separates the question and reply with a blank line.
             height=3,
-            width=58,
+            width=1,
             state="disabled",
             wrap="word",
+            yscrollcommand=side_scroll.set,
             padx=6,
             pady=4,
         )
+        side_scroll.configure(command=self.side_text.yview)
         self.side_text.pack(side="left", expand=True, fill="x")
-        button(self.side_bar, "Back to answer", lambda: self.task("continue"))
-        button(self.side_bar, "Dismiss", self.dismiss_side)
         self.side_bar.grid_remove()
         inputs = row(17)
         self.shortcuts = tk.BooleanVar()
@@ -476,6 +640,25 @@ class Client:
             state="normal" if self.context.enabled else "disabled",
             command=self.context.toggle_shortcuts,
         ).pack(side="left", padx=8)
+
+        # Leave four lines for the transcript even when optional rows appear.
+        # Measure actual themed controls, including scaled fonts, after geometry
+        # negotiation. Only fixed controls should determine the minimum width.
+        def fit_window(_=None):
+            width = max(
+                780,
+                header.winfo_reqwidth(),
+                toolbar.winfo_reqwidth(),
+                self.activity_bar.winfo_reqwidth(),
+            )
+            height = max(400, root.winfo_reqheight())
+            if root.minsize() != (width, height):
+                root.minsize(width, height)
+
+        for child in root.winfo_children():
+            if isinstance(child, (tk.Frame, ttk.Frame)):
+                for event in ("<Configure>", "<Map>", "<Unmap>"):
+                    child.bind(event, fit_window, add="+")
         self.tick()
 
     def show_advanced(self):
@@ -493,7 +676,10 @@ class Client:
         # The visible transcript is local and bounded separately from the six
         # discussion messages eligible to travel to a configured provider.
         self.output.configure(state="normal")
-        self.output.insert("end", "\n\n" + text + "\n", "user")
+        separator = "\n" if self.output.compare("end-1c", ">", "1.0") else ""
+        self.output.insert("end", separator + "You\t", "You")
+        self.output.insert("end", text, "body")
+        self.transcript_role = "You"
         if int(self.output.index("end-1c").split(".")[0]) > 400:
             self.output.delete("1.0", "100.0")
         self.output.see("end")
@@ -797,13 +983,17 @@ class Client:
     def write(self, text, clear=False):
         self.output.configure(state="normal")
         if clear:
+            self.transcript_role = None
             self.output.delete("1.0", "end")
             if hasattr(self, "feedback_bar"):
                 self.offer_id = None
                 self.feedback_bar.grid_remove()
                 self.weekly_id = None
                 self.weekly_bar.grid_remove()
-        self.output.insert("end", text)
+        if self.transcript_role == "You" and text:
+            self.output.insert("end", "\nAssistant\t", "Assistant")
+            self.transcript_role = "Assistant"
+        self.output.insert("end", text, "body" if self.transcript_role else ())
         self.output.see("end")
         self.output.configure(state="disabled")
 
@@ -968,13 +1158,21 @@ class Client:
             self.status.set("Use headphones · Ctrl+Shift+M to stop the mic")
 
     def cancel_request(self):
+        self.discard_proposals()
+        self.interrupt()
+        self.status.set("Interrupted")
+
+    def stop_and_cancel(self):
+        # Internal mode changes and typed turns also call stop().
+        self.discard_proposals()
+        self.stop()
+
+    def discard_proposals(self):
         self.actions.pending = self.actions.players = None
         if self.lookup_window and self.lookup_window.winfo_exists():
             self.lookup_window.destroy()
         self.context.cancel_review()
         self.context.question = None
-        self.interrupt()
-        self.status.set("Interrupted")
 
     def interrupt(self):
         self.context.clip_stop.set()
@@ -1121,7 +1319,7 @@ class Client:
                 "stop listening",
                 "microphone off",
             ):
-                self.stop()
+                self.stop_and_cancel()
                 return
             if self.mode.current() == 0:
                 self.change_mode()
@@ -1386,7 +1584,7 @@ class Client:
         if (
             self.session.window or self.frame_ids
         ) and not self.end_capture.winfo_manager():
-            self.end_capture.pack(side="left", padx=6)
+            self.end_capture.pack(side="right", before=self.screen_label, padx=6)
         elif not self.session.window and not self.frame_ids:
             self.end_capture.pack_forget()
         self.sharing.set("Frame selected" if self.frame.current() > 0 else "")
