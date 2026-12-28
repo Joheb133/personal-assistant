@@ -153,6 +153,13 @@ function retireSubmission() {
 }
 function post(event) {
   if (!closed && session) {
+    // Supersede queued recognition immediately, including an onset that
+    // hasn't reached this panel yet. Passive source updates can run alongside it.
+    if (event.op !== "sample" && event.op !== "audio") {
+      recordingMoment = null;
+      if (reviewMoment) clearHeard();
+      event = { ...event, micEpoch: ++micEpoch };
+    }
     // Passive samples and arming the microphone can accompany an answer to
     // a prompt. A separate panel command replaces it, even on failure.
     if (!["sample", "audio", "mic_mode", "dictate", "ask", "cancel"].includes(event.op)
@@ -218,6 +225,8 @@ function listMarks() {
   if (marks.length) $("bookmarks").selectedIndex = marks.length - 1;
 }
 function setMic(mode) {
+  micMode = mode;
+  lastUtterance = 0;
   if (mode === "off") $("micInput").hidden = true;
   $("listening").value = mode;
   $("micState").textContent =
@@ -353,6 +362,9 @@ $("clearTerms").onclick = () => {
 
 let reviewMoment = null,
   recordingMoment = null,
+  micMode = "off",
+  micEpoch = 0,
+  lastUtterance = 0,
   heardTimer;
 function clearHeard() {
   if (heardTimer) clearTimeout(heardTimer);
@@ -366,15 +378,15 @@ function stopsListening(text) {
   return /^(?:(?:hey )?jarvis[, ]+)?(?:please[, ]+)?(?:(?:can|could|would|will) you (?:please )?)?(?:stop listening|microphone off)(?:,? please)?[.!?]*$/i.test(text);
 }
 function hear(msg) {
-  if (reviewMoment) return;
+  if (!recordingMoment || reviewMoment) return;
   clearHeard();
   const started = recordingMoment;
-  const preview = started?.preview || null;
+  const preview = started.preview;
   recordingMoment = null;
   const text = msg.text.trim().slice(0, 1600);
   if (!text) return dismissReview();
   if (stopsListening(text)) return ask(text);
-  if (started && (started.epoch !== epoch || started.chapter !== chapter)) {
+  if (started.epoch !== epoch || started.chapter !== chapter) {
     dismissReview();
     show("The source changed. Please speak again.");
     return;
@@ -670,6 +682,7 @@ function listen() {
   clearHeard();
   if (info.kind === "video") control("pause");
   setMic("off");
+  micMode = "once";
   $("micState").textContent = "Starting microphone for one question...";
   show("Microphone on · speak once · Interrupt to cancel");
   post({ op: "dictate" });
@@ -692,7 +705,6 @@ source.onMessage.addListener((msg) => {
       finish(msg.text);
       break;
     case "seeking":
-      if (recordingMoment) recordingMoment.epoch = null;
       clearHeard();
       captions.length = 0;
       voiceHints = "";
@@ -881,6 +893,7 @@ $("follow").onclick = () => {
       $("audioStatus").textContent = "Shared with desktop. Saving stops this turn and mic.";
     }
     if (msg.op === "audio_saved") {
+      micMode = "off";
       retireSubmission();
       busy = false;
       $("listening").value = "off";
@@ -1004,7 +1017,17 @@ $("follow").onclick = () => {
       );
     }
     if (msg.op === "mic" && !reviewMoment) {
-      if (msg.mode === "off") $("micInput").hidden = true;
+      if (micMode === "off" || msg.micEpoch !== micEpoch ||
+          !Number.isSafeInteger(msg.utterance)) return;
+      if (msg.key === "onset" && msg.utterance <= lastUtterance) return;
+      if (["voice", "decoding", "empty"].includes(msg.key) &&
+          msg.utterance !== recordingMoment?.utterance) return;
+      if (["failed", "ready"].includes(msg.key) &&
+          msg.utterance !== (recordingMoment?.utterance ?? 0)) return;
+      if (msg.mode === "off") {
+        micMode = "off";
+        $("micInput").hidden = true;
+      }
       if (msg.key === "device") {
         $("micName").textContent = msg.text;
         $("micLevel").value = 0;
@@ -1026,13 +1049,15 @@ $("follow").onclick = () => {
       if (msg.mode === "off") $("listening").value = "off";
       if (msg.key === "onset") {
         clearHeard();
-        recordingMoment = { epoch, chapter, preview: visibleReview };
-        if (submission && submission.phase !== "answer") dismissReview();
+        lastUtterance = msg.utterance;
+        recordingMoment = { epoch, chapter, preview: visibleReview, utterance: msg.utterance };
+        if (submission && submission.phase !== "answer") retireSubmission();
         if (info.kind === "video") control("pause");
         $("micState").textContent = "Mic on - listening...";
       }
       if (msg.key === "decoding")
         $("micState").textContent = "Transcribing locally...";
+      if (msg.key === "ready") recordingMoment = null;
       if (msg.key === "failed" || msg.key === "empty") {
         recordingMoment = null;
         retireSubmission();

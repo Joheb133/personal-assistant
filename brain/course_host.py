@@ -147,11 +147,11 @@ class Host:
         self.read_aloud = False
         self.feedback = "off"
         self.mic_mode = "off"
-        self.listener = Listener(
-            lambda tag, key, text: self.queue.put(
-                {"op": "_mic", "tag": tag, "key": key, "text": text}
-            )
-        )
+        self.mic_epoch = 0
+        self.speech_serial = 0
+        self.capture = None
+        self.recording = None
+        self.listener = Listener(self.queue_mic)
         self.pending_audio = 0
         self.listener.playing = self.speaker.speaking
         self.resources = ExitStack()
@@ -168,6 +168,30 @@ class Host:
         self.developing = False
         self.exchange = handoff.Handoff()
         self.last_discussion = None
+
+    def queue_mic(self, tag, key, text):
+        # The listener emits one utterance at a time. Stamp it before the
+        # queue, where another panel command or a new listener can overtake it.
+        if tag is not self.listener.stop or tag.is_set():
+            return
+        if key == "onset":
+            self.speech_serial += 1
+            self.capture = (tag, self.mic_epoch, self.speech_serial)
+        epoch, utterance = self.mic_epoch, 0
+        if self.capture and self.capture[0] is tag:
+            _, epoch, utterance = self.capture
+        if key in ("voice", "failed", "empty", "ready"):
+            self.capture = None
+        self.queue.put(
+            {
+                "op": "_mic",
+                "tag": tag,
+                "key": key,
+                "text": text,
+                "micEpoch": epoch,
+                "utterance": utterance,
+            }
+        )
 
     def cancel(self, *, keep_mic=False, replace=False):
         self.developing = False
@@ -758,10 +782,25 @@ class Host:
                     self.send({"op": "sound_error", "text": event["text"]})
                 return
             if op == "_mic":
-                if event["tag"] is not self.listener.stop or event["tag"].is_set():
+                if (
+                    event["tag"] is not self.listener.stop
+                    or event["tag"].is_set()
+                    or event.get("micEpoch", self.mic_epoch) != self.mic_epoch
+                ):
                     return
                 key = event["key"]
+                utterance = event.get("utterance", self.speech_serial)
+                if (
+                    key in ("voice", "decoding", "empty")
+                    and utterance != self.recording
+                ):
+                    return
+                if key in ("failed", "ready") and utterance != (self.recording or 0):
+                    return
                 if key == "onset":
+                    self.recording = utterance
+                    if self.submission:
+                        self.retire_submission()
                     if self.coordinator.discussing or self.coordinator.side:
                         self.coordinator.interrupt(self.speaker)
                     else:
@@ -777,6 +816,8 @@ class Host:
                 if key in ("failed", "empty"):
                     self.retire_submission()
                     self.coordinator.empty(self.speaker, self.read_aloud)
+                if key in ("voice", "failed", "empty", "ready"):
+                    self.recording = None
                 if key == "failed" or (key == "voice" and self.mic_mode == "once"):
                     self.listener.cancel()
                     self.mic_mode = "off"
@@ -784,6 +825,8 @@ class Host:
                     {
                         "op": "mic",
                         "key": key,
+                        "micEpoch": self.mic_epoch,
+                        "utterance": utterance,
                         "text": event["text"],
                         "mode": self.mic_mode,
                         "hintText": a.evidence()[-1000:] if key == "voice" else "",
@@ -872,6 +915,9 @@ class Host:
             return
         if event.get("session") != a.session:
             return
+        if op not in ("sample", "audio"):
+            self.mic_epoch = event.get("micEpoch", self.mic_epoch)
+            self.recording = None
         # Passive samples and arming the mic can accompany a reply. All
         # other controls replace the preview, even if they fail.
         if op not in (
@@ -892,6 +938,7 @@ class Host:
             ):
                 self.listener.rearm.set()
             if event["epoch"] > a.epoch:
+                self.recording = None
                 self.cancel()
                 self.coordinator.clear()
                 self.speaker.marker = None

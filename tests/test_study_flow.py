@@ -53,6 +53,90 @@ def test_followup_interrupts_without_repeating_cue_and_video_rearms(lesson):
     assert h.listener.rearm.is_set()
 
 
+@pytest.mark.parametrize("replacement", ["restart", "ask", "bookmark", "seek", "once"])
+def test_study_microphone_packets_belong_to_one_listen_and_utterance(
+    lesson, replacement
+):
+    host, send, sent, generate = lesson
+    listener = host.listener
+    host.preload = False
+
+    def start(mode):
+        listener.cancel()
+        if mode != "off":
+            listener.stop = Event()
+
+    def packet(key, text=""):
+        listener.emit(listener.stop, key, text)
+        return host.queue.get(timeout=1)
+
+    with patch.object(listener, "start", side_effect=start):
+        send("mic_mode", mode="chat", micEpoch=1)
+        host.dispatch(packet("onset"))
+        first = sent[-1]
+        assert first["micEpoch"] == 1
+        delayed = packet("voice", "Save a note: before cancel")
+        if replacement == "restart":
+            send("cancel", tasks=True, micEpoch=2)
+            send("mic_mode", mode="off", micEpoch=3)
+            send("mic_mode", mode="chat", micEpoch=4)
+        elif replacement == "once":
+            send("dictate", micEpoch=4)
+        elif replacement == "ask":
+            send(
+                "coordinate",
+                action="interpret",
+                query="List capabilities",
+                epoch=0,
+                id=1,
+                micEpoch=4,
+            )
+        elif replacement == "bookmark":
+            send("bookmark", label="New choice", micEpoch=4)
+        else:
+            send("cancel", tasks=True, micEpoch=4)
+            send("sample", seq=2, epoch=1, at=240, rate=1)
+        before = len(sent)
+        host.dispatch(delayed)
+        assert len(sent) == before
+        host.dispatch(packet("onset"))
+        current = sent[-1]
+        assert current["micEpoch"] == 4 and current["utterance"] != first["utterance"]
+        host.dispatch(packet("decoding"))
+        assert sent[-1]["utterance"] == current["utterance"]
+        answer = packet("voice", "Explain this.")
+        host.dispatch(answer)
+        assert sent[-1]["text"] == "Explain this."
+        assert (
+            sent[-1]["micEpoch"] == 4 and sent[-1]["utterance"] == current["utterance"]
+        )
+        assert sent[-1]["mode"] == ("off" if replacement == "once" else "chat")
+        after = len(sent)
+        host.dispatch(answer)
+        assert len(sent) == after
+    generate.assert_not_called()
+
+
+def test_study_queued_speech_cannot_cross_onsets_in_one_listener(lesson):
+    host, send, sent, _ = lesson
+    listener = host.listener
+    host.preload = False
+    listener.stop = Event()
+    with patch.object(listener, "start"):
+        send("mic_mode", mode="chat", micEpoch=1)
+    for key in ("onset", "voice", "onset", "voice"):
+        listener.emit(listener.stop, key, key)
+    first, late, next_onset, current = [host.queue.get(timeout=1) for _ in range(4)]
+    host.dispatch(first)
+    host.dispatch(next_onset)
+    second = sent[-1]
+    host.dispatch(late)
+    assert sent[-1] == second
+    host.dispatch(current)
+    assert sent[-1]["key"] == "voice"
+    assert sent[-1]["utterance"] == second["utterance"]
+
+
 def test_shared_lesson_conversation_actions_are_local(lesson):
     host, send, sent, generate = lesson
     for words in (
@@ -193,6 +277,7 @@ def test_study_interruption_or_failed_submission_retires_review(lesson, action):
         send("coordinate", action="interpret", epoch=1, query="Yes", id=3)
     elif action == "empty":
         host.listener.stop = Event()
+        send("_mic", tag=host.listener.stop, key="onset", text="")
         send("_mic", tag=host.listener.stop, key="empty", text="")
     else:
         send(action)
