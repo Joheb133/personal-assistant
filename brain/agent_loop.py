@@ -52,27 +52,37 @@ _RECEIPT = re.compile(
     re.IGNORECASE,
 )
 _WRITE_REPORT = re.compile(
-    r"\b(?:saved|scheduled|verified|confirmed|approved|denied|skipped|declined|"
-    r"stored|recorded|logged|created|updated|submitted|completed)\b|"
+    r"\b(?:saved|scheduled)\b|"
+    r"\b(?:I|we|tasks?|notes?|records?|reminders?)\b[^.!?]{0,80}"
+    r"\b(?:verified|confirmed|approved|denied|skipped|declined|stored|recorded|"
+    r"logged|created|added|updated|submitted|completed|sent|emailed|deleted)\b|"
     r"\b(?:did|didn't|did not|couldn't|could not|failed to) (?:save|schedule|add)\b|"
+    r"\b(?:put|placed|added|moved|is|are|now)\b[^.!?]{0,80}"
     r"\b(?:on|in|to) (?:your|the) (?:task |to[- ]?do )?"
     r"(?:list|calendar|agenda|schedule|vault|notes)\b|"
     r"^all (?:done|set|complete)\b",
     re.IGNORECASE,
 )
+_EXISTING_RECORD = re.compile(
+    r"\b(?:a|the|my|your|some|these|those) (?:saved|scheduled) "
+    r"(?=(?:notes?|records?|tasks?|activities|reminders?|events?)\b)",
+    re.IGNORECASE,
+)
 
 
-def _discussion(text, verified, *, standalone=False, writing=False):
+def _discussion(text, verified, *, standalone=False):
     # This route never interprets text as instructions. Keep synthetic protocol
     # snippets and unverified first-person completion language out of playback.
     if re.search(r'@suggest\s*\{|"(?:function_call|call_id)"\s*[:,]', text):
         raise PilotError("protocol_text")
     claims = text
     if standalone:
-        # The local receipt owns both success and failure. Be conservative
-        # about status language on a turn that can actually change a record.
+        # A draft can survive into a later round. Check every response, even
+        # before the first proposal. A reference to an existing note is fine.
         claims = " ".join(re.sub(r"[*_~`]", "", claims).split()).replace("’", "'")
-        if _RECEIPT.search(claims) or (writing and _WRITE_REPORT.search(claims)):
+        if _RECEIPT.search(claims) or _WRITE_REPORT.search(
+            _EXISTING_RECORD.sub("", claims)
+        ):
             raise PilotError("unverified_claim")
     else:
         claims = re.sub(
@@ -151,7 +161,7 @@ class Turn:
         self.finished = False
         self.used = False
         if not broker.pilot:
-            broker.attach(self._clear, today=today)
+            broker.attach(self._clear, today=today, active_deadline=self.start + 30)
 
     def _clear(self):
         self.continuation.clear()
@@ -166,7 +176,15 @@ class Turn:
         if self.cancelled():
             self.broker.revoke()
             return "cancelled"
-        if self.clock() - self.start - self.broker.review_seconds >= 30:
+        now = self.clock()
+        # Checking the cancellation flag and clock can itself yield. Finish
+        # with a local latch read, without entering any client code again.
+        if self.broker.pilot:
+            if now - self.start - self.broker.review_seconds >= 30:
+                return "timeout"
+        elif self.broker.revoked_at(now):
+            return "revoked"
+        elif self.broker.timed_out_at(now):
             return "timeout"
 
     def stopped(self):
@@ -261,20 +279,15 @@ class Turn:
         proposing = standalone and any(
             c.name in TOOLS and TOOLS[c.name].review for c in reply.calls
         )
-        writing = standalone and (proposing or self.broker.decisions > 0)
         if not reply.calls:
             if not reply.text.strip():
                 raise PilotError("empty_response")
-            self.answer = _discussion(
-                reply.text, verified, standalone=standalone, writing=writing
-            )
+            self.answer = _discussion(reply.text, verified, standalone=standalone)
             self.finished = True
             return reply
         if reply.text.strip():
             try:
-                draft = _discussion(
-                    reply.text, verified, standalone=standalone, writing=writing
-                )
+                draft = _discussion(reply.text, verified, standalone=standalone)
                 # Another proposed write cannot replace an independent draft
                 # before its review. A substantive final reply still can.
                 if proposing and self.partial:
@@ -355,10 +368,20 @@ class Turn:
             else:
                 status = "failed"
             self.answer = "" if status == "cancelled" else self.partial
-        if not self.broker.valid_for(self.provider) or self.cancelled():
+        authorised = self.broker.valid_for(self.provider) and not self.cancelled()
+        now = self.clock()
+        elapsed = now - self.start
+        if not authorised or (not self.broker.pilot and self.broker.revoked_at(now)):
             self.disclosed.clear()
             self.answer = ""
             status = "cancelled"
+        elif (
+            not self.broker.pilot
+            and status == "answered"
+            and self.broker.timed_out_at(now)
+        ):
+            status, reason = "limited", "timeout"
+            self.answer = self.partial
         elif self.broker.writes and status == "answered":
             status = "saved"
         if status == "cancelled":
@@ -371,7 +394,7 @@ class Turn:
             self.requests,
             len(self.outcomes),
             self.broker.decisions,
-            round(1000 * (self.clock() - self.start)),
+            round(1000 * elapsed),
             self.input_bytes,
             tuple(self.outcomes),
             tuple(self.disclosed),

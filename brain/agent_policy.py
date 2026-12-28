@@ -214,14 +214,19 @@ class Broker:
             if not self.valid() or stopped():
                 raise PilotError("cancelled")
             start = self.clock()
-            if start >= preview.expires:
+            if start >= preview.expires or self._revoked or self.timed_out_at(start):
                 raise PilotError("cancelled")
         self.decisions += 1
         try:
             decision = self.review(preview)
         finally:
             self.review_seconds += min(60, self.clock() - start)
-        if stopped() or not self.valid() or self.clock() >= preview.expires:
+        if (
+            stopped()
+            or not self.valid()
+            or self.clock() >= preview.expires
+            or self._revoked
+        ):
             raise PilotError("cancelled")
         if not isinstance(decision, Decision) or decision.token != preview.token:
             return False
@@ -526,13 +531,17 @@ class ClientBroker(Broker):
         self._delivered = -1
         self._sent_once = False
         self._unknown_effect = False
+        self._timed_out = False
+        self._active_deadline = None
         g = self.grant
         if type(g) is not ClientGrant or not g.claim():
             self.revoke()
         else:
             self.valid()
 
-    def attach(self, clear_turn: Callable[[], None], *, today: date):
+    def attach(
+        self, clear_turn: Callable[[], None], *, today: date, active_deadline: float
+    ):
         """One consumer. Drop queued data even while a provider or review blocks."""
         if self._clear_turn is not None:
             raise PilotError("used_turn")
@@ -543,6 +552,7 @@ class ClientBroker(Broker):
         else:
             self._instructions = turn_instructions(today)
             self._clear_turn = clear_turn
+            self._active_deadline = active_deadline
 
     def revoke(self):
         super().revoke()
@@ -553,6 +563,23 @@ class ClientBroker(Broker):
         clear, self._clear_turn = self._clear_turn, None
         if clear:
             clear()
+
+    def timed_out_at(self, now):
+        """Stop work at the turn deadline without withdrawing a valid draft."""
+        if (
+            self._active_deadline is not None
+            and now >= self._active_deadline + self.review_seconds
+        ):
+            self._timed_out = True
+        return self._timed_out
+
+    def revoked_at(self, now):
+        """Check withdrawal and expiry after the last callback, without polling again."""
+        if not self._revoked and (
+            self.grant is not self._issued or not now < self._issued.expires
+        ):
+            self.revoke()
+        return self._revoked
 
     def _same_recipient(self, scope):
         return self._provider is None or self._provider.recipient == scope.recipient
@@ -600,8 +627,10 @@ class ClientBroker(Broker):
                     yield tool, reason
 
     def _permissions(self, tool, local):
-        if self._unknown_effect or not (
-            self.valid() if local else self.valid_for(self._provider)
+        if (
+            self._timed_out
+            or self._unknown_effect
+            or not (self.valid() if local else self.valid_for(self._provider))
         ):
             return
         scope = self.grant.scope
@@ -674,14 +703,16 @@ class ClientBroker(Broker):
         return result
 
     def _interrupted(self, stopped, *, deadline=None):
-        if (
-            not self.valid()
-            or stopped()
-            or (deadline is not None and self.clock() >= deadline)
+        if not self.valid():
+            return True
+        halted = stopped()
+        now = self.clock()
+        if (halted and not self._timed_out) or (
+            deadline is not None and now >= deadline
         ):
             self.revoke()
-            return True
-        return False
+        # Check both deadlines and withdrawal against the last clock sample.
+        return self.revoked_at(now) or self.timed_out_at(now)
 
     def _check(self, stopped):
         if self._interrupted(stopped):
@@ -732,7 +763,7 @@ class ClientBroker(Broker):
             ):
                 raise PilotError("turn_order")
             outcome, permission = self._dispatch(call, stopped, local)
-            if outcome.status == "verified" and (not self.valid() or stopped()):
+            if outcome.status == "verified" and self._interrupted(stopped):
                 outcome = Outcome("unknown", {})
             if outcome.status == "unknown":
                 # This terminal status contains no evidence. Report it even if
@@ -753,7 +784,9 @@ class ClientBroker(Broker):
                 self._replay.append(_digest(output))
                 self._outputs.append(permission)
             return outcome
-        except PilotError:
+        except PilotError as error:
+            if self._timed_out and not self._revoked and str(error) == "cancelled":
+                raise PilotError("timeout") from None
             self.revoke()
             raise
         finally:
@@ -828,7 +861,7 @@ class ClientBroker(Broker):
             # A returned receipt can follow persistence. Once the turn has
             # stopped we cannot use it, or assume the write never happened.
             if tool.review:
-                if not self.valid() or stopped():
+                if self._interrupted(stopped):
                     return Outcome("unknown", {}), p
             else:
                 self._check(stopped)
@@ -859,6 +892,8 @@ class ClientBroker(Broker):
             self._busy.release()
 
     def _reserve_send(self, provider, request):
+        if self._timed_out:
+            raise PilotError("timeout")
         if self._unknown_effect:
             raise PilotError("unknown_effect")
         if not self.valid_for(provider) or self._instructions is None:
