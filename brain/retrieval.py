@@ -298,6 +298,8 @@ def search(
     since=None,
     until=None,
     status=None,
+    *,
+    lexical_only=False,
 ):
     """Combine exact terms, vector similarity and explicit links. Filter before ranking."""
     query = (query or "").strip()[:2000]
@@ -319,7 +321,7 @@ def search(
                 else value
             )
     where = " AND ".join(clauses) or "1"
-    encode, warning = _model(conn)
+    encode, warning = (None, None) if lexical_only else _model(conn)
     response = {
         "results": [],
         "semantic": bool(encode),

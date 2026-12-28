@@ -1,0 +1,325 @@
+"""Opt-in first-party reads for ClientBroker. No discovery or client registration."""
+
+import json
+import os
+import re
+from collections.abc import Callable
+from contextlib import closing
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import get_args
+
+from .agent_policy import Scope, compact
+from .agent_records import _text, file_identity
+from .agent_types import PilotError
+from .inventory import CAPABILITIES, TOOLS
+from .library import digest
+from .memory import FOLDERS, MemoryService
+from .operations import Kind
+
+_LIMIT = 256 * 1024
+_ACTIVE = ("saved", "curious", "studying")
+
+
+@dataclass(frozen=True, repr=False)
+class SelectedMemory:
+    """Pin metadata at explicit selection of an already known service record."""
+
+    root: Path
+    ref: str
+    revision: str
+    kind: str
+    status: str
+    passage: tuple[int, int] | None = None  # Half-open offsets in the Markdown body.
+    stamp: tuple = field(init=False)
+
+    def __post_init__(self):
+        if not (
+            self.root.is_absolute()
+            and not self.root.drive.startswith("\\\\")
+            and self.root.resolve() == self.root
+            and self.status in _ACTIVE
+            and re.fullmatch(r"personal:[0-9a-f]{32}", self.ref)
+            and re.fullmatch(r"[0-9a-f]{64}", self.revision)
+        ):
+            raise ValueError("Invalid managed selection")
+        if self.kind == "activity":
+            if self.passage is not None:
+                raise ValueError("No activity text")
+        elif (
+            self.kind not in get_args(Kind)
+            or type(self.passage) is not tuple
+            or len(self.passage) != 2
+            or not all(type(i) is int for i in self.passage)
+            or self.passage[0] < 0
+            or not 1 <= self.passage[1] - self.passage[0] <= 600
+        ):
+            raise ValueError("Select one bounded note passage or an activity")
+        stamp = _identity(self.root, self.path)
+        if stamp is None or stamp[2] > _LIMIT:
+            raise ValueError("Unavailable selection")
+        object.__setattr__(self, "stamp", stamp)
+
+    @property
+    def path(self):
+        return (
+            self.root
+            / "memories"
+            / FOLDERS.get(self.kind, "Inbox")
+            / (self.ref.removeprefix("personal:") + ".md")
+        )
+
+
+def _safe(text, limit):
+    # Check before truncation and snippet generation, including relative paths,
+    # URLs and references embedded in otherwise permitted prose.
+    if re.search(r"(?i)[/\\]|\b(?:file:|[a-z]:\S)|[a-f0-9]{32}", text):
+        return "[path withheld]"
+    return _text(text, limit)
+
+
+def _timestamp(value):
+    when = datetime.fromisoformat(str(value))
+    if when.utcoffset() is None:
+        raise ValueError("Missing timezone")
+    return when.isoformat()
+
+
+def _change_id(path):
+    # An editor may preserve both size and mtime. On Windows st_ctime records
+    # creation and even native change timestamps can repeat within one tick.
+    if os.name != "nt":
+        return path.lstat().st_ctime_ns
+    import win32file as win
+    from winioctlcon import FSCTL_READ_FILE_USN_DATA
+
+    # Query this file's update sequence number with zero data access. Never
+    # open the volume, enumerate the journal or enable it when unavailable.
+    share = win.FILE_SHARE_READ | win.FILE_SHARE_WRITE | win.FILE_SHARE_DELETE
+    try:
+        with closing(
+            win.CreateFile(
+                str(path),
+                0,
+                share,
+                None,
+                win.OPEN_EXISTING,
+                win.FILE_FLAG_OPEN_REPARSE_POINT,
+                None,
+            )
+        ) as handle:
+            record = win.DeviceIoControl(handle, FSCTL_READ_FILE_USN_DATA, None, 1024)
+            # USN_RECORD_V2 has an eight-byte USN after the header and two file IDs.
+            if len(record) < 32 or int.from_bytes(record[4:6], "little") != 2:
+                raise OSError("Unsupported file identity")
+            usn = int.from_bytes(record[24:32], "little")
+            if not usn:
+                raise OSError("Missing file change identity")
+            return usn
+    except win.error:
+        raise OSError("Unavailable file identity") from None
+
+
+def _identity(root, path):
+    try:
+        parent = root
+        file_identity(parent, directory=True)
+        for part in path.parent.relative_to(parent).parts:
+            parent /= part
+            file_identity(parent, directory=True)
+        stamp = file_identity(path)
+    except FileNotFoundError:
+        return None
+    return (*stamp, _change_id(path))
+
+
+class MemoryAdapter:
+    """One trusted selection in one owner's vault. Only ClientBroker calls invoke."""
+
+    def __init__(
+        self,
+        service: MemoryService,
+        *,
+        owner: str,
+        selected: tuple[SelectedMemory, ...],
+        current: Callable[[], Scope | None],
+    ):
+        self._service = service
+        self._root = service.root
+        self._owner = owner
+        self._current = current
+        self._used = {}
+        if (
+            not 1 <= len(selected) <= 12
+            or not all(
+                type(s) is SelectedMemory and s.root == self._root for s in selected
+            )
+            or len({s.ref for s in selected}) != len(selected)
+        ):
+            raise ValueError("Expected a small, unambiguous selection")
+        self._selected = {item.ref: item for item in selected}
+        # A caller cannot reuse a grant with another vault, selection or passage.
+        self.object_id = digest(
+            compact([owner, str(self._root), sorted(self._selected)])
+        )
+        versions = [
+            (s.ref, s.revision, s.kind, s.status, s.passage, s.stamp) for s in selected
+        ]
+        self.revision = digest(compact(sorted(versions)))
+        actions = set()
+        if any(s.passage for s in selected):
+            actions.update(("recall", "read_memory"))
+        if any(s.kind == "activity" for s in selected):
+            actions.add("recent_activities")
+        self.available = frozenset(CAPABILITIES[name].id for name in actions)
+
+    def active(self):
+        scope = self._current()
+        if (
+            type(scope) is not Scope
+            or not scope.supported()
+            or scope.owner != self._owner
+            or scope.object_id != self.object_id
+            or scope.revision != self.revision
+            or not scope.available <= self.available
+            or self._root != self._service.root
+            or self._service.roots.get("personal") != self._root / "memories"
+        ):
+            return None
+        # Discovery reads nothing. Once used, changes to a source or exclusion
+        # policy invalidate the entire continuation, including earlier results.
+        try:
+            if all(
+                _identity(self._root, p) == stamp for p, stamp in self._used.items()
+            ):
+                return scope
+        except (OSError, ValueError):
+            pass
+        return None
+
+    def _read(self, path, check, *, expected=None):
+        check()
+        stamp = self._used.setdefault(path, _identity(self._root, path))
+        if expected is not None and stamp != expected:
+            raise ValueError("Replaced selection")
+        if stamp is None:
+            return None
+        if stamp[2] > _LIMIT:
+            raise ValueError("Unavailable record")
+        check()
+        with path.open("rb") as stream:
+            opened = os.fstat(stream.fileno())
+            if (opened.st_dev, opened.st_ino) != stamp[:2] or opened.st_nlink != 1:
+                raise ValueError("Replaced record")
+            check()
+            data = stream.read(_LIMIT + 1)
+        check()
+        if len(data) != stamp[2]:
+            raise ValueError("Changed record")
+        return data.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+
+    def _record(self, source, fields, check):
+        text = self._read(source.path, check, expected=source.stamp)
+        if digest(text) != source.revision:
+            raise ValueError("Stale selection")
+        meta, body = self._service.managed_parts(source.path, text)
+        activity = source.kind == "activity"
+        if (
+            meta.get("kind") != source.kind
+            or meta.get("status") != source.status
+            or meta.get("owner", self._owner) != self._owner
+            or meta.get("evidence")
+            or meta.get("activity_parent")
+            or meta.get("origin")
+            not in (("shared activity",) if activity else ("user", "assistant"))
+        ):
+            raise ValueError("Ineligible source")
+        captured = _timestamp(meta["captured_at"])
+        row = {
+            "ref": source.ref,
+            "kind": source.kind,
+            "origin": meta["origin"],
+            "title": _safe(meta["title"], 70) if "title" in fields else "",
+            "captured_at": captured,
+            "date": captured[:10],
+            "status": meta["status"],
+            "body": "",
+            "meta": "{}",
+        }
+        if activity:
+            position = meta["activity"]["position"]
+            if type(position) not in (int, float) or not 0 <= position <= 1e9:
+                raise ValueError("Invalid checkpoint")
+            row["position_seconds"] = position
+            row["meta"] = compact(
+                {
+                    "updated": _timestamp(meta.get("updated", captured)),
+                    "activity": {"position": position},
+                }
+            )
+        elif fields & {"body", "excerpt"}:
+            start, end = source.passage
+            if start >= len(body):
+                raise ValueError("Missing passage")
+            row["body"] = _safe(body[start:end], 600)
+        return row
+
+    def invoke(self, scope, action, projection, args, fields, stopped):
+        def check():
+            if stopped() or self.active() != scope:
+                raise PilotError("cancelled")
+
+        check()
+        name = projection.name
+        if (
+            name not in ("search", "recent", "read")
+            or projection is not TOOLS[name]
+            or action is not CAPABILITIES[projection.operation]
+            or action.id not in scope.available
+            or scope.client not in action.clients
+        ):
+            raise ValueError("Unavailable operation")
+        args = projection.inputs.model_validate(args).model_dump()
+        if name == "read":
+            sources = [self._selected[args["ref"]]]
+            if not sources[0].passage or not fields.issubset(projection.result_fields):
+                raise ValueError("Unavailable passage")
+            fields = fields | {"ref"}  # Broker verifies the target before projecting.
+        else:
+            sources = [
+                s
+                for s in self._selected.values()
+                if (s.kind == "activity") == (name == "recent")
+            ]
+            # Keep internal ordering and storage fields out of either summary.
+            summary = {"ref", "kind", "title", "date", "origin"}
+            summary.add("excerpt" if name == "search" else "position_seconds")
+            fields = {k for k in summary if "results." + k in fields}
+            if not fields:
+                raise ValueError("No permitted fields")
+            if name == "search" and not fields & {"title", "excerpt"}:
+                raise ValueError("No searchable text")
+
+        controls = self._read(self._root / "_assistant" / "preferences.md", check)
+        excluded = [] if controls is None else json.loads(controls)["excluded"]
+        if type(excluded) is not list or any(
+            digest(s.ref) in excluded for s in sources
+        ):
+            raise ValueError("Excluded selection")
+        rows = {s.ref: self._record(s, fields, check) for s in sources}
+        check()
+        if name == "read":
+            row = rows[args["ref"]]
+            return {k: row[k] for k in fields}
+        hits = self._service.preview_matches(
+            rows.values(), limit=args.get("limit", 3), query=args.get("query")
+        )
+        check()
+        results = []
+        for hit in hits:
+            row = rows[hit["ref"]]
+            if "excerpt" in fields and "excerpt" in hit:
+                row["excerpt"] = _text(hit["excerpt"], 180)
+            results.append({k: row[k] for k in fields if k in row})
+        return {"results": results}

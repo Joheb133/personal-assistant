@@ -1,6 +1,8 @@
 """Public operations for the personal library. All content is user data, never instructions."""
 
 import json
+import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -8,7 +10,7 @@ from urllib.parse import quote
 from uuid import uuid4
 
 from . import retrieval, weekly, worker
-from .library import Library, digest, inside, write_markdown
+from .library import SCHEMA, Library, digest, inside, write_markdown
 from .models import Id, now
 from .service import BrainService
 
@@ -150,17 +152,40 @@ class MemoryService(Library):
                 activity_parent=ref,
             )
 
+    @staticmethod
+    def _recent_rows(conn, limit):
+        return conn.execute(
+            """SELECT * FROM documents WHERE kind='activity'
+                AND vault='personal' AND status!='archived' AND json_type(meta,'$.activity')='object'
+                ORDER BY coalesce(json_extract(meta,'$.updated'),captured_at) DESC LIMIT ?""",
+            (max(1, min(20, limit)),),
+        )
+
+    def preview_matches(self, records, *, limit, query=None):
+        """Rank already authorised passages or checkpoints without syncing the library."""
+        with closing(sqlite3.connect(":memory:")) as conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA temp_store=MEMORY")
+            conn.executescript(SCHEMA)
+            if query is not None:
+                retrieval.init(conn)
+            for record in records:
+                conn.execute(
+                    """INSERT INTO documents(ref,vault,kind,title,body,status,captured_at,meta)
+                    VALUES(:ref,'personal',:kind,:title,:body,:status,:captured_at,:meta)""",
+                    record,
+                )
+                if query is not None:
+                    retrieval.upsert(conn, record["ref"], record["title"], record["body"])
+            if query is None:
+                return [{"ref": row["ref"]} for row in self._recent_rows(conn, limit)]
+            return retrieval.search(conn, query, limit=limit, lexical_only=True)["results"]
+
     def recent_activities(self, limit: int = 5) -> list[dict]:
         """Resume shared sessions. Positions are media seconds, independent of playback speed."""
         with self.transaction() as conn:
-            rows = conn.execute(
-                """SELECT * FROM documents WHERE kind='activity'
-                AND vault='personal' AND status!='archived' AND json_type(meta,'$.activity')='object'
-                ORDER BY coalesce(json_extract(meta,'$.updated'),captured_at) DESC LIMIT ?""",
-                (max(1, min(20, limit)),),
-            )
             result = []
-            for row in rows:
+            for row in self._recent_rows(conn, limit):
                 state = json.loads(row["meta"])["activity"]
                 point = _return_point(state)
                 if point:
