@@ -23,7 +23,7 @@ A provider sign-in authorises neither note disclosure nor background inference. 
 | --- | --- |
 | Stop, mute, privacy pause, cancel | Local, immediate, always reachable. No network or approval. |
 | Local recall and selected project reads | Automatic for a relevant submitted request within an enabled collection. Use opaque references and small results. Preserve the existing opt-in for related-note discussion. A new root, recipient or source needs its own authority. |
-| Memory pressure and installed-title lookup | Once enabled, allow relevant on-demand reads. Return only bounded fields, time and gaps. No process arguments, executable paths, account identifiers, inferred play history, periodic monitoring or automatic upload. |
+| Memory pressure | Once enabled, allow relevant on-demand reads. Return only bounded fields, time and gaps. No process arguments, executable paths, account identifiers, periodic monitoring or automatic upload. |
 | Playing or skipping media | Follow [desktop controls](desktop.md#act-through-supported-controls). One explicit, unambiguous low-risk request can suffice. A recommendation cannot start playback. |
 | Saving, linking and scheduling | Preserve existing explicit local capture. Agent-proposed writes require an exact preview and one-use approval. Distinguish attributed suggestions from user words. Resolve dates and stable targets. Memory consolidation follows its own enabled policy and cannot create commitments. |
 | Launching an application | Outside the read-only pilot. Require an explicit launch request and confirmation for a currently registered target. Consider a revocable per-target shortcut only after validation. A model cannot supply an executable, switches or arbitrary URI. |
@@ -56,7 +56,7 @@ The [fixture broker](../../brain/agent_policy.py) uses the same client and grant
 
 ### Standalone adapter contract
 
-The opt-in [ClientBroker](../../brain/agent_policy.py) has [disposable examples](../../tests/test_agent_client_policy.py) and a separately enabled [Windows memory adapter](desktop.md#sample-windows-memory-once). No everyday client installs an adapter through this path. The original pilot grant stays exclusive to the pilot. The restricted handoff cannot start a standalone turn.
+The opt-in [ClientBroker](../../brain/agent_policy.py) has [disposable examples](../../tests/test_agent_client_policy.py), [selected note previews](knowledge.md#standalone-read-only-previews) and a separately enabled [Windows memory adapter](desktop.md#sample-windows-memory-once). No everyday client installs an adapter through this path. The original pilot grant stays exclusive to the pilot. The restricted handoff cannot start a standalone turn.
 
 - A trusted client issues one `ClientGrant` per submission. Only one broker can claim the original instance. A copy or field replacement cannot renew or widen it. Reactivation needs a fresh grant. Its monotonic expiry covers the whole exchange. A missing prompt allows local work only. The submitted words must match before every send.
 - [Standalone context](context.md#standalone-selection-contract) is empty by default. Report only shareable, revisioned references and playback ceilings in the live scope. The issuer separately approves the exact ordered projections for this submission and prompt. The broker checks their fingerprints and rejects additional messages. A single disclosure is the default. Explicit `turn` reuse applies only while the whole scope remains valid.

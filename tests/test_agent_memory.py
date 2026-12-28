@@ -1106,7 +1106,10 @@ def test_mapped_exclusion_during_a_batch_stops_reads_and_delivery(
         stream.read = traced
         return stream
 
-    with library.controls.open("r+b") as stream, mmap.mmap(stream.fileno(), 0) as mapped:
+    with (
+        library.controls.open("r+b") as stream,
+        mmap.mmap(stream.fileno(), 0) as mapped,
+    ):
         offset = mapped.find(b"0" * 64)
         assert offset >= 0
 

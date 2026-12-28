@@ -1,7 +1,17 @@
 """Session-only speech navigation. Never sends a request to a model."""
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
+
+# A second clause following a topic rules out local replay. Keep this separate
+# from the request separators that can split a discussion into actions.
+_DESKTOP_FOLLOWUP = re.compile(
+    r"(?:[,:]\s*|\b(?:and|but|or|so|then|also)\s+)"
+    r"(?:then|who|whose|which|what|when|where|why|how|can't|won't|"
+    r"(?:can|could|may|might|must|shall|should|will|would|do|does|did|"
+    r"am|is|are|was|were|have|has|had)(?:n't)?)\s+\S"
+)
 
 
 def playback_command(text, *, desktop=False):
@@ -36,7 +46,16 @@ def playback_command(text, *, desktop=False):
         r"(?:repeat|replay|read) (?:the )?(?:part|bit|sentence|section) (?:about|on|with|where you (?:said|mentioned)) (.{1,140})",
         phrase,
     ):
-        return "about " + match[1]
+        from .intents import REQUEST_SEPARATOR
+
+        topic = match[1]
+        if (
+            re.search(r"[.!?](?=\s)|[;…—]", topic)
+            or REQUEST_SEPARATOR.search(topic)
+            or (desktop and _DESKTOP_FOLLOWUP.search(topic))
+        ):
+            return None
+        return "about " + topic
     return None
 
 
@@ -49,6 +68,7 @@ class Reply:
     step_start: int = 0
     breaks: list[int] = field(default_factory=list)
     prepared: tuple | None = field(default=None, repr=False, compare=False)
+    can_play: Callable[[], bool] | None = field(default=None, repr=False, compare=False)
 
     @property
     def held(self):

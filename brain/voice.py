@@ -126,7 +126,9 @@ _DECORATION = re.compile(
 
 def spoken_text(piece):
     """Keep punctuation and math, omit visual decorations from the audio only."""
-    piece = re.sub(r"\[([^\]]+)\]\(https?://[^)]+\)", r"\1", piece)
+    # A new opening bracket starts a fresh candidate. Don't scan the entire
+    # remaining answer for every unmatched bracket in a malformed link.
+    piece = re.sub(r"\[([^\[\]]+)\]\(https?://[^)\[]+\)", r"\1", piece)
     piece = re.sub(r"https?://\S+", "link", piece)
     piece = _DECORATION.sub(" ", piece).replace("**", "").replace("`", "")
     return " ".join(piece.lstrip(" #*").split())
@@ -161,6 +163,25 @@ def _phrase(text, final, *, opening=False):
     else:
         return None
     return spoken_text(text[:n].strip()), text[n:].lstrip(" \t")
+
+
+class _PlaybackStop:
+    """Keep the original queue generation and its live permission together."""
+
+    def __init__(self, stop, can_play):
+        self.stop, self.can_play = stop, can_play
+
+    def set(self):
+        self.stop.set()
+
+    def is_set(self):
+        if not self.stop.is_set() and not self.can_play():
+            self.stop.set()
+        return self.stop.is_set()
+
+    def wait(self, delay=None):
+        # Also check just before every device attempt, including reconnection.
+        return self.stop.wait(delay) or self.is_set()
 
 
 class Speaker:
@@ -204,9 +225,11 @@ class Speaker:
             self.voice = VOICES[DEFAULT_VOICE]
         self.paragraph = False
 
-    def begin_reply(self, topic, *, waiting_cue=False, plan=None):
+    def begin_reply(self, topic, *, waiting_cue=False, plan=None, can_play=None):
         self.topic = topic
-        self.recording = Reply(topic, paced=bool(plan and plan.paced))
+        self.recording = Reply(
+            topic, paced=bool(plan and plan.paced), can_play=can_play
+        )
         self.paragraph = False
         self.pending = self.last_phrase = ""
         self.paused = False
@@ -217,6 +240,11 @@ class Speaker:
             Thread(
                 target=self._waiting_cue, args=(self.stop, self.recording), daemon=True
             ).start()
+
+    def _clip_stop(self, reply):
+        if reply and reply.can_play:
+            return _PlaybackStop(self.stop, reply.can_play)
+        return self.stop
 
     def _waiting_cue(self, stop, reply):
         if stop.wait(self._WAIT_SECONDS) or reply.pieces or reply is not self.recording:
@@ -255,6 +283,8 @@ class Speaker:
         reply = self._suspended
         if reply is None or reply is not (self.recording or self.reply):
             return False
+        if reply.can_play and not reply.can_play():
+            return False
         self.replay("resume")
         return True
 
@@ -274,7 +304,7 @@ class Speaker:
     def playback_context(self):
         """Describe the primary reply only. Never include its unplayed text."""
         reply = self.recording or self.reply
-        if not reply:
+        if not reply or reply.can_play:
             return ""
         cursor = reply.cursor
         return (
@@ -299,6 +329,9 @@ class Speaker:
             self._suspended = None
             return "Speech paused. Resume when ready."
         reply = self.reply
+        owner = self.recording or reply
+        if owner and owner.can_play and not owner.can_play():
+            return "Turn permission changed."
         if (
             command in ("resume", "all")
             and self.recording
@@ -327,9 +360,11 @@ class Speaker:
             reply.release(first, command)
             end = min(end, reply.boundary or end)
         self._start()
+        # Local excerpts do not advance the cursor, but keep the same guard.
+        stop = self._clip_stop(reply)
         for i in range(first, end):
             self.text.put_nowait(
-                (self.stop, reply.pieces[i], None if self.paused else reply, i)
+                (stop, reply.pieces[i], None if self.paused else reply, i)
             )
         if self.paused:
             return "Local repeat. Resume to continue."
@@ -374,7 +409,8 @@ class Speaker:
         # must never advance the cursor after we snapshot it for a side turn.
         with self._progress_lock:
             self.stop.set()
-        if self.topic and self.progress:
+        owner = self.recording or self.reply
+        if self.topic and self.progress and not (owner and owner.can_play):
             self.marker = {
                 "question": self.topic[:450],
                 "last_played": " ".join(self.progress),
@@ -450,7 +486,7 @@ class Speaker:
                     continue
                 self._start()
                 try:
-                    self.text.put_nowait((self.stop, piece, track, index))
+                    self.text.put_nowait((self._clip_stop(track), piece, track, index))
                 except Full:
                     self.stop.set()
                     self.error("Speech paused. Use Resume.")

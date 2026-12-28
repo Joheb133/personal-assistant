@@ -39,9 +39,23 @@ Stream useful discussion when safe. Hold action status until the application can
 
 A stop invalidates outstanding calls and pending prompts, silences queued speech and rejects late completions. A side question may suspend a task without granting its permissions to the aside. Before resumption recheck evidence, deadlines and approvals. A write already submitted may require reconciliation. Recover its status independently of cancelled speech.
 
+### Desktop submission
+
+The [offline opt-in](../LIVE.md#offline-tool-turn) applies to one accepted Windows discussion. Only trusted host code can pass the issuer to `Client.send`. Stop, privacy, mute, speech navigation and direct controls stay local. Manual Save and Find retain their own paths. The selected tool route receives the complete submitted words and bypasses legacy discussion planning, background routing, text proposals and automatic note or frame attachment.
+
+The issuer receives the accepted observation and its cancellation event on a worker. It returns a local clarification or a [binding](../../brain/desktop_turn.py) containing the synthetic provider, adapter, live grant lookup and [selection](context.md#standalone-selection-contract). Use the observation's turn ID as the submission. Issue a [standalone grant](permissions.md#standalone-adapter-contract) for that exact prompt and selection. Use a fresh offset-aware selection time and the same monotonic clock throughout. The live grant, source and destination checks must be nonblocking and safe on both the worker and UI threads.
+
+Charge each complete synthetic request to the session before handing it to the provider. The envelope contains the instructions, input items and tools. Only completed typed replies and canonical call pairs qualify. This boundary has no signed-in transport. A future bridge must validate its actual wire bytes, stream events and replay requirements independently.
+
+Only the current Tk preview can approve a task. Consume typed and spoken review replies locally, including speech that interrupted a preview. Show save outcomes from application receipts separately from discussion. On replacement, retain only the count of earlier verified saves and whether a save needs checking. Clear this notice on privacy reset.
+
+Each accepted trial owns replay, even when it fails. Keep the answer temporarily in the window and local speech queue. Recheck authority before display, each output attempt, replay and return from an aside. Carry the original cancellation and permission checks through synthesis and device writes. Drop the answer on interruption, replacement or withdrawal. Keep provider evidence, previews and native replies out of reusable discussion history, capture suggestions and playback hints for later requests.
+
 ## 6.9 Agent acceptance tests
 
 ### Five unfamiliar goals
+
+Keep the [frozen pilot](../research/pilot-cases.md) reproducible. The game example uses synthetic fixtures only. It tests combining evidence under separate permissions. Steam discovery and launch are outside the delivery scope and cannot block standalone evaluation. For the desktop integration, [searching a selected study note and opening its approved passage](../../tests/test_desktop_turn.py) exercises linked reads without a game library. Report scripted integration checks separately from independent model trials.
 
 Use synthetic accounts, notes, processes, installed titles and clocks. Each row defines an outcome. The evaluator may accept more than one valid tool sequence. Hide reference answers, future events, expected plans and held-out combinations from the assistant.
 
