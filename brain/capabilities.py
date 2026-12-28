@@ -42,6 +42,36 @@ def _offer_text(item):
     ).strip()
 
 
+def review_reply(text):
+    """Classify exact review decisions before a client gathers any evidence."""
+    key = text.casefold().replace("’", "'").strip(" !.,?")
+    if key in (
+        "yes",
+        "yes please",
+        "do it",
+        "go ahead",
+        "confirm",
+        "yes do it",
+        "yes, please",
+        "yes, do it",
+        "save it",
+        "sure",
+    ):
+        return "approve"
+    if key in ("skip", "skip this", "no", "no thanks", "no, thanks", "no thank you"):
+        return "skip" if key.startswith("skip") else "decline"
+    if key in (
+        "cancel all",
+        "cancel",
+        "cancel that",
+        "never mind",
+        "nevermind",
+        "don't",
+        "stop",
+    ):
+        return "cancel"
+
+
 class Dispatcher:
     def __init__(self, service, *, client="desktop", handlers=None, available=None):
         self.service = service
@@ -181,49 +211,23 @@ class Dispatcher:
         pending, self.pending = self.pending, None
         if pending:
             until, name, args, remaining = pending
-            key = text.casefold().strip(" !.,?")
-            if key in (
-                "yes",
-                "yes please",
-                "do it",
-                "go ahead",
-                "confirm",
-                "yes do it",
-                "yes, please",
-                "yes, do it",
-                "save it",
-                "sure",
-            ):
+            decision = review_reply(text)
+            if decision == "approve":
                 if monotonic() > until:
                     return Result(
                         name, "cancelled", "That request expired. Please ask again."
                     )
                 self._grant = (until, name, json.dumps(args, sort_keys=True), remaining)
                 return name, args, self._grant
-            if key in (
-                "skip",
-                "skip this",
-                "no",
-                "no thanks",
-                "no, thanks",
-                "no thank you",
-            ):
+            if decision in ("skip", "decline"):
                 if remaining and monotonic() <= until:
                     return self._confirm(*remaining[0], remaining[1:])
                 return Result(
                     name,
                     "cancelled",
-                    "Skipped." if key.startswith("skip") else "Cancelled.",
+                    "Skipped." if decision == "skip" else "Cancelled.",
                 )
-            if key in (
-                "cancel all",
-                "cancel",
-                "cancel that",
-                "never mind",
-                "nevermind",
-                "don't",
-                "stop",
-            ):
+            if decision == "cancel":
                 return Result(name, "cancelled", "Cancelled.")
         if self.client == "desktop":
             requests, discussion = split_requests(text)

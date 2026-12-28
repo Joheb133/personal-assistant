@@ -70,6 +70,7 @@ function renderDetour(pin, mode) {
   }
 }
 $("mode").onchange = () => {
+  dismissReview();
   if ($("mode").value !== "teach") priorMode = $("mode").value;
 };
 function backToLesson() {
@@ -180,6 +181,11 @@ function cancel({ replace = false, tasks = false } = {}) {
   busy = false;
   post({ op: "cancel", replace, tasks });
 }
+function dismissReview() {
+  // Panel-only actions need to retire the prompt without stopping playback.
+  pendingInterpret = null;
+  post({ op: "dismiss_review" });
+}
 function control(action, at, anchor) {
   source.postMessage({ op: "control", action, at, anchor });
 }
@@ -198,7 +204,10 @@ function setMic(mode) {
     mode === "off" ? "Microphone off" : "Starting local microphone...";
   post({ op: "mic_mode", mode });
 }
-$("listening").onchange = () => setMic($("listening").value);
+$("listening").onchange = () => {
+  if ($("listening").value === "off") dismissReview();
+  setMic($("listening").value);
+};
 $("audioSettings").ontoggle = () => {
   if ($("audioSettings").open) post({ op: "audio_options" });
 };
@@ -343,9 +352,10 @@ function hear(msg) {
   const started = recordingMoment;
   recordingMoment = null;
   const text = msg.text.trim().slice(0, 1600);
-  if (!text) return;
+  if (!text) return dismissReview();
   if (stopsListening(text)) return ask(text);
   if (started && (started.epoch !== epoch || started.chapter !== chapter)) {
+    dismissReview();
     show("The source changed. Please speak again.");
     return;
   }
@@ -359,7 +369,10 @@ function hear(msg) {
     return ask(text);
   }
   setMic("off");
-  if (playing) return show("Pause the lesson and speak again.");
+  if (playing) {
+    dismissReview();
+    return show("Pause the lesson and speak again.");
+  }
   reviewMoment = { pos, epoch, chapter };
   $("heardAt").textContent =
     "I heard… · " +
@@ -418,7 +431,10 @@ function reviewLookup(query) {
     (saved.planModel ? "ChatGPT." : "the local model.") + " No lesson, notes or history are attached.";
   $("lookupTopic").focus();
 }
-$("lookup").onclick = () => reviewLookup($("question").value);
+$("lookup").onclick = () => {
+  dismissReview();
+  reviewLookup($("question").value);
+};
 $("discardLookup").onclick = () => {
   $("reviewLookup").hidden = true;
   $("lookupTopic").value = "";
@@ -478,7 +494,8 @@ function ask(spoken, origin = null, ordinary = false) {
   if (reviewMoment) return;
   const isVoice = typeof spoken === "string";
   const submitted = (isVoice ? spoken : $("question").value).trim();
-  if (!submitted || closed) return;
+  if (closed) return;
+  if (!submitted) return dismissReview();
   pendingInterpret = null;
   if (stopsListening(submitted)) {
     // An explicit stop abandons the current review. Ordinary submissions
@@ -551,7 +568,7 @@ function ask(spoken, origin = null, ordinary = false) {
         ? "Last time · " + (saved.heading || clock(saved.saved))
         : "No earlier return point here.";
     $("answer").textContent = recap;
-    if ($("speak").checked) post({ op: "recap" });
+    post({ op: "recap" });
     return;
   }
   if (point) {
@@ -715,6 +732,7 @@ source.onMessage.addListener((msg) => {
         show(msg.text);
       break;
     case "error":
+      dismissReview();
       busy = false;
       show(msg.text);
       break;
@@ -723,6 +741,7 @@ source.onMessage.addListener((msg) => {
       request++;
       confirmedMoment = null;
       if (["current", "previous"].includes(frameOption) && !msg.image) {
+        dismissReview();
         busy = false;
         show(
           frameOption === "previous"
@@ -789,8 +808,17 @@ $("follow").onclick = () => {
     }
     if (msg.op === "ordinary" && pendingInterpret && msg.id === pendingInterpret.id) {
       const { submitted, isVoice, origin } = pendingInterpret;
-      if (isVoice || $("question").value.trim() === submitted)
+      if (!isVoice && $("question").value.trim() !== submitted) {
+        dismissReview();
+      } else if (msg.review != null) {
+        // Confirm or decline locally, even if the selected frame is missing.
+        question = submitted;
+        cancel({ replace: true });
+        busy = true;
+        post({ op: "ask", question, epoch, review: msg.review });
+      } else {
         ask(isVoice ? submitted : undefined, origin, true);
+      }
       pendingInterpret = null;
     }
     if (msg.op === "task") renderTask(msg);
@@ -963,7 +991,7 @@ $("follow").onclick = () => {
         clearHeard();
         confirmedMoment = null;
         recordingMoment = { epoch, chapter };
-        pendingInterpret = null;
+        if (pendingInterpret) dismissReview();
         if (info.kind === "video") control("pause");
         $("micState").textContent = "Mic on - listening...";
       }
@@ -1005,9 +1033,16 @@ $("cancel").onclick = () => {
   setMic("off");
   show("Interrupted · mic off");
 };
-$("play").onclick = () => control(playing ? "pause" : "play");
-$("resume").onclick = () => control("seek", saved.saved, saved.anchor);
+$("play").onclick = () => {
+  dismissReview();
+  control(playing ? "pause" : "play");
+};
+$("resume").onclick = () => {
+  dismissReview();
+  control("seek", saved.saved, saved.anchor);
+};
 $("jump").onclick = () => {
+  dismissReview();
   const mark = saved.bookmarks[$("bookmarks").selectedIndex];
   if (mark) control("seek", mark.at, mark.anchor);
 };
@@ -1015,6 +1050,7 @@ $("mark").onclick = () =>
   post({ op: "bookmark", label: $("question").value.trim() || "Bookmark" });
 $("end").onclick = () => finish("Stopping…");
 $("forget").onclick = () => {
+  dismissReview();
   if (
     confirm(
       "Forget this activity, its bookmarks, saved discussions and transcript across sessions? Separate study records will remain.",

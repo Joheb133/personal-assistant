@@ -465,7 +465,7 @@ test("explicit microphone stops abandon pending approvals before disarming", () 
   }
 });
 
-test("a spoken confirmation replaces the turn without cancelling the review", () => {
+test("an ordinary spoken reply still uses the selected lesson evidence", () => {
   for (const review of [false, true]) {
     const { host, source, get } = panel(null, { coordination: true });
     get("reviewSpeech").checked = review;
@@ -484,4 +484,55 @@ test("a spoken confirmation replaces the turn without cancelling the review", ()
     assert.equal(host.log.at(-1).op, "ask");
     assert.equal(host.log.at(-1).question, "Yes");
   }
+});
+
+test("local review decisions skip frame selection and lesson evidence", () => {
+  for (const text of ["Cancel", "No, thanks", "Yes", "Yes, please!"]) {
+    for (const input of ["typed", "voice", "reviewed"]) {
+      const { host, source, get } = panel(null, { coordination: true });
+      get("evidence").value = "previous";
+      if (input === "typed") {
+        get("question").value = text;
+        get("ask").onclick();
+      } else {
+        get("reviewSpeech").checked = input === "reviewed";
+        host.receive({ op: "mic", key: "onset", mode: "chat" });
+        host.receive({ op: "mic", key: "voice", mode: "chat", text });
+        if (input === "reviewed") get("submitHeard").onclick();
+      }
+      const turn = host.log.at(-1);
+      host.receive({ op: "ordinary", id: turn.id, review: 17 });
+      const ask = host.log.at(-1);
+      assert.equal(ask.op, "ask");
+      assert.equal(ask.review, 17);
+      assert.equal(ask.question, text);
+      assert.ok(!("image" in ask || "passage" in ask));
+      assert.ok(!source.log.some((m) => m.op === "evidence"));
+      host.receive({ op: "answer", instant: true, preference: true, text: "Done." });
+      assert.equal(get("answer").textContent, "Done.");
+      assert.equal(get("question").value, "");
+    }
+  }
+});
+
+test("a local recap, edited approval or missing frame retires the previous review", () => {
+  const { host, source, get } = panel(null, { coordination: true });
+  host.receive({ op: "point", point: { id: 1, location: "0:30", question: "Why?" } });
+  get("question").value = "Where were we?";
+  get("ask").onclick();
+  host.receive({ op: "ordinary", id: host.log.at(-1).id });
+  assert.match(get("answer").textContent, /Why\?/);
+  assert.equal(host.log.at(-1).op, "recap");
+
+  get("question").value = "Yes";
+  get("ask").onclick();
+  get("question").value = "Actually, no";
+  host.receive({ op: "ordinary", id: host.log.at(-1).id, review: 3 });
+  assert.equal(host.log.at(-1).op, "dismiss_review");
+  get("evidence").value = "previous";
+  get("ask").onclick();
+  host.receive({ op: "ordinary", id: host.log.at(-1).id });
+  source.receive({ op: "evidence", epoch: 0, request: source.log.at(-1).request });
+  assert.equal(host.log.at(-1).op, "dismiss_review");
+  assert.ok(!host.log.some((m) => m.op === "ask"));
 });
