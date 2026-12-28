@@ -215,11 +215,58 @@ def test_targeted_follow_up_uses_only_bound_material_even_within_one_task():
         passage(SECRET, "preference", ARTICLE),
     ]
     got = f.send(
-        "Could you explain that?", entries, purpose="follow_up", reference=COURSE.ref
+        "Could you explain that?", entries, purpose="follow_up", source_ref=COURSE.ref
     )
     assert {r["text"] for r in got} == {"Draw the curve", "Use diagrams"}
     assert SECRET.encode() not in f.sent[0]
-    assert not f.send("Why?", entries, purpose="follow_up", reference="other")
+    assert not f.send("Why?", entries, purpose="follow_up", source_ref="other")
+
+
+def test_source_reference_equal_to_the_task_never_expands_a_follow_up():
+    scope = replace(SCOPE, task=COURSE.ref)
+    f = Client(scope)
+    entries = [
+        passage("Use diagrams", "preference", COURSE, scope=scope),
+        passage(SECRET, "preference", ARTICLE, scope=scope),
+    ]
+    got = f.send("Explain again", entries, purpose="follow_up", source_ref=COURSE.ref)
+    assert [r["text"] for r in got] == ["Use diagrams"]
+    assert SECRET.encode() not in f.sent[0]
+    assert not f.send("Explain again", entries, purpose="follow_up", task_ref="other")
+    with pytest.raises(ValueError, match="Invalid context reference"):
+        f.send("Explain again", entries, purpose="follow_up", source_ref="")
+
+
+def test_task_and_source_filters_are_independent_when_resuming():
+    scope = replace(SCOPE, task=COURSE.ref)
+    other = replace(SCOPE, task="physics")
+    entries = [
+        passage("Article checkpoint", "checkpoint", ARTICLE, scope=scope),
+        passage("Video checkpoint", "checkpoint", COURSE, scope=other),
+    ]
+    for target, alternative, filters, point in (
+        (scope, other, {"task_ref": scope.task}, "Article checkpoint"),
+        (other, scope, {"source_ref": COURSE.ref}, "Video checkpoint"),
+    ):
+        f = Client(target)
+        result = f.send(
+            "Continue",
+            entries,
+            purpose="resume",
+            alternatives=(alternative,),
+            **filters,
+        )
+        assert [r["text"] for r in result] == [point]
+    f = Client(scope)
+    missing = f.send(
+        "Continue",
+        entries,
+        purpose="resume",
+        alternatives=(other,),
+        task_ref=scope.task,
+        source_ref=COURSE.ref,
+    )
+    assert isinstance(missing, Clarification) and not missing.choices and not f.sent
 
 
 def test_detour_restart_and_return_only_use_freshly_authorised_checkpoints():
@@ -264,7 +311,7 @@ def test_detour_restart_and_return_only_use_freshly_authorised_checkpoints():
         records,
         purpose="resume",
         alternatives=(other,),
-        reference=COURSE.ref,
+        source_ref=COURSE.ref,
     )
     assert chosen == payload and len(f.sent) == 3
     f.scope = replace(
@@ -292,7 +339,7 @@ def test_same_task_and_source_label_on_different_objects_needs_a_local_choice():
             (Origin.of(other), COURSE.ref),
         }
     f = Client(other)
-    chosen = f.send("Continue", records, purpose="resume", reference=COURSE.ref)
+    chosen = f.send("Continue", records, purpose="resume", source_ref=COURSE.ref)
     assert [r["text"] for r in chosen] == ["Return to the second model"]
     assert other.object_id.encode() not in f.sent[0]
 
@@ -306,7 +353,9 @@ def test_two_sources_in_one_task_require_a_choice_even_after_a_detour():
     ]
     answer = f.send("Resume", records, purpose="resume")
     assert len(answer.choices) == 2 and not f.sent and not f.reads
-    result = f.send("Resume the video", records, purpose="resume", reference=COURSE.ref)
+    result = f.send(
+        "Resume the video", records, purpose="resume", source_ref=COURSE.ref
+    )
     assert [r["text"] for r in result] == ["Return to the video"]
     # A local choice identifies the task but cannot switch live authority.
     aside = replace(SCOPE, task="aside", context_sources=())
@@ -316,7 +365,7 @@ def test_two_sources_in_one_task_require_a_choice_even_after_a_detour():
         records,
         now=NOW,
         purpose="resume",
-        reference=COURSE.ref,
+        source_ref=COURSE.ref,
         alternatives=(SCOPE,),
     )
     assert context.scope == SCOPE
@@ -386,7 +435,7 @@ def test_ineligible_copy_cannot_displace_a_source_or_decide_between_checkpoints(
         dependencies=(dependency,),
         key="width",
     )
-    got = f.send("Recall", [original, copy], purpose="recall", reference=ARTICLE.ref)
+    got = f.send("Recall", [original, copy], purpose="recall", source_ref=ARTICLE.ref)
     assert [r["text"] for r in got] == [original.text]
     records = [
         replace(original, kind="checkpoint"),
@@ -460,7 +509,7 @@ def test_explicit_reference_and_authorised_summaries_do_not_outlive_their_depend
         ),
     ]
     f = Client()
-    result = f.send("Recall my boat", records, purpose="recall", reference=CHAT.ref)
+    result = f.send("Recall my boat", records, purpose="recall", source_ref=CHAT.ref)
     assert len(result) == 1 and result[0]["text"] == summary.text
     for sources in ((CHAT, COURSE), (CHAT, COURSE, replace(ARTICLE, revision="new"))):
         f.scope = replace(SCOPE, context_sources=sources)

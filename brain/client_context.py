@@ -163,14 +163,14 @@ def _eligible(scope, records, now, idle_seconds):
             yield r
 
 
-def _recall(eligible, prompt, reference):
+def _recall(eligible, prompt, source_ref):
     terms = set(_terms(prompt))
     hits = []
     for entry in eligible:
         if entry.kind not in ("evidence", "summary", "correction", "question"):
             continue
-        if reference:
-            if reference == entry.source.ref:
+        if source_ref is not None:
+            if source_ref == entry.source.ref:
                 hits.append((1, entry))
         elif score := len(terms.intersection(_terms(entry.text))):
             hits.append((score, entry))
@@ -178,15 +178,16 @@ def _recall(eligible, prompt, reference):
         key=lambda hit: (hit[1].kind == "correction", hit[0], hit[1].at),
         reverse=True,
     )
-    return [(r, "reference" if reference else "matching words") for _, r in hits]
+    return [(r, "reference" if source_ref else "matching words") for _, r in hits]
 
 
-def _checkpoints(scope, alternatives, records, reference, now, idle_seconds):
+def _checkpoints(scope, alternatives, records, task_ref, source_ref, now, idle_seconds):
     live = [
         s
         for s in (scope, *alternatives)
         if s.supported()
         and s.context_sources
+        and (task_ref is None or s.task == task_ref)
         and (s.client, s.owner, s.recipient, s.submission)
         == (scope.client, scope.owner, scope.recipient, scope.submission)
     ]
@@ -197,7 +198,7 @@ def _checkpoints(scope, alternatives, records, reference, now, idle_seconds):
         eligible = list(_eligible(candidate, records, now, idle_seconds))
         for entry in eligible:
             if entry.kind == "checkpoint" and (
-                not reference or reference in (candidate.task, entry.source.ref)
+                source_ref is None or entry.source.ref == source_ref
             ):
                 # A source label can repeat on different objects in one task.
                 handle = (entry.origin, entry.source.ref)
@@ -212,7 +213,8 @@ def select_context(
     *,
     now: datetime,
     purpose: Literal["direct", "follow_up", "recall", "resume"] = "direct",
-    reference: str = "",
+    task_ref: str | None = None,
+    source_ref: str | None = None,
     alternatives: tuple[Scope, ...] = (),
     idle_seconds: int = 900,
 ) -> Selection | Clarification:
@@ -220,6 +222,7 @@ def select_context(
 
     Records can be lazy. Supply only local, observation-authorised projections.
     Alternative scopes are fresh candidates for the same resume request.
+    Task and source references are independent filters. Omit an unused filter.
     """
     if not scope.supported() or not prompt.strip() or now.utcoffset() is None:
         raise ValueError("Invalid submission")
@@ -228,12 +231,17 @@ def select_context(
         return Selection(scope, digest, ())
     if purpose not in ("follow_up", "recall", "resume"):
         raise ValueError("Invalid context purpose")
+    if any(
+        ref is not None and (type(ref) is not str or not ref.strip())
+        for ref in (task_ref, source_ref)
+    ):
+        raise ValueError("Invalid context reference")
     now = now.astimezone(UTC)
 
     ranked = []
     if purpose == "resume":
         matches = _checkpoints(
-            scope, alternatives, records, reference, now, idle_seconds
+            scope, alternatives, records, task_ref, source_ref, now, idle_seconds
         )
         if not matches:
             return Clarification("I have no current checkpoint. Where should we start?")
@@ -241,21 +249,19 @@ def select_context(
             return Clarification("Which activity should we resume?", tuple(matches))
         scope, checkpoint, eligible = next(iter(matches.values()))
         ranked.append((checkpoint, "return point"))
+    elif task_ref is not None and task_ref != scope.task:
+        return Selection(scope, digest, ())
     else:
         eligible = list(_eligible(scope, records, now, idle_seconds))
     if purpose == "recall":
-        ranked = _recall(eligible, prompt, reference)
+        ranked = _recall(eligible, prompt, source_ref)
     else:
         for kind in ("correction", "goal", "exchange", "preference"):
             for entry in eligible:
                 if entry.kind != kind or (purpose == "resume" and entry.activation):
                     continue
-                if (
-                    reference
-                    and reference != scope.task
-                    and not any(
-                        s.ref == reference for s in (entry.source, *entry.dependencies)
-                    )
+                if source_ref is not None and not any(
+                    s.ref == source_ref for s in (entry.source, *entry.dependencies)
                 ):
                     continue
                 ranked.append((entry, "current task"))
