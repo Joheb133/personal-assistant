@@ -22,9 +22,9 @@ Choose **Hey Jarvis** for a course. Say the wake phrase, wait for the player to 
 
 **Review speech before sending** pauses the microphone after recognition and shows an editable draft. **Send** submits it once. **Discard** clears it. Moving to a different moment discards a pending correction. Re-enable the mic when ready. With review off, recognized questions go straight to discussion and the temporary “I heard” line clears after eight seconds.
 
-Interrupting, switching the microphone or submitting another request discards any speech still being recognized. Restarting the microphone immediately cannot bring that speech back. After updating Study Along, reload the extension and start a fresh invitation so the panel and local host use the same speech and reply identifiers.
+Interrupting, switching the microphone or submitting another request discards any speech still being recognized. Restarting the microphone immediately cannot bring that speech back. Confirmations require matching versions of the extension and local host. After updating Study Along, reload the extension and start a fresh invitation.
 
-When a local action asks for approval, answer that prompt directly. “Yes”, “No” and “Cancel” work without a frame and stay on this device. A different question or action, even a recap or a request that fails to find a frame, cancels the approval. Ask for the action again to get a new prompt.
+Wait for the approval prompt to appear before you start speaking. Speech that started earlier cannot approve it, even if you edit the transcript. “Yes”, “No” and “Cancel” work without a frame and stay on this device. A different question or action, even a recap or a request that fails to find a frame, cancels the approval. Ask for the action again to get a new prompt.
 
 The buttons below the answer control speech. Try **Pause speech**, **Resume**, **Restart** or **Repeat last**. Say “Resume speech” to continue the reply or “Resume” to play the video. Replaying a sentence uses the current session’s text and creates no new lesson question. **Audio settings** shares the pause length with the desktop. [Speech controls and timing](LIVE.md#speech-controls)
 
