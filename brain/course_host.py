@@ -185,7 +185,7 @@ class Host:
             return
         captured_at = review = None
         if key == "onset":
-            captured_at = getattr(self.listener, "onset_at", None)
+            captured_at = self.listener.onset_at
             if shown and (captured_at is None or captured_at > shown.acknowledged_at):
                 review = shown.id
             self.speech_serial += 1
@@ -219,13 +219,25 @@ class Host:
         if key == "onset":
             # Buffered audio can acquire the new command id at detection time.
             # Refuse the onset so none of its transcripts can become active.
-            captured_at = event.get("captured_at")
-            if captured_at is not None and captured_at <= self.command_at:
-                return
             utterance = event.get("utterance", self.last_utterance + 1)
             if utterance <= self.last_utterance:
                 return
-            self.last_utterance = self.active_utterance = utterance
+            self.last_utterance = utterance
+            captured_at = event.get("captured_at")
+            if captured_at is not None and captured_at <= self.command_at:
+                if self.mic_mode != "once" or self.active_utterance is not None:
+                    return
+                # There is no next onset in one-shot mode. End it like a
+                # startup failure, before the panel has seen any utterance.
+                key = "failed"
+                event = dict(
+                    event,
+                    utterance=0,
+                    review=None,
+                    text="Audio interrupted. Please dictate again.",
+                )
+        if key == "onset":
+            self.active_utterance = utterance
             if self.submission:
                 self.retire_submission()
             if self.coordinator.discussing or self.coordinator.side:

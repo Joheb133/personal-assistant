@@ -220,6 +220,20 @@ def test_study_buffered_speech_cannot_overtake_a_replacing_command(lesson, repla
     generate.assert_not_called()
 
 
+def test_study_capture_gap_ends_single_dictation_without_forwarding(lesson):
+    host, send, sent, generate = lesson
+    with patch.object(host.listener, "start"):
+        send("dictate", commandId=1)
+    tag = host.listener.stop = Event()
+    before = len(sent)
+    _deliver_buffered_speech(host, float("-inf"), "Save a note: stale audio")
+    assert tag.is_set() and host.mic_mode == "off"
+    assert len(sent) == before + 1 and sent[-1]["key"] == "failed"
+    assert sent[-1]["utterance"] == 0 and sent[-1]["mode"] == "off"
+    assert "stale audio" not in str(sent)
+    generate.assert_not_called()
+
+
 def test_shared_lesson_conversation_actions_are_local(lesson):
     host, send, sent, generate = lesson
     for words in (
@@ -364,6 +378,35 @@ def test_study_buffered_approval_requires_capture_after_the_first_receipt(
     decision = "Yes, please!" if review_speech else voice["text"]
     _panel_ask(send, sent, decision, review=start["review"], local=True)
     if captured_at > 20.0:
+        assert sent[-1]["text"] == "Deleted the note."
+    else:
+        assert "No pending action" in sent[-1]["text"]
+        assert host.lib.read_memory(ref)["body"].strip() == "Keep this"
+    assert not host.actions.pending
+    generate.assert_not_called()
+
+
+def test_study_buffered_audio_requires_display_before_capture(lesson, captured_yes):
+    host, send, sent, generate = lesson
+    host.mic_mode = "chat"
+    host.preload = False
+    send("ask", epoch=0, question="Save a note: Keep this")
+    ref = host.actions.focus["ref"]
+    _panel_ask(send, sent, "Forget that note", display=False)
+    review = sent[-1]["review"]
+
+    def display():
+        send("review_shown", epoch=0, review=review)
+
+    fresh = captured_yes(host.listener, display)
+    while not host.queue.empty():
+        host.dispatch(host.queue.get_nowait())
+    events = {m["key"]: m for m in sent if m.get("op") == "mic"}
+    assert events["voice"]["text"] == "Yes."
+    identity = events["onset"]["review"]
+    assert identity == (review if fresh else None)
+    _panel_ask(send, sent, events["voice"]["text"], review=identity, local=True)
+    if fresh:
         assert sent[-1]["text"] == "Deleted the note."
     else:
         assert "No pending action" in sent[-1]["text"]

@@ -177,6 +177,7 @@ class Client:
         self.voice_epoch = self.recording_epoch = object()
         self.interrupted_at = float("-inf")
         self.displayed_review = (None, None, 0)
+        self.retired_players = {}
         self.display_review_id = None
         self.speaker = Speaker(
             lambda err: self.voice_events.put((self.speaker.stop, "sound_error", err))
@@ -1099,6 +1100,12 @@ class Client:
         if self.display_review_id is not None:
             self.root.after_cancel(self.display_review_id)
             self.display_review_id = None
+        _, prompt, _ = self.displayed_review
+        if isinstance(prompt, PlayerChoice) and not self.listener.stop.is_set():
+            # The microphone may already have the answer, even if the
+            # detector has yet to report an utterance. Keep only the latest
+            # retirement for each set of names within this listen.
+            self.retired_players[prompt.options] = (time.monotonic(), prompt)
         self.displayed_review = (None, None, 0)
 
     def stale_decision(self, text, review):
@@ -1294,6 +1301,7 @@ class Client:
 
     def change_mode(self, event=None):
         self.recording_review = None
+        self.retired_players.clear()
         self.mic_activity = time.monotonic()
         mode = ("off", "wake", "chat", "conversation")[self.mode.current()]
         self.mic_mode = mode
@@ -1438,21 +1446,19 @@ class Client:
         # Called from the listener thread. A preview or edit can arrive before
         # Tk processes this onset, even during the very same UI tick.
         epoch = self.voice_epoch
-        origin = None
+        origin = captured = None
         if key == "onset":
             # Device samples can be older than the listener's detection.
-            captured = getattr(self.listener, "onset_at", None)
-            if captured is not None and captured <= self.interrupted_at:
-                return
+            captured = self.listener.onset_at
             origin, _, displayed_at = self.displayed_review
             # Directly emitted events have no buffer but still require display.
             if displayed_at is None or (
                 captured is not None and captured <= displayed_at
             ):
                 origin = _Unconfirmed(frozenset(_player_choices(origin)))
-        self.voice_events.put((tag, key, text, epoch, origin))
+        self.voice_events.put((tag, key, text, epoch, origin, captured))
 
-    def voice_event(self, tag, key, text, epoch=None, origin=None):
+    def voice_event(self, tag, key, text, epoch=None, origin=None, captured=None):
         if key == "sound_error":
             if tag is self.speaker.stop:
                 self.playback_status.set(text)
@@ -1463,6 +1469,14 @@ class Client:
             if epoch is not None and epoch is not self.voice_epoch:
                 return
             if key == "onset":
+                if captured is not None and captured <= self.interrupted_at:
+                    # Ignore this entire utterance, including a transcript after
+                    # a capture gap. The following onset starts a new recording.
+                    self.recording_epoch = self.recording_review = None
+                    if self.mode.current() == 0:
+                        self.change_mode()
+                        self.status.set("Audio interrupted. Please dictate again.")
+                    return
                 self.recording_epoch = self.voice_epoch
             elif self.recording_epoch is not self.voice_epoch:
                 return
@@ -1483,6 +1497,17 @@ class Client:
         elif key == "onset":
             current = self.current_review()
             token, shown, _ = self.displayed_review
+            if captured is not None and self.retired_players:
+                # Audio arrives in order. A newer recording cannot be the
+                # answer to an already closed player prompt.
+                self.retired_players = {
+                    names: record
+                    for names, record in self.retired_players.items()
+                    if record[0] >= captured
+                }
+                if self.retired_players:
+                    prompts = (p for _, p in self.retired_players.values())
+                    origin = _Unconfirmed(frozenset(_player_choices(origin, *prompts)))
             # Direct UI events have no queue delay. For listener events even
             # an absent prompt at onset is binding, never infer it later.
             if epoch is None or (origin is token and shown is current):

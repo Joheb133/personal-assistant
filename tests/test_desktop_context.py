@@ -265,6 +265,28 @@ def test_speech_captured_before_the_preview_cannot_gain_approval_during_detectio
     assert all(target == "music" for _, target in app.commands)
 
 
+def test_desktop_buffered_audio_requires_display_before_capture(app, captured_yes):
+    ui = app.ui
+    app.ask("Save a note: Keep this")
+    ref = ui.actions.focus["ref"]
+    ui.mode.current(2)
+
+    def display():
+        assert "Delete" in app.ask("Forget that note")
+        ui.root.update_idletasks()
+        assert ui.actions.pending
+
+    fresh = captured_yes(ui.listener, display)
+    ui.tick()
+    if fresh:
+        app.wait(lambda: ui.status.get() == "Ready")
+        assert "Deleted" in ui.reply
+    else:
+        assert "review changed" in ui.status.get()
+        assert ui.service.read_memory(ref)["body"].strip() == "Keep this"
+    assert not ui.current_review() and not app.calls
+
+
 @pytest.mark.parametrize("second", ["please", "unrelated", "new draft"])
 def test_appending_fresh_dictation_cannot_authorise_an_earlier_yes(app, second):
     ui = app.ui
@@ -548,6 +570,55 @@ def test_spoken_player_choice_belongs_to_original_command(app, route, replacemen
         assert "review changed" in ui.status.get()
         assert all(target == "music" for _, target in app.commands)
     assert not app.calls and not ui.actions.players
+
+
+@pytest.mark.parametrize("route", ["direct", "reviewed", "dictated"])
+def test_buffered_player_choice_stays_local_if_the_prompt_closed_before_detection(
+    app, monkeypatch, route
+):
+    ui = app.ui
+    assert app.ask("Pause the music") == "Which player?"
+    tag = ui.listener.stop = Event()
+    ui.review.set(route == "reviewed")
+    ui.mode.current(0 if route == "dictated" else 2)
+    captured = time.monotonic()
+    ui.discard_proposals()
+    monkeypatch.setattr(ui.listener, "onset_at", captured, raising=False)
+    ui.listener.emit(tag, "onset", "")
+    ui.listener.emit(tag, "voice", "Second.")
+    _deliver_speech(ui, route)
+    assert "review changed" in ui.status.get()
+    assert app.commands == [("pause", "music")] and not app.calls
+    if route == "direct":
+        ui.listener.onset_at = captured + 1
+        ui.listener.emit(tag, "onset", "")
+        ui.listener.emit(tag, "voice", "Describe the word second.")
+        app.wait(lambda: ui.status.get() == "Ready")
+        assert not ui.retired_players and len(app.calls) == 1
+
+
+@pytest.mark.parametrize("once", [False, True])
+def test_missing_capture_time_cannot_reuse_an_old_recording(app, monkeypatch, once):
+    ui = app.ui
+    ui.mode.current(0 if once else 2)
+    tag = ui.listener.stop = Event()
+    monkeypatch.setattr(ui.listener, "onset_at", float("-inf"), raising=False)
+    ui.listener.emit(tag, "onset", "")
+    ui.listener.emit(tag, "decoding", "")
+    ui.listener.emit(tag, "voice", "Save a note: stale audio")
+    ui.tick()
+    assert not ui.dictated and not ui.service.recall()["results"]
+    assert not app.calls
+    if once:
+        assert tag.is_set() and ui.mic_label.get() == "Microphone off"
+    else:
+        ui.listener.onset_at = time.monotonic()
+        ui.listener.emit(tag, "onset", "")
+        ui.listener.emit(tag, "voice", "Save a note: fresh audio")
+        app.wait(lambda: ui.actions.focus and ui.status.get() == "Ready")
+        assert len(ui.service.recall()["results"]) == 1
+        ref = ui.actions.focus["ref"]
+        assert ui.service.read_memory(ref)["body"].strip() == "fresh audio"
 
 
 def test_expired_player_choice_is_not_a_new_model_question(app, monkeypatch):
