@@ -638,6 +638,106 @@ def test_side_example_uses_only_the_bound_plan_selection(library, selection):
     account.token.assert_not_called()
 
 
+@pytest.mark.parametrize("limit, ready", [(1, False), (32768, True)])
+def test_positive_limits_cover_other_provider_templates_without_side_effects(
+    library, monkeypatch, limit, ready
+):
+    ui, d, account = _desktop_with_limit(library, monkeypatch, True, limit)
+    ui.chat.quick = "quick"
+    account.selected_models.return_value = ("main", "quick")
+    d.available.update(research=lambda: True, screen=lambda: True)
+    d.handlers["screen"] = Mock(side_effect=AssertionError)
+    no_fetch = Mock(side_effect=AssertionError)
+    monkeypatch.setattr(coordinator.research, "collect", no_fetch)
+    monkeypatch.setattr(library, "recall", no_fetch)
+    options = _options(d)
+    for name in (
+        "discuss",
+        "side",
+        "pair",
+        "think",
+        "research",
+        "screen_review",
+        "related_notes",
+    ):
+        assert options[name]["available"] is ready, name
+    assert options["usage"]["available"]
+    assert not ui.chat.budget.requests and not ui.coordinator.work
+    assert not ui.coordinator.side and not ui.conversation.started
+    d.handlers["screen"].assert_not_called()
+    account.token.assert_not_called()
+    ui.chat._stream.assert_not_called()
+    no_fetch.assert_not_called()
+
+
+@pytest.mark.parametrize("limit, ready", [(1, False), (32768, True)])
+def test_lesson_templates_check_their_limits_without_reading_or_saving(
+    library, monkeypatch, limit, ready
+):
+    monkeypatch.setenv("AI_TEACHER_MAX_INPUT_BYTES", str(limit))
+    host = Host(library, lambda _: None)
+    host.models = ["qwen3:8b", "qwen3-vl:2b"]
+    host.dispatch(
+        {
+            "op": "open",
+            "source": {
+                "kind": "video",
+                "title": "Geometry",
+                "url": "https://example.test/lesson",
+            },
+        }
+    )
+    a = host.activity
+    try:
+        a.record_question("Why?", "A thought.")
+        host.offer = {"why": "Try it", "experiment": "A test", "sources": ["A", "B"]}
+        before = a.last_active, a.turn_excerpt, a.mode, a.revision
+        forbidden = Mock(side_effect=AssertionError)
+        with monkeypatch.context() as local:
+            local.setattr(library, "transaction", forbidden)
+            local.setattr(host, "ensure_runtime", forbidden)
+            local.setattr(host, "generate", forbidden)
+            options = _options(host.actions)
+        forbidden.assert_not_called()
+        for name in (
+            "discuss",
+            "lesson_text",
+            "lesson_evidence",
+            "lesson_auto",
+            "practice",
+            "develop",
+            "detour",
+            "preload",
+            "side",
+            "think",
+        ):
+            assert options[name]["available"] is ready, name
+        assert options["player"]["available"] and options["bookmark"]["available"]
+        assert (a.last_active, a.turn_excerpt, a.mode, a.revision) == before
+        assert not detour.info(a) and not host.conversation.started
+        assert not host.budget.requests
+    finally:
+        host.dispatch({"op": "stop", "session": a.session})
+        host.speaker.close()
+
+
+def test_side_example_checks_the_quick_payload_and_current_playback(
+    library, monkeypatch
+):
+    ui, d, account = _desktop_with_limit(library, monkeypatch, True, 2048)
+    ui.chat.quick = "quick"
+    account.selected_models.return_value = ("main", "quick")
+    assert _options(d)["side"]["available"]
+    ui.coordinator.recent = "🌊" * 4
+    options = _options(d)
+    assert not options["side"]["available"] and "input" in options["side"]["reason"]
+    assert options["discuss"]["available"] and options["pair"]["available"]
+    ui.coordinator.recent = ""
+    assert _options(d)["side"]["available"]
+    assert not ui.chat.budget.requests
+    account.token.assert_not_called()
+
+
 @pytest.mark.parametrize("cloud", [False, True])
 def test_sizing_includes_goal_playback_and_complete_user_text(
     library, monkeypatch, cloud

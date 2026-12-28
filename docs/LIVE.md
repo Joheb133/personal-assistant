@@ -23,6 +23,8 @@ The app checks up to **32 KiB of UTF-8 JSON** per request, including instruction
 
 Desktop help checks the example question against the selected model’s input limit locally. If the question fits but the optional list of actions does not, the assistant can still discuss it. The model receives no action list for that turn. Explicit local commands still work, including local reviews for recognised requests in a longer question. Each actual request is checked again with its own wording and context.
 
+Help checks the prompts for side questions, both branches of a paired answer, background work and lesson questions separately. It can use current session context. It does not retrieve notes, read archived transcripts, capture frames or perform a lookup. Help can check only the minimum input for evidence that has yet to be collected. The actual evidence can still exceed the limit.
+
 Ask “List capabilities” to check what the session can do. With one request left you can still ask a question. Paired answers and optional local preloading need room for two. Help checks the remaining allowance without sending a request. Image support for a plan model is confirmed only when the provider accepts the selected frame.
 
 You can lower these limits in the launching environment with `AI_TEACHER_MAX_REQUESTS` and `AI_TEACHER_MAX_INPUT_BYTES`. Use whole numbers. Zero disables model requests. Invalid values stop generation. A fresh client process starts a new allowance. Separate clients, the [idle worker](WORKER.md) and T3 have independent limits.

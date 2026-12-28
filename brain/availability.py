@@ -1,16 +1,11 @@
 """Short-lived discovery for the desktop and Study Along, never an authority grant."""
 
-from dataclasses import replace
-
-from . import coordinator, detour
-from .conversation import Conversation
-from .inventory import ACTIONS, CONTROLS, INVENTORY, choices
+from . import detour
+from .inventory import ACTIONS, INVENTORY, choices
 from .live_session import LOCAL_TEXT_MODEL, LOCAL_VISION_MODEL
 from .operations import Capability
 from .provider_budget import ProviderBudget
-from .suggestions import TextTurn
-
-DISCUSSION = next(spec for spec in CONTROLS if spec.name == "discuss")
+from .request_examples import DISCUSSION, prepare_example
 
 # Give one useful next step. A failed check must not expose adapter diagnostics.
 STEPS = {
@@ -80,8 +75,7 @@ def session_checks(ui, client):
     budget = getattr(ui if study else ui.text_chat or ui.chat, "budget", None)
     if isinstance(budget, ProviderBudget):
         checks["remaining"] = lambda: budget.remaining
-        if not study:
-            checks["example_turn"] = lambda: _desktop_example(ui)
+        checks["prepare_example"] = lambda spec: prepare_example(ui, study, spec)
     if cloud:
         # A session is bound to the original selection. A different signed-in
         # model is not a substitute. Token refresh remains at the send boundary.
@@ -132,27 +126,6 @@ def session_checks(ui, client):
             audio_clip=lambda: ui.context.replay.has_audio(ui.session.window),
         )
     return checks
-
-
-def _desktop_example(ui):
-    # Planning a hypothetical question must not consume a clarification or
-    # consult the preference store. Only copy the current session's state.
-    conversation = getattr(ui, "conversation", None)
-    preview = (
-        replace(conversation, service=None, session=dict(conversation.session))
-        if conversation
-        else Conversation()
-    )
-    plan = preview.plan(DISCUSSION.example, adaptive=ui.cloud)
-    chat = ui.text_chat or ui.chat
-    if ui.cloud:
-        chat = chat.for_turn(plan.request)
-    history = tuple(getattr(getattr(ui, "session", None), "history", ()))
-    coord = getattr(ui, "coordinator", None)
-    playback = (
-        coord.context(ui.speaker) if isinstance(coord, coordinator.Coordinator) else ""
-    )
-    return TextTurn(chat, plan, history, playback)
 
 
 def _accepts_images(chat):
@@ -220,10 +193,10 @@ class Availability:
         if key == "vault":
             return d.service is not None
         if key == "discussion_input":
-            if "example_turn" not in d.available:
+            if "prepare_example" not in d.available:
                 return True
-            self.example_turn = d.available["example_turn"]()
-            return self.example_turn.fits()
+            self.example_turn = d.available["prepare_example"](DISCUSSION)
+            return self.example_turn is None or self.example_turn.fits()
         if key in ("request", "two_requests"):
             if "remaining" not in d.available:
                 return True
@@ -271,6 +244,15 @@ class Availability:
                 if key == "marks" and self.check("video"):
                     return "bookmark an article heading with a section ID first"
                 return reason
+        if (
+            "prepare_example" in d.available
+            and "discussion_input" not in spec.needs
+            and ("model" in spec.needs or "vision" in spec.needs)
+        ):
+            try:
+                d.available["prepare_example"](spec)
+            except Exception:  # noqa: BLE001 - keep unrelated local actions usable
+                return STEPS["discussion_input"]
         if spec.name in d.available:
             return self.check(spec.name)
         return ""
