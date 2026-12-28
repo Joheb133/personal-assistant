@@ -1,6 +1,7 @@
 """Session-only speech navigation. Never sends a request to a model."""
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 
@@ -49,6 +50,7 @@ class Reply:
     step_start: int = 0
     breaks: list[int] = field(default_factory=list)
     prepared: tuple | None = field(default=None, repr=False, compare=False)
+    can_play: Callable[[], bool] | None = field(default=None, repr=False, compare=False)
 
     @property
     def held(self):

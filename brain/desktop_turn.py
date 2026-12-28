@@ -2,7 +2,7 @@
 
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from threading import Event, Thread
 from time import monotonic
@@ -46,6 +46,38 @@ class Review:
 class Answer:
     text: str
     status: str
+
+
+_PROTOCOL = re.compile(
+    r"@suggest\b|\b(?:encrypted_content|function_calls?(?:_output)?|call_id|"
+    r"tool_calls?(?:_id)?|save_record)\b|"
+    r"""["'](?:arguments|args|actions|status|evidence|output|type)["']\s*:""",
+    re.IGNORECASE,
+)
+_EFFECT = re.compile(
+    r"^\s*(?:all )?(?:done|set|complete)[.!\s]*$|"
+    r"\b(?:verified|unconfirmed|confirmed|approved|executed|saved|scheduled|"
+    r"deleted|installed|purchased|emailed|succeeded|successfully)\b|"
+    r"\b(?:tasks?|notes?|records?|saves?|writes?|operations?|actions?|requests?|"
+    r"reminders?|it|I|we)\b.{0,48}\b(?:created|added|sent|launched|updated|"
+    r"recorded|logged|successful|done|completed?|failed|denied|skipped|declined|pending)\b",
+    re.IGNORECASE,
+)
+
+
+def _discussion_only(reply):
+    """Keep protocol out of prose and reserve effect reports for local receipts."""
+    if _PROTOCOL.search(reply.text):
+        raise PilotError("protocol_text")
+    # A speculative completion alongside a typed call must never become Turn's
+    # partial answer on Skip, denial, or a failed continuation. Keep independent
+    # sentences and the original typed calls, still subject to full review.
+    parts = re.split(r"(?<=[.!?])(?=\s)|(?<=\n)", reply.text)
+    text = "".join(part for part in parts if not _EFFECT.search(part))
+    _discussion(text, False)
+    if not text.strip() and not reply.calls:
+        raise PilotError("invalid_response")
+    return replace(reply, text=text)
 
 
 class _Provider:
@@ -108,21 +140,10 @@ class _Provider:
             or len(encode([reply.text, reply.replay, reply.usage])) > MAX_STREAM_BYTES
         ):
             raise PilotError("invalid_calls")
-        # Even a verified write doesn't authorise model-generated status for
-        # this client. Only the application reports the observed outcomes.
-        _discussion(reply.text, False)
-        if re.search(
-            r'@suggest\b|"(?:encrypted_content|function_call_output|tool_calls)"\s*[:,}]'
-            r"|\b(?:tasks?|notes?|records?) (?:is |are |were |have been )?"
-            r"(?:saved|scheduled|created|added|deleted)\b",
-            reply.text,
-            re.IGNORECASE,
-        ):
-            raise PilotError("invalid_response")
-        return reply
+        return _discussion_only(reply)
 
 
-def _saves(verified, unknown):
+def save_status(verified, unknown):
     messages = []
     if verified:
         messages.append(
@@ -137,7 +158,9 @@ def _saves(verified, unknown):
 
 def _status(result, error):
     messages = []
-    if saves := _saves(result.outcomes.count("verified"), "unknown" in result.outcomes):
+    if saves := save_status(
+        result.outcomes.count("verified"), "unknown" in result.outcomes
+    ):
         messages.append(saves)
     for status, explanation in (
         ("denied", "Operation declined or outside this turn’s permissions."),
@@ -184,6 +207,7 @@ class DesktopTurn:
         self._approved = 0
         self._broker = None
         self._current = None
+        self._withdrawn = Event()
 
     def start(self, note, prepare):
         Thread(target=self._run, args=(note, prepare), daemon=True).start()
@@ -199,17 +223,26 @@ class DesktopTurn:
         # A stopped client cannot wait for an outstanding receipt. Report any
         # unresolved approval conservatively and never replay the write.
         verified = broker.writes if broker else self.outcomes.count("verified")
-        return _saves(verified, self._approved > verified)
+        return verified, self._approved > verified
+
+    def can_play(self):
+        """A speech worker can retire the answer but never interact with Tk."""
+        return not self.invalid() and not self.turn.stopped.is_set()
 
     def invalid(self):
         """Check again while waiting, at delivery and throughout local replay."""
         if self.turn.stopped.is_set():
             return "Turn cancelled."
-        if self._current:
+        if self._withdrawn.is_set():
+            return "Turn permission changed."
+        if current := self._current:
             try:
-                if not self._current():
-                    return "Turn permission changed."
+                valid = current()
             except Exception:  # noqa: BLE001 - never display adapter diagnostics
+                valid = False
+            if not valid:
+                # A transient withdrawal observed between UI ticks is final.
+                self._withdrawn.set()
                 return "Turn permission changed."
         if review := self.review:
             if monotonic() >= review.preview.expires:

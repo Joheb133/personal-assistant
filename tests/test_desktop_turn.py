@@ -7,10 +7,11 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from statistics import median
 from threading import Event
+from types import SimpleNamespace
 
 import pytest
 
-from brain import client_actions, desktop_turn, voice
+from brain import client_actions, coordinator, desktop_turn, voice
 from brain.agent_policy import ClientGrant, ContextSource, Permission, Scope, compact
 from brain.agent_types import Call, Reply
 from brain.client_context import Clarification, Origin, Passage, select_context
@@ -172,9 +173,15 @@ class Legacy(Chat):
         self.sent = []
         self.budget = ProviderBudget(plan=False)
 
-    def _stream(self, question, history, image, stopped, style):
-        with self.budget.reserve(stopped=stopped) as reservation:
-            self.budget.dispatch(reservation, encode([question, history, style]))
+    def prepare(self, question, history, image, style):
+        body = [question, history, style]
+        self.budget.check_context(encode(body), image)
+        return body
+
+    def _stream(self, question, history, image, stopped, style, *, reservation=None):
+        with reservation or self.budget.reserve(stopped=stopped) as slot:
+            body = self.prepare(question, history, image, style)
+            self.budget.dispatch(slot, encode(body))
             self.sent.append((question, history, style))
             yield "Ordinary answer."
 
@@ -184,7 +191,6 @@ def ui(desktop, monkeypatch):
     import tkinter as tk
 
     monkeypatch.setattr(voice, "preferences", dict)
-    monkeypatch.setattr(voice.Speaker, "_start", lambda self: None)
     callbacks = []
     monkeypatch.setattr(
         desktop, "report_callback_exception", lambda *exc: callbacks.append(exc)
@@ -192,12 +198,27 @@ def ui(desktop, monkeypatch):
     root = tk.Toplevel(desktop)
     root.withdraw()
     client = Client(root, None, Legacy(), [])
+    client.speaker._start = lambda: None
     client.speak.set(True)
     try:
         yield client
     finally:
         client.close()
         assert not callbacks
+
+
+@pytest.fixture
+def worker(ui):
+    """Run both real speech threads. Replace only synthesis and device output."""
+    speaker = ui.speaker
+    heard, errors = [], []
+    model = SimpleNamespace(create=lambda phrase, *a, **k: (phrase, 24000))
+    speaker.factory = lambda: model
+    speaker.output = lambda phrase, rate, stop: heard.append(phrase)
+    speaker.error = errors.append
+    del speaker._start
+    yield model, heard
+    assert not errors
 
 
 def wait(ui, check):
@@ -270,6 +291,60 @@ def test_native_answer_never_becomes_a_legacy_save_or_playback_hint(ui):
     assert "isn't a completed discussion" in ui.reply
     assert "about the sail" not in transcript(ui) and not ui.speaker.marker
     assert not ui.chat.sent and not ui.session.history
+
+
+@pytest.mark.parametrize("route", ["trial", "ordinary"])
+def test_mixed_playback_request_keeps_the_whole_goal(ui, route):
+    ui.send(spoken=PROMPT, native=Fixture(Reply("Hulls displace water.")).prepare)
+    assert finished(ui) == "Hulls displace water."
+    ui.send(spoken="Repeat the part about hulls.", native=pytest.fail)
+    assert ui.speaker.text.get_nowait()[1] == "Hulls displace water."
+    prompt = "Repeat the part about hulls. Explain why they float."
+    if route == "trial":
+        fixture = Fixture(Reply("A hollow hull displaces water."))
+        ui.send(spoken=prompt, native=fixture.prepare)
+        assert finished(ui) == "A hollow hull displaces water."
+        assert len(fixture.sent) == 1 and not ui.chat.sent
+        assert fixture.sent[0].items[-1]["content"] == prompt
+    else:
+        ui.send(spoken=prompt)
+        wait(ui, lambda: ui.status.get() == "Ready")
+        assert len(ui.chat.sent) == 1 and ui.chat.sent[0][0] == prompt
+    assert ui.chat.budget.requests == 2
+
+
+def test_background_controls_remain_local_and_reject_late_results(ui):
+    entered, release, returned = Event(), Event(), Event()
+
+    def blocked(*args, **kwargs):
+        entered.set()
+        release.wait(3)
+        returned.set()
+        yield SECRET
+
+    ui.chat.stream = blocked
+    ui.task("think", "Compare two hulls.")
+    job = ui.coordinator.work
+    try:
+        assert entered.wait(2)
+        ui.send(spoken="Are you still working?", native=pytest.fail)
+        assert "still working" in ui.playback_status.get()
+        assert ui.coordinator.work is job
+        ui.send(spoken="Cancel background task.", native=pytest.fail)
+        assert job.stop.is_set() and not ui.coordinator.work
+        assert not ui.native and not ui.chat.budget.requests
+    finally:
+        release.set()
+    assert returned.wait(2)
+    ui.results.put(coordinator.Result(job, SECRET))
+    ui.tick()
+    assert not job.answer and not ui.work_status.get()
+    assert SECRET not in transcript(ui) + ui.playback_status.get()
+    prompt = "Cancel background task and explain why hulls float."
+    fixture = Fixture(Reply("Water pushes up."))
+    ui.send(spoken=prompt, native=fixture.prepare)
+    assert finished(ui) == "Water pushes up."
+    assert len(fixture.sent) == 1 and fixture.sent[0].items[-1]["content"] == prompt
 
 
 def test_linked_reads_use_a_scoped_reference_and_selected_correction(ui):
@@ -368,6 +443,15 @@ def test_partial_failure_then_provider_down_keeps_independent_answer(ui, caplog)
         Reply(SECRET, replay=({"type": "reasoning"},)),
         Reply("I saved it."),
         Reply("Task saved."),
+        Reply("Task save verified."),
+        Reply("All done!"),
+        Reply("Your task is now complete."),
+        Reply("The operation was successful."),
+        Reply('{"status":"ok","evidence":{"title":"Private"}}'),
+        Reply('{"name":"search","arguments":{},"type":"function_call"}'),
+        Reply('{"name":"search","type":"function_call"}'),
+        Reply('{"type": "tool_calls", "data": "private"}'),
+        Reply("Please see `function_call_output` below."),
         Reply('{"type":"function_call_output","output":"should not be spoken"}'),
         Reply('@suggest{"name":"capture_memory"}'),
         Reply('{"call_id":"untrusted"}'),
@@ -458,6 +542,44 @@ def test_exact_review_requires_the_current_button_and_uses_receipts(ui, decision
     assert not ui.actions.outcome and not ui.session.history
 
 
+@pytest.mark.parametrize("independent", ["", "A keel offers added stability."])
+def test_skip_never_displays_or_queues_a_speculative_receipt(ui, worker, independent):
+    _, heard = worker
+    fixture = Fixture(
+        batch(SAVE, text=(independent + " Task save verified.").strip()),
+        permissions=(allow(SAVE),),
+    )
+    ui.send(spoken="Describe the keel and save a task.", native=fixture.prepare)
+    wait(ui, lambda: ui.native_dialog)
+    button(ui, "Skip").invoke()
+    assert finished(ui) == independent
+    if independent:
+        wait(ui, lambda: heard)
+    assert heard == ([independent] if independent else [])
+    assert "verified" not in transcript(ui) + ui.status.get() + str(ui.speaker.reply)
+    assert "declined" in ui.status.get() and not ui.reconciliation.cget("text")
+    assert not fixture.invoked and not fixture.records and len(fixture.sent) == 1
+    assert not ui.chat.sent and not ui.session.history
+
+
+def test_verified_write_cannot_authorise_provider_status_or_protocol(ui, worker):
+    _, heard = worker
+    fixture = Fixture(
+        batch(SAVE, text="Here is the draft."),
+        Reply('Task save verified. {"name":"search","type":"function_call"}'),
+        permissions=(allow(SAVE),),
+    )
+    ui.send(spoken="Save a task.", native=fixture.prepare)
+    wait(ui, lambda: ui.native_dialog)
+    button(ui, "Save once").invoke()
+    assert finished(ui) == "Here is the draft."
+    wait(ui, lambda: heard)
+    assert heard == ["Here is the draft."] and len(fixture.records) == 1
+    assert ui.status.get().count("Task save verified.") == 1
+    assert "verified" not in transcript(ui) and "function_call" not in transcript(ui)
+    assert len(fixture.sent) == 2 and not ui.chat.sent
+
+
 def test_lost_write_receipt_and_stale_review_cannot_repeat_an_effect(ui):
     other = replace(SAVE, call_id="four", arguments={**SAVE.arguments, "title": "Sail"})
     fixture = Fixture(
@@ -488,7 +610,8 @@ def test_lost_write_receipt_and_stale_review_cannot_repeat_an_effect(ui):
     assert SECRET not in transcript(ui) + ui.status.get()
 
 
-def test_stop_after_a_verified_save_does_not_announce_or_repeat_a_late_receipt(ui):
+@pytest.mark.parametrize("replacement", ["stop", "trial", "ordinary"])
+def test_stop_after_a_verified_save_keeps_only_a_reconciliation_notice(ui, replacement):
     entered, release = Event(), Event()
     other = replace(SAVE, call_id="four", arguments={**SAVE.arguments, "title": "Sail"})
     fixture = Fixture(
@@ -512,15 +635,51 @@ def test_stop_after_a_verified_save_does_not_announce_or_repeat_a_late_receipt(u
             wait(ui, lambda: ui.native_dialog)
             button(ui, "Save once").invoke()
         assert entered.wait(2)
-        ui.cancel_request()
-        assert "verified" in ui.status.get() and "unconfirmed" in ui.status.get()
+        if replacement == "stop":
+            ui.cancel_request()
+            assert "verified" in ui.status.get() and "unconfirmed" in ui.status.get()
+        elif replacement == "trial":
+            ui.send(spoken=PROMPT, native=Fixture(Reply("New answer.")).prepare)
+            assert finished(ui) == "New answer."
+        else:
+            ui.send(spoken="Explain buoyancy.")
+            wait(ui, lambda: ui.status.get() == "Ready")
+            assert ui.reply == "Ordinary answer."
+        notice = ui.reconciliation.cget("text")
+        assert ui.reconciliation.winfo_manager() == "pack"
+        ui.status.set("A long status message. " * 5)
+        ui.root.update_idletasks()
+        # A withdrawn window only negotiates requested geometry. Both lines
+        # need their own vertical space even when the status is at full width.
+        bar = ui.reconciliation.master
+        assert bar.winfo_reqheight() >= (
+            ui.status_line.winfo_reqheight() + ui.reconciliation.winfo_reqheight()
+        )
+        assert "verified" in notice and "unconfirmed" in notice
+        assert "Hull" not in notice and "Sail" not in notice and SECRET not in notice
         release.set()
         wait(ui, lambda: old.outcomes)
         assert old.outcomes == ("verified", "unknown")
-        assert not ui.native and not old.answer and ui.speaker.text.empty()
+        assert ui.native is not old and not old.answer
         assert len(fixture.invoked) == len(fixture.records) == 2
-        assert len(fixture.sent) == 1 and not ui.chat.sent
-        assert SECRET not in transcript(ui)
+        assert len(fixture.sent) == 1 and len(ui.chat.sent) == (
+            replacement == "ordinary"
+        )
+        assert ui.reconciliation.cget("text") == notice
+        for hidden in (SECRET, "verified", "unconfirmed"):
+            assert hidden not in transcript(ui) + str(ui.speaker.reply) + str(
+                ui.chat.sent
+            )
+        ui.send(spoken=PROMPT, native=Fixture(Reply("Still current.")).prepare)
+        assert (
+            finished(ui) == "Still current."
+            and ui.reconciliation.cget("text") == notice
+        )
+        ui.pause()
+        assert not ui.reconciliation.winfo_manager() and not ui.reconciliation.cget(
+            "text"
+        )
+        assert not ui.previous_unknown and not ui.previous_verified
     finally:
         release.set()
 
@@ -655,6 +814,242 @@ def test_temporary_context_expires_during_client_work(ui, monkeypatch, when):
     assert not fixture.invoked and len(fixture.sent) == 1
     assert not ui.speaker.reply and ui.speaker.text.empty()
     assert SECRET not in transcript(ui) and not ui.chat.sent
+
+
+@pytest.mark.parametrize(
+    "path", ["initial", "restart", "last 1", "about hulls", "back", "empty"]
+)
+def test_withdrawal_inside_synthesis_stops_every_return_to_speech(ui, worker, path):
+    model, heard = worker
+    phrase = "Private hulls float."
+    fixture = Fixture(Reply(phrase))
+    entered, release = Event(), Event()
+    attempts = []
+
+    def create(piece, *args, **kwargs):
+        attempts.append(piece)
+        if len(attempts) == 1 and path != "initial":
+            entered.set()
+            release.wait(3)
+        else:
+            fixture.grant = None
+        return piece, 24000
+
+    model.create = create
+    ui.send(spoken=PROMPT, native=fixture.prepare)
+    try:
+        assert finished(ui) == phrase
+        if path != "initial":
+            assert entered.wait(2)
+            if path == "back":
+                ui.task("side", "Can you hear me?")
+                assert ui.coordinator.side.finished
+                ui.task("continue")
+            elif path == "empty":
+                tag = ui.listener.stop = Event()
+                ui.voice_event(tag, "onset", "")
+                ui.voice_event(tag, "empty", "")
+            else:
+                ui.playback(path)
+        # Do not let Tk's regular checks mask a stale worker dispatch.
+        stop = ui.speaker.stop
+        grant = fixture.grant
+        release.set()
+        assert stop.wait(2)
+        assert attempts == [phrase] * (1 if path == "initial" else 2)
+        assert not heard
+        if path != "initial":
+            fixture.grant = grant  # A fleeting withdrawal still ends ownership.
+        ui.tick()
+        assert not ui.native and not ui.speaker.reply and not ui.speaker.marker
+        assert phrase not in transcript(ui) and not ui.reply and not ui.session.history
+        assert len(fixture.sent) == 1 and not ui.chat.sent
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize("when", ["queued", "retry", "buffer"])
+def test_live_output_checks_the_same_grant_before_retry_and_each_buffer(
+    ui, worker, when
+):
+    _, heard = worker
+    fixture = Fixture(Reply(SECRET))
+    ui.speaker._OUTPUT_RETRY = (0, 0)
+    attempts = []
+    done = Event()
+
+    if when == "queued":
+        get = ui.speaker.audio.get
+
+        def withdraw_on_dequeue(*args, **kwargs):
+            item = get(*args, **kwargs)
+            fixture.grant = None
+            return item
+
+        ui.speaker.audio.get = withdraw_on_dequeue
+
+    def output(phrase, rate, stop):
+        attempts.append(phrase)
+        fixture.grant = None
+        if when == "retry":
+            raise OSError("Disconnected")
+        if not stop.is_set():  # Same cooperative check as voice.play on each block.
+            heard.append(phrase)
+        done.set()
+
+    ui.speaker.output = output
+    ui.send(spoken=PROMPT, native=fixture.prepare)
+    assert finished(ui) == SECRET
+    assert ui.speaker.stop.wait(2)
+    if when == "buffer":
+        assert done.wait(2)
+    assert attempts == ([] if when == "queued" else [SECRET]) and not heard
+    ui.tick()
+    assert not ui.native and not ui.speaker.reply and SECRET not in transcript(ui)
+
+
+def test_stale_synthesis_cannot_stop_or_speak_over_the_next_owner(ui, worker):
+    model, heard = worker
+    entered, release = Event(), Event()
+    first = Fixture(Reply(SECRET))
+
+    def create(piece, *args, **kwargs):
+        if piece == SECRET:
+            entered.set()
+            release.wait(3)
+            first.grant = None
+        return piece, 24000
+
+    model.create = create
+    try:
+        ui.send(spoken=PROMPT, native=first.prepare)
+        assert finished(ui) == SECRET and entered.wait(2)
+        ui.send(spoken="Correction.", native=Fixture(Reply("New owner.")).prepare)
+        assert finished(ui) == "New owner."
+        release.set()
+        wait(ui, lambda: heard)
+        assert heard == ["New owner."] and not ui.speaker.stop.is_set()
+        assert not ui.speaker.playback_context()
+        assert SECRET not in transcript(ui)
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize("control", ["continue", "discard", "repeat"])
+def test_withdrawal_before_an_aside_return_immediately_drops_the_answer(
+    ui, worker, control
+):
+    model, heard = worker
+    entered, release = Event(), Event()
+    fixture = Fixture(Reply(SECRET))
+
+    def create(piece, *args, **kwargs):
+        entered.set()
+        release.wait(3)
+        return piece, 24000
+
+    model.create = create
+    try:
+        ui.send(spoken=PROMPT, native=fixture.prepare)
+        assert finished(ui) == SECRET and entered.wait(2)
+        ui.coordinator.interrupt(ui.speaker)
+        fixture.grant = None
+        if control == "continue":
+            ui.task("continue")
+        elif control == "discard":
+            ui.discard_review()
+        else:
+            ui.send(spoken="Repeat that.", native=pytest.fail)
+        assert not ui.native and not ui.speaker.reply and not ui.reply
+        assert not heard and ui.speaker.text.empty() and SECRET not in transcript(ui)
+    finally:
+        release.set()
+
+
+def test_muting_stops_synthesis_and_a_silent_trial_still_owns_replay(ui, worker):
+    model, heard = worker
+    entered, release = Event(), Event()
+
+    def create(piece, *args, **kwargs):
+        entered.set()
+        release.wait(3)
+        return piece, 24000
+
+    model.create = create
+    ui.send(spoken=PROMPT, native=Fixture(Reply(SECRET)).prepare)
+    try:
+        assert finished(ui) == SECRET and entered.wait(2)
+        stop = ui.speaker.stop
+        ui.send(spoken="Mute yourself.", native=pytest.fail)
+        assert stop.is_set()
+        release.set()
+        wait(ui, lambda: ui.status.get() == "Ready")
+        assert not ui.speak.get()
+        fixture = Fixture(Reply("A silent answer."))
+        ui.send(spoken=PROMPT, native=fixture.prepare)
+        assert finished(ui) == "A silent answer."
+        assert ui.speaker.reply.pieces == [ui.reply] and ui.speaker.text.empty()
+        fixture.grant = None
+        ui.send(spoken="Repeat that.", native=pytest.fail)
+        assert not ui.native and not heard and not ui.speaker.reply and not ui.chat.sent
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize("failure", ["provider", "notes"])
+def test_failed_trial_cannot_repeat_an_old_ordinary_answer(ui, worker, failure):
+    _, heard = worker
+    ui.send(spoken="Explain buoyancy.")
+    wait(ui, lambda: heard and ui.speaker.reply.cursor)
+    assert heard == ["Ordinary answer."]
+    ui.add_memories.set(failure == "notes")
+    ui.send(spoken=PROMPT, native=Fixture(unavailable).prepare)
+    if failure == "notes":
+        assert "Detach" in ui.status.get() and not ui.native
+    else:
+        assert not finished(ui)
+    assert not ui.speaker.marker and not ui.speaker.reply
+    ui.send(spoken="Repeat that.", native=pytest.fail)
+    assert ui.playback_status.get() == "No answer to replay yet."
+    assert heard == ["Ordinary answer."] and ui.speaker.text.empty()
+    assert len(ui.chat.sent) == 1 and ui.chat.budget.requests == 1 + (
+        failure == "provider"
+    )
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "Yes, please.",
+        "Yes, do it!",
+        "Skip this.",
+        "No thanks.",
+        "Go ahead",
+        "Please stop.",
+    ],
+)
+def test_typed_and_interrupted_review_decisions_stay_local(ui, reply):
+    for spoken in (False, True):
+        fixture = Fixture(batch(SAVE), permissions=(allow(SAVE),))
+        ui.send(spoken=PROMPT, native=fixture.prepare)
+        wait(ui, lambda: ui.native_dialog)
+        review = ui.native.review
+        if spoken:
+            ui.mode.current(2)
+            tag = ui.listener.stop = Event()
+            ui.voice_event(tag, "onset", "")
+            ui.voice_event(tag, "voice", reply)
+        else:
+            ui.editor.delete("1.0", "end")
+            ui.editor.insert("end", reply)
+            ui.send()
+            if reply != "Please stop.":
+                assert ui.native_dialog and not review.ready.is_set()
+                ui.cancel_request()
+        assert not ui.native and not ui.native_dialog and review.choice == "cancel"
+        assert not fixture.invoked and not ui.chat.sent and len(fixture.sent) == 1
+        assert not ui.session.history and not ui.actions.pending
+    assert ui.chat.budget.requests == 2
 
 
 def test_synthetic_speech_onset_rejects_stale_approval_and_keeps_replay_local(ui):

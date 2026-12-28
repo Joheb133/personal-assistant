@@ -47,7 +47,9 @@ The issuer receives the accepted observation and its cancellation event on a wor
 
 Charge each complete synthetic request to the session before handing it to the provider. The envelope contains the instructions, input items and tools. Only completed typed replies and canonical call pairs qualify. This boundary has no signed-in transport. A future bridge must validate its actual wire bytes, stream events and replay requirements independently.
 
-Only the current Tk preview can approve a task. Show application-verified outcomes separately from discussion. Recheck authority before delivery and during replay. Keep the answer temporarily available in the window and local speech queue. Drop it on interruption, replacement or withdrawal. Keep provider evidence, previews and native replies out of reusable discussion history, capture suggestions and playback hints for later requests.
+Only the current Tk preview can approve a task. Consume typed and spoken review replies locally, including speech that interrupted a preview. Show save outcomes from application receipts separately from discussion. On replacement, retain only the count of earlier verified saves and whether a save needs checking. Clear this notice on privacy reset.
+
+Each accepted trial owns replay, even when it fails. Keep the answer temporarily in the window and local speech queue. Recheck authority before display, each output attempt, replay and return from an aside. Carry the original cancellation and permission checks through synthesis and device writes. Drop the answer on interruption, replacement or withdrawal. Keep provider evidence, previews and native replies out of reusable discussion history, capture suggestions and playback hints for later requests.
 
 ## 6.9 Agent acceptance tests
 

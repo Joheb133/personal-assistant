@@ -4,6 +4,7 @@ import argparse
 import io
 import os
 import queue
+import re
 import time
 from copy import copy
 from datetime import timedelta
@@ -11,6 +12,7 @@ from threading import Event, Thread
 
 from . import client_actions, coordinator, research
 from . import windows as win
+from .capabilities import review_reply
 from .conversation import Conversation, Plan
 from .desktop_context import DesktopContext
 from .intents import intent
@@ -24,17 +26,34 @@ from .live_session import (
 from .playback import playback_command
 from .voice import Listener, Speaker, audio_options, save_audio
 
-_STOP_TURN = {
-    "stop",
-    "cancel",
-    "cancel all",
-    "cancel that",
-    "never mind",
-    "nevermind",
-    "stop answering",
-    "interrupt",
-}
-_REVIEW_WORDS = {"yes", "yes please", "approve", "do it", "confirm", "no", "skip"}
+
+def _trial_words(text):
+    """Normalise polite forms only for exact local controls."""
+    key = text.casefold().strip(" !.,?")
+    key = re.sub(
+        r"^(?:(?:hey )?jarvis[, ]+)?(?:(?:can|could|would) you )?(?:please[, ]+)?",
+        "",
+        key,
+    )
+    return re.sub(r",? please$", "", key)
+
+
+def _trial_reply(key):
+    aliases = {"interrupt": "stop", "stop answering": "stop", "approve": "confirm"}
+    return review_reply(aliases.get(key, key))
+
+
+def _trial_playback(text):
+    command = playback_command(text, desktop=True)
+    # "About" accepts an open-ended topic. A second clause is a discussion
+    # request and must reach the selected route with all the user's words.
+    if (
+        command
+        and command.startswith("about ")
+        and re.search(r"[.!?;:,—…]|\b(?:then|and|but|also)\b", command)
+    ):
+        return None
+    return command
 
 
 def identify(hwnd, excluded=()):
@@ -465,6 +484,11 @@ class Client:
         self.status = tk.StringVar(value="Ready")
         bar = row(6)
         bar.configure(style="Conversation.TFrame", padding=(18, 3, 18, 8))
+        self.previous_verified = 0
+        self.previous_unknown = False
+        self.reconciliation = ttk.Label(
+            bar, style="Conversation.TLabel", wraplength=480
+        )
         self.mic_name = tk.StringVar()
         self.meter = ttk.Progressbar(bar, length=70, maximum=100)
 
@@ -478,7 +502,7 @@ class Client:
         ttk.Label(
             bar, style="Conversation.TLabel", textvariable=self.mic_name, wraplength=170
         ).pack(side="right", padx=6)
-        tk.Label(
+        self.status_line = tk.Label(
             bar,
             textvariable=self.status,
             bg=paper,
@@ -486,7 +510,8 @@ class Client:
             wraplength=455,
             justify="left",
             font=("Segoe UI", 10, "bold"),
-        ).pack(side="left")
+        )
+        self.status_line.pack(side="left")
         self.offer_id = None
         self.feedback_bar = row(7)
         ttk.Label(self.feedback_bar, text="This experiment").pack(side="left")
@@ -826,6 +851,8 @@ class Client:
     def task(self, action, query=None, *, aloud=False):
         coord = self.coordinator
         coord.listening = False
+        if action == "continue" and not self.check_native():
+            return
         if query is None:
             query = self.editor.get("1.0", "end").strip()
         if action == "review":
@@ -895,8 +922,7 @@ class Client:
                 self.show_work()
 
     def playback(self, command):
-        if self.native and self.native.invalid():
-            self.cancel_request()
+        if not self.check_native():
             return
         self.coordinator.cancel_side()
         self.coordinator.listening = False
@@ -1000,7 +1026,8 @@ class Client:
 
     def discard_review(self):
         self.discard_heard()
-        self.coordinator.empty(self.speaker, self.speak.get())
+        if self.check_native():
+            self.coordinator.empty(self.speaker, self.speak.get())
 
     def submit_heard(self):
         text = self.heard.get().strip()
@@ -1216,7 +1243,22 @@ class Client:
         self.context.question = None
 
     def interrupt(self):
-        effects = self.native.cancel() if self.native else ""
+        effects = ""
+        if self.native:
+            from .desktop_turn import save_status
+
+            verified, unknown = self.native.cancel()
+            effects = save_status(verified, unknown)
+            if effects:
+                # The next turn can replace the status immediately. Keep only
+                # counts and a warning, separate from transcript and playback.
+                self.previous_verified += verified
+                self.previous_unknown |= unknown
+                summary = save_status(self.previous_verified, self.previous_unknown)
+                self.reconciliation.configure(text="Earlier turns · " + summary)
+                self.reconciliation.pack(
+                    side="bottom", anchor="w", before=self.status_line
+                )
         self.context.clip_stop.set()
         self.coordinator.end_turn()
         self.show_side("")
@@ -1252,6 +1294,10 @@ class Client:
 
     def pause(self):
         self.stop()
+        self.previous_verified = 0
+        self.previous_unknown = False
+        self.reconciliation.configure(text="")
+        self.reconciliation.pack_forget()
         self.advanced.withdraw()
         self.coordinator.clear()
         self.close_task_windows()
@@ -1374,10 +1420,8 @@ class Client:
             self.mic_label.set("Listening...")
         elif key == "empty":
             self.native_onset = None
-            if self.native and self.native.invalid():
-                self.cancel_request()
-                return
-            self.coordinator.empty(self.speaker, self.speak.get())
+            if self.check_native():
+                self.coordinator.empty(self.speaker, self.speak.get())
         elif key == "decoding":
             self.mic_label.set("Transcribing...")
         elif key == "failed":
@@ -1388,7 +1432,12 @@ class Client:
         elif key == "voice":
             interrupted = self.native_onset is tag
             self.native_onset = None
-            if self.mode.current() and text.casefold().strip(" .!?") in (
+            key = (
+                _trial_words(text)
+                if interrupted or self.native
+                else text.casefold().strip(" .!?")
+            )
+            if self.mode.current() and key in (
                 "stop listening",
                 "microphone off",
             ):
@@ -1396,11 +1445,7 @@ class Client:
                 return
             # Onset already revoked the worker. Never send its stop or review
             # response to the ordinary discussion provider after transcription.
-            if (
-                interrupted
-                and self.mode.current()
-                and text.casefold().strip(" .!?") in _STOP_TURN | _REVIEW_WORDS
-            ):
+            if interrupted and _trial_reply(key):
                 return
             if self.mode.current() == 0:
                 self.change_mode()
@@ -1445,7 +1490,8 @@ class Client:
         if not text:
             self.status.set("Enter or dictate some text first.")
             return
-        key = text.casefold().strip(".!? ")
+        trial = self.native is not None or native is not None
+        key = _trial_words(text) if trial else text.casefold().strip(".!? ")
         if action == "Discuss" and key in (
             "pause all",
             "clear the session",
@@ -1455,18 +1501,32 @@ class Client:
         ):
             self.pause()
             return
-        if action == "Discuss" and (self.native or native is not None):
+        if action == "Discuss" and trial:
             if key in ("stop listening", "microphone off"):
                 self.stop_and_cancel()
                 return
-            if key in _STOP_TURN:
+            decision = _trial_reply(key)
+            if decision == "cancel":
                 self.cancel_request()
                 return
-            if command := playback_command(text, desktop=True):
+            if self.native and self.native.review and decision:
+                self.status.set("Use the buttons on the current preview.")
+                return
+            if command := _trial_playback(key):
                 self.playback(command)
                 return
-            if self.native and self.native.review and key in _REVIEW_WORDS:
-                self.status.set("Use the buttons on the current preview.")
+            control = coordinator.command(
+                key, discussing=bool(self.native or self.coordinator.discussing)
+            )
+            if control and control[0] in (
+                "cancel_work",
+                "status",
+                "read_work",
+                "hold",
+                "continue",
+                "drop",
+            ):
+                self.task(*control)
                 return
             if native is not None:
                 self.discard_proposals()
@@ -1538,7 +1598,11 @@ class Client:
                     request = self.actions.execute(*request)
                 client_actions.run_action(self, request)
                 return
-        if action == "Discuss" and (command := playback_command(text, desktop=True)):
+        if (
+            action == "Discuss"
+            and not trial
+            and (command := playback_command(text, desktop=True))
+        ):
             self.playback(command)
             return
         hint = ""
@@ -1555,15 +1619,15 @@ class Client:
             self.stop(keep_work=True)
         turn = self.session.begin()
         attachment, image = None, None
-        if (
-            action == "Discuss"
-            and native is not None
-            and (self.frame.current() > 0 or self.add_memories.get())
-        ):
-            self.status.set(
-                "Detach the frame and turn off related notes for this text trial."
-            )
-            return
+        if action == "Discuss" and native is not None:
+            # Claim replay before even local preflight can reject this request.
+            self.speaker.reply = self.speaker.marker = None
+            self.reply = ""
+            if self.frame.current() > 0 or self.add_memories.get():
+                self.status.set(
+                    "Detach the frame and turn off related notes for this text trial."
+                )
+                return
         if action == "Discuss" and self.frame.current() > 0:
             attachment = self.frame_ids[self.frame.current() - 1]
             try:
@@ -1619,13 +1683,13 @@ class Client:
             from .desktop_turn import DesktopTurn
 
             self.control_reply = True
-            self.last_user = self.action_text = self.reply = ""
+            self.last_user = self.action_text = ""
             self.conversation.pending = ""
             self.start_message(text)
             self.playback_status.set("")
-            self.speaker.begin_reply("Local trial")
-            self.status.set("Working on this turn…")
             self.native = DesktopTurn(turn, self.coordinator.budget)
+            self.speaker.begin_reply("Local trial", can_play=self.native.can_play)
+            self.status.set("Working on this turn…")
             self.native.start(note, native)
             return
         self.last_user = text
@@ -1748,12 +1812,17 @@ class Client:
             )
         self.status.set("Review the proposed task. No voice approval.")
 
-    def poll_native(self):
-        native = self.native
-        if problem := native.invalid():
+    def check_native(self):
+        if self.native and (problem := self.native.invalid()):
             effects = self.interrupt()
             self.status.set(problem + (" " + effects if effects else ""))
+            return False
+        return True
+
+    def poll_native(self):
+        if not self.check_native():
             return
+        native = self.native
         if native.delivered:
             return
         if review := native.review:
@@ -1773,8 +1842,7 @@ class Client:
                 start = self.output.index("end-1c")
                 self.write(self.reply)
                 self.output.tag_add("native", start, "end-1c")
-                if native.invalid():
-                    self.cancel_request()
+                if not self.check_native():
                     return
                 self.read_aloud(self.reply, False)
             self.read_aloud("", True)
