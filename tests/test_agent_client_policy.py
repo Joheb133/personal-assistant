@@ -1229,6 +1229,40 @@ def test_approval_deadline_applies_to_submission_not_receipt_delivery():
     }
 
 
+def test_recipient_switch_during_last_grant_check_blocks_delivery():
+    f = Fixture(permission())
+    f.row["title"] = PRIVATE
+    turn = f.turn()
+    polls = []
+
+    def send(request, stopped):
+        if not f.requests:
+            f.requests.append(request)
+            return batch(SEARCH)
+        assert PRIVATE in compact(request.items)
+        count = 0
+
+        def current():
+            nonlocal count
+            count += 1
+            if count == 2:
+                f.recipient = "model/other"
+            return f.grant
+
+        turn.broker.current = current
+        polls.append(stopped())
+        if polls[-1]:
+            raise PilotError("cancelled")
+        f.requests.append(request)
+        return Reply("Too late.")
+
+    f.complete = send
+    result = turn.run()
+    assert polls == [True] and len(f.requests) == 1
+    assert result.status == "cancelled" and not result.answer
+    assert not turn.continuation and not turn.broker.valid()
+
+
 @pytest.mark.parametrize("event", ["stop", "withdraw", "lock", "timeout"])
 def test_last_provider_poll_catches_changes_during_account_lookup(event, monkeypatch):
     f = Fixture(permission())
