@@ -165,16 +165,20 @@ def test_audio_capture_does_not_imply_transcription_or_cloud_export():
     clock = FixtureClock()
     r = Replay(clock=clock, audio_factory=Audio)
     auth = r.start(movie, frames=False, audio=True)
+    assert not r.has_audio(movie)
     clock.now = 101
     assert not r.audio(auth, movie, 100, 101, b"short")
     assert not r.audio(auth, game, 100, 101, bytes(32000))
     assert not r.audio(auth, movie, 100, 101, bytes(32000))
     clock.now += 1
     assert r.audio(auth, movie, 101, 102, bytes(32000))
+    assert r.has_audio(movie) and not r.has_audio(game)
     assert not r.transcript(auth, movie, 100, 101, "line")
     assert not r.select(movie, 101, kind="pcm").ready
+    clock.now += 3
+    assert not r.has_audio(movie)
     r.stop()
-    assert not r.size
+    assert not r.size and not r.has_audio(movie)
 
 
 def test_mixed_process_or_practice_never_arms(monkeypatch):

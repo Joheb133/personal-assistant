@@ -6,249 +6,28 @@ instead and never has access to execute(), device handlers or IDs.
 
 import json
 import re
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from time import monotonic
-from typing import Literal
 from uuid import uuid4
 
-from pydantic import ConfigDict, create_model
-
-from .intents import REVIEWABLE, intent, split_requests
+from .availability import Availability
+from .intents import intent, split_requests
+from .inventory import CAPABILITIES, MEMORY, REVIEWABLE, TEACHING
 from .library import digest
 from .models import now
+from .operations import Capability, Kind, Result, Status
 
-Status = Literal["done", "pending", "unavailable", "failed", "cancelled", "submitted"]
-Kind = Literal[
-    "note",
-    "idea",
-    "project",
-    "interest",
-    "resource",
-    "problem",
-    "quote",
-    "media",
-    "discussion",
-    "question",
-    "goal",
-    "task",
-    "decision",
-    "preference",
-    "progress",
-    "next_action",
-    "blocker",
+__all__ = [
+    "CAPABILITIES",
+    "MEMORY",
+    "TEACHING",
+    "Capability",
+    "Dispatcher",
+    "Kind",
+    "Result",
+    "Status",
 ]
-
-
-@dataclass(frozen=True)
-class Result:
-    name: str
-    status: Status
-    text: str
-    data: dict = field(default_factory=dict)
-
-
-@dataclass(frozen=True)
-class Capability:
-    example: str
-    inputs: type
-    effect: str
-    verify: str
-    clients: tuple = ("desktop", "study")
-    approval: str = "direct request"
-    cancel: str = "before execution"
-    result: type = Result
-
-
-def operation(name, example, effect, verify, **fields):
-    schema = create_model(
-        name, __config__=ConfigDict(extra="forbid", strict=True), **fields
-    )
-    if name in ("Link", "Revise", "Study"):
-        return Capability(
-            example, schema, effect, verify, approval="confirm selected record"
-        )
-    if name in ("Screen", "Media"):
-        return Capability(
-            example,
-            schema,
-            effect,
-            verify,
-            clients=("desktop",),
-            approval="per source and per shared excerpt"
-            if name == "Screen"
-            else "unambiguous playback request",
-            cancel="stop capture and clear evidence"
-            if name == "Screen"
-            else "before playback submission",
-        )
-    return Capability(example, schema, effect, verify)
-
-
-CAPABILITIES = {
-    "help": operation(
-        "Help",
-        "What can you do right now?",
-        "session",
-        "active adapters",
-        all=(bool, False),
-    ),
-    "capture_memory": operation(
-        "Capture",
-        "Save that as a video idea",
-        "write note",
-        "read saved revision",
-        body=(str, ...),
-        kind=(Kind, "note"),
-        offer=(bool, False),
-        locator=(str | None, None),
-        shared=(bool, False),
-    ),
-    "recall": operation(
-        "Recall",
-        "Find my notes about growth",
-        "read vault",
-        "ranked excerpts",
-        query=(str, ...),
-        kind=(Kind | None, None),
-    ),
-    "get_briefing": operation(
-        "Briefing",
-        "Give me a briefing",
-        "read vault and mark offers shown",
-        "current agenda",
-    ),
-    "read_memory": operation("Read", "Read that note", "read vault", "current record"),
-    "recent_activities": operation(
-        "Activities",
-        "Where did we leave off?",
-        "read shared activities",
-        "source and position",
-    ),
-    "revise_memory": operation(
-        "Revise",
-        "Correct that note to … or forget that note",
-        "change last record after confirmation",
-        "revision or removal",
-        action=(Literal["forget", "correct", "defer", "resume"], ...),
-        body=(str | None, None),
-    ),
-    "start_learning": operation(
-        "Study",
-        "Add that to my study agenda",
-        "activate saved topic after confirmation",
-        "linked concept without review",
-    ),
-    "link_project": operation(
-        "Link",
-        "Link that idea to my puzzle project",
-        "link records after confirmation",
-        "read link",
-        query=(str, ...),
-    ),
-    "suggest_experiment": operation(
-        "Experiment",
-        "Suggest an experiment",
-        "read vault and mark offer shown",
-        "evidence",
-        context=(str, ""),
-    ),
-    "record_feedback": operation(
-        "Feedback",
-        "Dismiss that experiment",
-        "update offer",
-        "recorded action",
-        action=(Literal["accepted", "dismissed"], ...),
-    ),
-    "weekly_action": operation(
-        "Weekly",
-        "Remind me next week",
-        "update weekly suggestion",
-        "recorded choice",
-        choice=(Literal["continue", "later", "drop"], ...),
-    ),
-    "read_aloud": operation(
-        "ReadAloud",
-        "Read your answers aloud",
-        "session playback",
-        "enabled setting",
-        enabled=(bool, ...),
-    ),
-    "speech_speed": operation(
-        "Speed",
-        "Speak a little slower",
-        "session speech rate",
-        "rate multiplier",
-        delta=(float, 0.0),
-        speed=(float | None, None),
-    ),
-    "media_control": operation(
-        "Media",
-        "Skip this song",
-        "Windows playback",
-        "player state",
-        command=(
-            Literal[
-                "status", "skip", "play", "pause", "resume", "previous", "catalogue"
-            ],
-            ...,
-        ),
-        target=(str, ""),
-    ),
-    "screen": operation(
-        "Screen",
-        "Watch this window",
-        "selected window, separate sharing approval",
-        "source identity and timestamp",
-        command=(
-            Literal[
-                "identify", "snapshot", "watch", "stop", "inspect", "replay", "listen"
-            ],
-            ...,
-        ),
-        question=(str, ""),
-        ago=(int, 0),
-        audio=(bool, False),
-        transcript=(bool, False),
-        frames=(bool, True),
-    ),
-}
-
-# Native MCP clients use schemas generated from the service methods. Keep the
-# legacy contract unchanged while exposing the same inventory to integrations.
-TEACHING = (
-    "get_learner_context",
-    "get_study_agenda",
-    "search_vault",
-    "read_note",
-    "upsert_concept",
-    "upsert_source",
-    "record_review",
-    "log_session",
-    "reindex_vault",
-)
-MEMORY = (
-    "capture_memory",
-    "get_briefing",
-    "weekly_action",
-    "recent_activities",
-    "update_question",
-    "read_memory",
-    "recall",
-    "revise_memory",
-    "start_learning",
-    "record_feedback",
-    "suggest_connections",
-    "suggest_experiment",
-    "reindex_memories",
-)
-
-HELP_EXTRAS = {
-    "speech": "Repeat the last sentence, resume your answer or read the rest",
-    "tasks": "Ask a side question, think in the background or read the results",
-    "research": "Look up a topic on Wikipedia after reviewing the search",
-    "study": "Bookmark this part or ask a question about the shared lesson",
-}
 
 
 def _article(kind):
@@ -288,84 +67,92 @@ class Dispatcher:
         if self.pending and self.pending[2].get("shared"):
             self.pending = None
 
-    def _reason(self, name):
-        if name in ("screen", "media_control") and (
-            self.client != "desktop" or name not in self.handlers
-        ):
-            return "requires the Windows desktop adapter"
-        if name in self.available and not self.available[name]():
-            return "not enabled in this session"
-        if name == "start_learning" and (
-            not self.focus
-            or not self.focus["ref"].startswith("personal:")
-            or self.focus["kind"] not in ("question", "interest", "resource")
-        ):
-            return "find or save a personal interest, question or resource first"
-        if name == "record_feedback" and not self.offer:
-            return "no current experiment"
-        if name == "weekly_action" and not self.weekly:
-            return "no weekly suggestion"
-        if name in ("read_memory", "link_project", "revise_memory") and not self.focus:
-            return "find or save a note first"
-        return ""
+    def unavailable_reason(self, name):
+        return Availability(self).reason(CAPABILITIES[name])
+
+    def catalogue(self):
+        """Only reviewed desktop suggestions for an otherwise eligible text turn."""
+        return tuple(
+            spec for spec, _, _ in Availability(self).project(proposals_only=True)
+        )
 
     def inventory(self):
         items = []
-        for name, spec in CAPABILITIES.items():
-            reason = self._reason(name)
+        for spec, reason, eligible in Availability(self).project():
+            example = spec.example
+            if spec.name == "read_aloud" and self.read_aloud:
+                example = "Turn off read aloud"
+            if self.client == "study" and spec.study_example:
+                example = spec.study_example
             items.append(
                 {
-                    "name": name,
-                    "example": spec.example,
+                    "id": spec.id,
+                    "version": spec.version,
+                    "name": spec.name,
+                    "owner": spec.owner,
+                    "purpose": spec.purpose,
+                    "example": example,
+                    "manual": spec.manual,
+                    "brief": spec.brief
+                    or (self.read_aloud and spec.name == "speech_speed"),
                     "clients": spec.clients,
+                    "inputs": tuple(spec.inputs.model_fields),
+                    "result_fields": spec.result_fields,
+                    "scope": spec.scope,
                     "effect": spec.effect,
+                    "disclose_effect": spec.disclose_effect,
                     "approval": spec.approval,
                     "cancel": spec.cancel,
                     "verify": spec.verify,
                     "available": not reason,
                     "reason": reason,
+                    "model_eligible": eligible,
                 }
             )
-        for name, example in HELP_EXTRAS.items():
-            if name in self.available:
-                reason = self._reason(name)
-                items.append(
-                    {
-                        "name": name,
-                        "example": example,
-                        "available": not reason,
-                        "reason": reason,
-                    }
-                )
         return items
 
     def describe(self, full=False):
         items = self.inventory()
+        ready = [i for i in items if i["available"]]
+        if not ready:
+            step = items[0]["reason"] if items else "use a supported client"
+            return step[0].upper() + step[1:] + "."
         if full:
-            return "\n".join(
-                i["example"] + ("." if i["available"] else " — " + i["reason"] + ".")
-                for i in items
-            )
-        examples = [
-            i["example"]
-            for i in items
-            if i["available"]
-            and i["name"]
-            in (
-                "capture_memory",
-                "recall",
-                "get_briefing",
-                "screen",
-                "media_control",
-                "study",
-                "speech_speed",
-            )
-        ]
-        return (
-            "Try saying “"
-            + "”, “".join(examples)
-            + "”. Say “list capabilities” for details."
-        )
+            lines = ["Available here"]
+            for item in ready:
+                example = item["example"]
+                if not item["manual"]:
+                    example = f"“{example}”"
+                if item["disclose_effect"]:
+                    example += f" ({item['effect']})"
+                lines.append(f"{item['purpose']} — {example}")
+            steps = {}
+            for item in items:
+                if item["reason"]:
+                    steps.setdefault(item["reason"], []).append(item["purpose"])
+            if steps:
+                lines.append("\nNeeds a step")
+                lines.extend(
+                    ", ".join(names) + " — " + step + "."
+                    for step, names in steps.items()
+                )
+            return "\n".join(lines)
+        examples = [f"“{i['example']}”" for i in ready if i["brief"]]
+        details = "Ask “List capabilities” for details."
+        if not examples:
+            return details
+        prompt = "Type"
+        if any(i["name"] == "listen" for i in ready):
+            prompt = "Type or say"
+            if not Availability(self).check("wake"):
+                prompt = "Type, or say “Hey Jarvis” first. Try"
+        last = examples.pop()
+        options = ", ".join(examples) + " or " + last if examples else last
+        end = "" if last.endswith("?”") else "."
+        return f"{prompt} {options}{end} {details}"
+
+    def cancel_pending(self):
+        self.pending = self.players = self._grant = None
 
     def _confirm(self, name, args, prompt, remaining=()):
         self.pending = (monotonic() + 60, name, args, remaining)
@@ -515,7 +302,11 @@ class Dispatcher:
         if not isinstance(proposal, dict) or set(proposal) != {"name", "args"}:
             raise ValueError
         name = proposal["name"]
-        if name not in REVIEWABLE:
+        if (
+            self.client != "desktop"
+            or name not in REVIEWABLE
+            or self.unavailable_reason(name)
+        ):
             raise ValueError
         raw = proposal["args"]
         if not isinstance(raw, dict):
@@ -568,6 +359,8 @@ class Dispatcher:
                 "recent_activities": "Check our recent activities?",
                 "suggest_experiment": "Look for an experiment in your notes?",
             }[name]
+            if CAPABILITIES[name].disclose_effect:
+                prompt += " This " + CAPABILITIES[name].effect + "."
         return name, args, prompt
 
     def _rate(self, args):
@@ -594,9 +387,14 @@ class Dispatcher:
 
     def _execute_request(self, name, args, confirmed, event_id, stopped):
         if isinstance(name, str) and name in CAPABILITIES:
-            reason = self._reason(name)
-            if reason:
-                return Result(name, "unavailable", reason.capitalize() + ".")
+            reason = self.unavailable_reason(name)
+            muting = (
+                name == "read_aloud"
+                and isinstance(args, dict)
+                and args.get("enabled") is False
+            )
+            if reason and not (muting and self.client in CAPABILITIES[name].clients):
+                return Result(name, "unavailable", reason[0].upper() + reason[1:] + ".")
         else:
             return Result("help", "unavailable", "That operation isn't available.")
         if stopped and stopped.is_set():
