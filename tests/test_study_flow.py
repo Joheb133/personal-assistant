@@ -38,6 +38,40 @@ def lesson(tmp_path):
     library.close()
 
 
+@pytest.mark.parametrize(
+    "hello", [None, {}, {"reviewAck": False}, {"reviewAck": "yes"}]
+)
+def test_study_native_host_rejects_an_older_panel_before_opening(tmp_path, hello):
+    sent = []
+    host = Host(
+        MemoryService(tmp_path / "vault", tmp_path / "test.db", {}), sent.append
+    )
+    if hello is not None:
+        host.queue.put({"op": "hello", **hello})
+    host.queue.put({"op": "open", "source": SOURCE, "planAware": True, "archive": True})
+    host.queue.put({"op": "disconnect"})
+    with patch("brain.course_host.Activity") as activity:
+        host.run()
+    activity.assert_not_called()
+    assert host.activity is None
+    assert len(sent) == 1 and sent[0]["op"] == "ended"
+    assert "reload" in sent[0]["text"].lower()
+
+
+def test_study_native_handshake_precedes_the_invitation(tmp_path):
+    sent = []
+    host = Host(
+        MemoryService(tmp_path / "vault", tmp_path / "test.db", {}), sent.append
+    )
+    host.queue.put({"op": "hello", "reviewAck": True})
+    host.queue.put({"op": "open", "source": SOURCE, "planAware": True})
+    host.queue.put({"op": "disconnect"})
+    host.run()
+    assert sent[0] == {"op": "hello", "reviewAck": True}
+    assert sent[1]["op"] == "ready" and sent[1]["reviewAck"] is True
+    assert sent[1]["coordination"] is True and sent[1]["session"]
+
+
 def test_followup_interrupts_without_repeating_cue_and_video_rearms(lesson):
     h, send, _sent, _ = lesson
     tag = h.listener.stop = Event()

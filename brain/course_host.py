@@ -372,7 +372,7 @@ class Host:
 
     def claim_submission(self, event):
         if "id" not in event:
-            # Older clients may ask questions, but can't identify a preview.
+            # Direct in-process questions cannot claim a pending preview.
             self.retire_submission()
             return True
         turn = self.submission
@@ -863,6 +863,9 @@ class Host:
     def dispatch(self, event):
         op = event["op"]
         a = self.activity
+        if op == "hello" and not a:
+            self.send({"op": "hello", "reviewAck": True})
+            return
         if op == "open":
             if self.cloud and not event.get("planAware"):
                 raise ValueError(
@@ -1274,6 +1277,9 @@ class Host:
             self.send({"op": "ended", "text": "Stopped · progress saved"})
 
     def run(self):
+        # A native panel must negotiate before opening a source. Opening an
+        # activity already writes a checkpoint, even without any questions.
+        awaiting_panel = self.activity is None
         try:
             while True:
                 if message := self.exchange.poll():
@@ -1290,6 +1296,16 @@ class Host:
                     continue
                 if event["op"] == "disconnect":
                     break
+                if awaiting_panel:
+                    if event["op"] != "hello" or event.get("reviewAck") is not True:
+                        self.send(
+                            {
+                                "op": "ended",
+                                "text": "Reload the Study Along extension and start a fresh invitation.",
+                            }
+                        )
+                        break
+                    awaiting_panel = False
                 if not event["op"].startswith("_"):
                     self.last_message = time.monotonic()
                 try:

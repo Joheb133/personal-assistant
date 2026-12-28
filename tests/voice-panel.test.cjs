@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
-function panel(planModel = null, capabilities = {}, { kind = "video", invite } = {}) {
+function beforeFollow({ kind = "video", invite } = {}) {
   let command;
   const elements = new Map();
   const timers = new Map();
@@ -28,8 +28,8 @@ function panel(planModel = null, capabilities = {}, { kind = "video", invite } =
     const p = {
       log,
       postMessage: (m) => log.push(m),
-      disconnect() {},
-      onDisconnect: { addListener() {} },
+      disconnect() { p.disconnected = true; },
+      onDisconnect: { addListener(fn) { p.drop = fn; } },
       onMessage: {
         addListener(fn) {
           p.receive = fn;
@@ -69,17 +69,28 @@ function panel(planModel = null, capabilities = {}, { kind = "video", invite } =
   );
   source.receive({ op: "source", source: { kind, title: "Test" } });
   invite?.(get);
-  get("follow").onclick();
-  host.receive({
-    op: "ready",
-    planModel,
-    reviewAck: true,
-    ...capabilities,
-    session: "active",
-    bookmarks: [],
-    questions: [],
-  });
   return { host, source, get, timers, command, document };
+}
+
+const hello = { op: "hello", reviewAck: true };
+function ready(overrides = {}) {
+  return {
+    op: "ready", coordination: true, reviewAck: true,
+    session: "active", bookmarks: [], questions: [], ...overrides,
+  };
+}
+function panel(planModel = null, capabilities = {}, options) {
+  const view = beforeFollow(options);
+  view.get("follow").onclick();
+  view.host.receive(hello);
+  view.host.receive(ready({ planModel, ...capabilities }));
+  return view;
+}
+
+function ordinaryReply(host) {
+  const turn = host.log.at(-1);
+  assert.equal(turn.action, "interpret");
+  host.receive({ op: "ordinary", id: turn.id });
 }
 
 function arm({ host, get }, mode = "chat") {
@@ -228,6 +239,7 @@ test("the invitation keeps player audio, archival and pasted passages separate",
     assert.ok(!JSON.stringify([opening, start]).includes("Near the start"));
     get("question").value = "Explain this.";
     get("ask").onclick();
+    ordinaryReply(host);
     const request = source.log.at(-1).request;
     source.receive({ op: "evidence", epoch: 0, request });
     assert.match(host.log.at(-1).passage, /Near the start/);
@@ -342,6 +354,7 @@ test("ChatGPT starts text only and an explicit frame lasts one turn", () => {
   get("evidence").value = "current";
   get("question").value = "What colour is this?";
   get("ask").onclick();
+  ordinaryReply(host);
   const request = source.log.at(-1).request;
   assert.equal(get("evidence").value, "text");
   source.receive({ op: "evidence", epoch: 0, request, image: "image" });
@@ -350,6 +363,7 @@ test("ChatGPT starts text only and an explicit frame lasts one turn", () => {
   assert.equal(get("answer").textContent, "Red.");
   get("question").value = "Explain.";
   get("ask").onclick();
+  ordinaryReply(host);
   assert.equal(source.log.at(-1).textOnly, true);
 });
 
@@ -382,6 +396,7 @@ test("review keeps the original moment and submits the edited voice question exa
   get("heardText").value = "Why backpropagation?";
   get("submitHeard").onclick();
   get("submitHeard").onclick();
+  ordinaryReply(host);
   const { request } = source.log.at(-1);
   source.receive(sample);
   source.receive({ op: "evidence", epoch: 0, request });
@@ -414,6 +429,7 @@ test("discard, seek, playback and a late position update never move a reviewed q
     if (action === "seek") source.receive({ op: "seeking" });
     if (action === "play") source.receive({ ...sample, playing: true });
     get("submitHeard").onclick();
+    if (action === "late") ordinaryReply(host);
     const request = source.log.at(-1)?.request;
     if (action === "late") source.receive({ ...sample, at: 27.01 });
     source.receive({ op: "evidence", epoch: 0, request });
@@ -481,7 +497,10 @@ test("local spelling suggestions are opt-in, updated on seek and cleared on stop
 test("spoken detours, returns and experiment feedback route to the right action", () => {
   const { host, source, get } = panel();
   const start = arm({ host, get }, "wake");
-  const say = (text) => start()(text);
+  const say = (text) => {
+    start()(text);
+    ordinaryReply(host);
+  };
   say("Hang on. What is a derivative?");
   const { request } = source.log.at(-1);
   source.receive({ op: "evidence", epoch: 0, request });
@@ -511,6 +530,7 @@ test("Later survives a panel update until the learner requests a recap", () => {
   host.receive({ op: "point", point });
   assert.equal(get("point").hidden, true);
   say({ host, get }, "Where were we?", "wake");
+  ordinaryReply(host);
   assert.equal(get("point").hidden, false);
 });
 
@@ -529,6 +549,7 @@ test("open microphone requires a choice, pauses on speech and stops on interrupt
   assert.equal(source.log.at(-1).action, "pause");
   get("question").value = "A draft bookmark";
   heard("Why did he do that?");
+  ordinaryReply(host);
   assert.equal(get("question").value, "A draft bookmark");
   const evidence = source.log.at(-1);
   assert.equal(evidence.op, "evidence");
@@ -942,15 +963,85 @@ test("a hidden preview is acknowledged only if it is still current when shown", 
   }
 });
 
-test("a host without display acknowledgements cannot obtain a decision token", () => {
-  for (const spoken of [false, true]) {
-    const view = panel(null, { coordination: true, reviewAck: undefined });
-    showDeletion(view);
-    assert.ok(!view.host.log.some((m) => m.op === "review_shown"));
-    if (spoken) say(view, "Yes");
-    else submit(view, "Yes");
-    assert.ok(!view.host.log.at(-1).review);
+function tryWhileDisconnected(view) {
+  const { host, get, source, command } = view;
+  const before = host.log.length;
+  get("evidence").value = "current";
+  submit(view, "Forget that note");
+  get("cancel").onclick();
+  submit(view, "Yes");
+  get("play").onclick();
+  command("ask", { id: 1 });
+  source.receive({ op: "sample", epoch: 0, at: 27, caption: "Private caption" });
+  assert.equal(host.log.length, before);
+  assert.deepEqual(source.log, []);
+  assert.notEqual(get("input").hidden, false);
+}
+
+test("no source, evidence, command or audio can leave before the compatibility check", () => {
+  for (const failure of [
+    { op: "error", text: "Start following first" }, // older native host
+    { op: "ready", session: "legacy" }, ready(),
+    { op: "hello" }, { op: "hello", reviewAck: "true" },
+    "disconnected", "timeout",
+  ]) {
+    const view = beforeFollow();
+    const { host, source, get, timers } = view;
+    get("archive").checked = get("audio").checked = true;
+    get("paste").value = "0:00 Private passage";
+    get("paste").oninput();
+    tryWhileDisconnected(view);
+    get("follow").onclick();
+    tryWhileDisconnected(view);
+    assert.deepEqual(host.log.map((msg) => ({ ...msg })), [hello]);
+    if (failure === "disconnected") host.drop();
+    else if (failure === "timeout") for (const expire of timers.values()) expire();
+    else host.receive(failure);
+    assert.equal(source.disconnected, true);
+    assert.equal(get("signal").textContent, "Capture off");
+    assert.equal(get("paste").value, "");
+    assert.equal(get("input").hidden, true);
+    const reason = get("status").textContent;
+    assert.match(reason, /reload.*extension/i);
+    assert.match(reason, /invitation/i);
+    host.receive(hello);
+    host.receive(ready());
+    host.receive({ op: "error", text: "Late error" });
+    host.drop();
+    get("follow").onclick();
+    tryWhileDisconnected(view);
+    assert.equal(get("status").textContent, reason);
+    assert.deepEqual(host.log.map((msg) => ({ ...msg })), [hello]);
   }
+});
+
+test("a greeting alone cannot start capture or accept an unverified session", () => {
+  for (const missing of [
+    { reviewAck: undefined }, { reviewAck: 1 }, { coordination: false }, { session: "" },
+    { bookmarks: null }, { questions: undefined },
+  ]) {
+    const view = beforeFollow();
+    const { host, get } = view;
+    get("follow").onclick();
+    host.receive(hello);
+    assert.deepEqual(host.log.map((msg) => msg.op), ["hello", "open"]);
+    tryWhileDisconnected(view);
+    host.receive(ready(missing));
+    assert.equal(host.disconnected, true);
+    assert.match(get("status").textContent, /reload.*extension/i);
+    tryWhileDisconnected(view);
+  }
+});
+
+test("late greetings cannot replace the active invitation or start capture twice", () => {
+  const view = panel();
+  const { host, get, source } = view;
+  get("follow").onclick();
+  host.receive(hello);
+  host.receive(ready({ session: "replacement" }));
+  assert.deepEqual(host.log.map((msg) => msg.op), ["hello", "open"]);
+  assert.deepEqual(source.log.map((msg) => msg.op), ["start"]);
+  assert.equal(submit(view, "List capabilities").session, "active");
 });
 
 test("speech can only confirm a preview visible from onset to submission", () => {
