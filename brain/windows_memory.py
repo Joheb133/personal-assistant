@@ -7,7 +7,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from sys import platform
 
-from .agent_policy import Scope
+from .agent_policy import ReadInterrupted, Scope
 from .agent_types import PilotError
 from .inventory import OBSERVATIONS, TOOLS
 from .memory_snapshot import LIMITS, NAME, WORKING_SET, valid_bytes, valid_name
@@ -212,8 +212,7 @@ class MemoryAdapter:
             if self.active() != scope:
                 raise PilotError("revoked")
             if stopped():
-                # The broker distinguishes withdrawal from an active timeout.
-                raise RuntimeError("Observation stopped")
+                raise ReadInterrupted()
 
         check()
         api = self._load()
