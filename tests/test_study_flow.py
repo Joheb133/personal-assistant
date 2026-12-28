@@ -38,6 +38,40 @@ def lesson(tmp_path):
     library.close()
 
 
+@pytest.mark.parametrize(
+    "hello", [None, {}, {"reviewAck": False}, {"reviewAck": "yes"}]
+)
+def test_study_native_host_rejects_an_older_panel_before_opening(tmp_path, hello):
+    sent = []
+    host = Host(
+        MemoryService(tmp_path / "vault", tmp_path / "test.db", {}), sent.append
+    )
+    if hello is not None:
+        host.queue.put({"op": "hello", **hello})
+    host.queue.put({"op": "open", "source": SOURCE, "planAware": True, "archive": True})
+    host.queue.put({"op": "disconnect"})
+    with patch("brain.course_host.Activity") as activity:
+        host.run()
+    activity.assert_not_called()
+    assert host.activity is None
+    assert len(sent) == 1 and sent[0]["op"] == "ended"
+    assert "reload" in sent[0]["text"].lower()
+
+
+def test_study_native_handshake_precedes_the_invitation(tmp_path):
+    sent = []
+    host = Host(
+        MemoryService(tmp_path / "vault", tmp_path / "test.db", {}), sent.append
+    )
+    host.queue.put({"op": "hello", "reviewAck": True})
+    host.queue.put({"op": "open", "source": SOURCE, "planAware": True})
+    host.queue.put({"op": "disconnect"})
+    host.run()
+    assert sent[0] == {"op": "hello", "reviewAck": True}
+    assert sent[1]["op"] == "ready" and sent[1]["reviewAck"] is True
+    assert sent[1]["coordination"] is True and sent[1]["session"]
+
+
 def test_followup_interrupts_without_repeating_cue_and_video_rearms(lesson):
     h, send, _sent, _ = lesson
     tag = h.listener.stop = Event()
@@ -141,6 +175,63 @@ def test_study_queued_speech_cannot_cross_onsets_in_one_listener(lesson):
     host.dispatch(next_onset)
     host.dispatch(current)
     assert len(sent) == after
+
+
+def _deliver_buffered_speech(host, captured_at, text):
+    listener = host.listener
+    # The detector only exposes the capture timestamp during its onset callback.
+    with patch.object(listener, "onset_at", captured_at, create=True):
+        listener.emit(listener.stop, "onset", "")
+    listener.emit(listener.stop, "decoding", "")
+    listener.emit(listener.stop, "voice", text)
+    while not host.queue.empty():
+        host.dispatch(host.queue.get_nowait())
+
+
+@pytest.mark.parametrize("replacement", ["cancel", "bookmark", "question", "seek"])
+def test_study_buffered_speech_cannot_overtake_a_replacing_command(lesson, replacement):
+    host, send, sent, generate = lesson
+    host.listener.stop = Event()
+    host.mic_mode = "chat"
+    host.preload = False
+    with patch("brain.course_host.time") as clock:
+        clock.monotonic.return_value = 10.0
+        if replacement == "bookmark":
+            send("bookmark", label="New choice", commandId=3)
+        elif replacement == "question":
+            send(
+                "coordinate",
+                action="interpret",
+                query="List capabilities",
+                epoch=0,
+                id=1,
+                commandId=3,
+            )
+        elif replacement == "seek":
+            send("sample", seq=2, epoch=1, at=240, rate=1)
+        else:
+            send("cancel", tasks=True, commandId=3)
+        clock.monotonic.return_value = 12.0
+        before = len(sent), host.turn, host.submission
+        _deliver_buffered_speech(host, 9.5, "Save a note: before cancel")
+        assert (len(sent), host.turn, host.submission) == before
+        _deliver_buffered_speech(host, 11.5, "Stop listening.")
+        assert sent[-1]["key"] == "voice" and sent[-1]["text"] == "Stop listening."
+    generate.assert_not_called()
+
+
+def test_study_capture_gap_ends_single_dictation_without_forwarding(lesson):
+    host, send, sent, generate = lesson
+    with patch.object(host.listener, "start"):
+        send("dictate", commandId=1)
+    tag = host.listener.stop = Event()
+    before = len(sent)
+    _deliver_buffered_speech(host, float("-inf"), "Save a note: stale audio")
+    assert tag.is_set() and host.mic_mode == "off"
+    assert len(sent) == before + 1 and sent[-1]["key"] == "failed"
+    assert sent[-1]["utterance"] == 0 and sent[-1]["mode"] == "off"
+    assert "stale audio" not in str(sent)
+    generate.assert_not_called()
 
 
 def test_shared_lesson_conversation_actions_are_local(lesson):
@@ -248,6 +339,75 @@ def test_study_speech_needs_a_displayed_review_at_queue_time(
     if onset == "shown":
         assert sent[-1]["text"] == "Deleted the note."
         assert host.actions.focus is None
+    else:
+        assert "No pending action" in sent[-1]["text"]
+        assert host.lib.read_memory(ref)["body"].strip() == "Keep this"
+    assert not host.actions.pending
+    generate.assert_not_called()
+
+
+@pytest.mark.parametrize("review_speech", [False, True])
+@pytest.mark.parametrize("captured_at", [19.9, 20.0, 20.1, 21.1])
+def test_study_buffered_approval_requires_capture_after_the_first_receipt(
+    lesson, captured_at, review_speech
+):
+    host, send, sent, generate = lesson
+    host.listener.stop = Event()
+    host.mic_mode = "chat"
+    host.preload = False
+    with patch("brain.course_host.time") as clock:
+        clock.monotonic.return_value = 19.0
+        send("ask", epoch=0, question="Save a note: Keep this")
+        ref = host.actions.focus["ref"]
+        _panel_ask(send, sent, "Forget that note", display=False)
+        review = sent[-1]["review"]
+        send("review_shown", epoch=0, review="earlier")
+        clock.monotonic.return_value = 20.0
+        send("review_shown", epoch=0, review=review)
+        clock.monotonic.return_value = 21.0
+        send("review_shown", epoch=0, review=review)  # Duplicate after fresh speech.
+        send("sample", seq=2, epoch=0, at=27, rate=1)
+        clock.monotonic.return_value = 22.0
+        _deliver_buffered_speech(host, captured_at, "Yes")
+    start, _, voice = sent[-3:]
+    assert start["key"] == "onset" and voice["text"] == "Yes"
+    assert start["review"] == (review if captured_at > 20.0 else None)
+    if review_speech:
+        with patch.object(host.listener, "start"):
+            send("mic_mode", mode="off")
+    decision = "Yes, please!" if review_speech else voice["text"]
+    _panel_ask(send, sent, decision, review=start["review"], local=True)
+    if captured_at > 20.0:
+        assert sent[-1]["text"] == "Deleted the note."
+    else:
+        assert "No pending action" in sent[-1]["text"]
+        assert host.lib.read_memory(ref)["body"].strip() == "Keep this"
+    assert not host.actions.pending
+    generate.assert_not_called()
+
+
+def test_study_buffered_audio_requires_display_before_capture(lesson, captured_yes):
+    host, send, sent, generate = lesson
+    host.mic_mode = "chat"
+    host.preload = False
+    send("ask", epoch=0, question="Save a note: Keep this")
+    ref = host.actions.focus["ref"]
+    _panel_ask(send, sent, "Forget that note", display=False)
+    review = sent[-1]["review"]
+
+    def display():
+        send("review_shown", epoch=0, review=review)
+
+    fresh = captured_yes(host.listener, display)
+    while not host.queue.empty():
+        host.dispatch(host.queue.get_nowait())
+    events = {m["key"]: m for m in sent if m.get("op") == "mic"}
+    assert events["voice"]["text"] == "Yes."
+    identity = events["onset"]["review"]
+    assert identity == (review if fresh else None)
+    _panel_ask(send, sent, events["voice"]["text"], review=identity, local=True)
+    if fresh:
+        assert sent[-1]["text"] == "Deleted the note."
     else:
         assert "No pending action" in sent[-1]["text"]
         assert host.lib.read_memory(ref)["body"].strip() == "Keep this"

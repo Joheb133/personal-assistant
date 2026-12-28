@@ -632,6 +632,26 @@ def test_player_draft_stays_local_after_native_replacement(
     )
 
 
+def test_buffered_player_choice_does_not_cross_a_native_preview(ui):
+    ui.actions.players = PlayerChoice(time.monotonic() + 30, "pause", ("Second",))
+    ui.display_review()
+    ui.root.update_idletasks()
+    ui.mode.current(2)
+    tag = ui.listener.stop = Event()
+    captured = time.monotonic()
+    fixture = native_preview(ui)
+    old = ui.native
+    ui.listener.onset_at = captured
+    ui.listener.emit(tag, "onset", "")
+    ui.listener.onset_at = None
+    ui.listener.emit(tag, "decoding", "")
+    ui.listener.emit(tag, "voice", "Second.")
+    ui.tick()
+    assert old.turn.stopped.is_set() and not ui.current_review()
+    assert not ui.native and not ui.chat.sent and not fixture.invoked
+    assert len(fixture.sent) == ui.chat.budget.requests == 1
+
+
 @pytest.mark.parametrize("words", ["Save once.", "Could you cancel background task?"])
 def test_one_shot_dictation_releases_mic_when_a_control_ends_native_review(ui, words):
     fixture = native_preview(ui)

@@ -10,7 +10,9 @@ Watch or read normally. The assistant follows one invited source, keeps your pla
 4. Choose **Bookmark** to keep a particular explanation. Text in the question box becomes the label. Choose **Stop** or press Escape in the panel when finished. Returning to the page never starts capture by itself. Invite the assistant again and choose **Return there**.
 5. For a wiki or article, use the same invitation. Highlight a sentence in the article to focus the question. With no selection the assistant uses visible paragraphs and the nearest section heading. **Return there** needs a section ID. A detected revision change prompts you to check the section again.
 
-If the keys are taken, use the panel buttons or assign shortcuts at `chrome://extensions/shortcuts` or `edge://extensions/shortcuts`. Reload the unpacked extension and refresh the source page after updating the browser code.
+If the keys are taken, use the panel buttons or assign shortcuts at `chrome://extensions/shortcuts` or `edge://extensions/shortcuts`.
+
+Use the extension and [local host](#setup-and-removal) from the same checkout. If the versions are incompatible, capture stays off. Update the host, reload the unpacked extension, refresh the source page and start a fresh invitation.
 
 ## Talking while watching
 
@@ -22,9 +24,9 @@ Choose **Hey Jarvis** for a course. Say the wake phrase, wait for the player to 
 
 **Review speech before sending** pauses the microphone after recognition and shows an editable draft. **Send** submits it once. **Discard** clears it. Moving to a different moment discards a pending correction. Re-enable the mic when ready. With review off, recognized questions go straight to discussion and the temporary “I heard” line clears after eight seconds.
 
-Interrupting, switching the microphone or submitting another request discards any speech still being recognized. Restarting the microphone immediately cannot bring that speech back. Confirmations require matching versions of the extension and local host. After updating Study Along, reload the extension and start a fresh invitation.
+Interrupting, switching the microphone or submitting another request discards any speech still being recognized, including buffered audio. Restarting the microphone immediately cannot bring that speech back.
 
-Wait for the approval prompt to appear before you start speaking. Speech that started earlier cannot approve it, even if you edit the transcript. “Yes”, “No” and “Cancel” work without a frame and stay on this device. A different question or action, even a recap or a request that fails to find a frame, cancels the approval. Ask for the action again to get a new prompt.
+Wait for the approval prompt to appear before you start speaking. Earlier speech cannot approve it, even if recognition finishes later or you edit the transcript. “Yes”, “No” and “Cancel” work without a frame and stay on this device. A different question or action, even a recap or a request that fails to find a frame, cancels the approval. Ask for the action again to get a new prompt.
 
 The buttons below the answer control speech. Try **Pause speech**, **Resume**, **Restart** or **Repeat last**. Say “Resume speech” to continue the reply or “Resume” to play the video. Replaying a sentence uses the current session’s text and creates no new lesson question. **Audio settings** shares the pause length with the desktop. [Speech controls and timing](LIVE.md#speech-controls)
 
@@ -70,7 +72,7 @@ Matching uses links, distinctive shared words and a small set of cross-topic rul
 ## What runs and what stays
 
 - On a video invitation, **Use player audio when captions are missing** starts checked. **Keep a searchable transcript of this session** starts unchecked. Review each choice before **Follow along**. Pasting timed lines is separate, and the paste stays out of the searchable transcript.
-- The toolbar action uses the browser's [active tab grant](https://developer.chrome.com/docs/extensions/develop/concepts/activeTab) to identify the source. **Follow along** starts a [native messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging) process. The extension requests no blanket website access. It never records the whole desktop or mixes computer audio into the lesson.
+- The toolbar action uses the browser's [active tab grant](https://developer.chrome.com/docs/extensions/develop/concepts/activeTab) to identify the source. **Follow along** starts a [native messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging) process. The panel checks that the host can match approvals to displayed prompts before sending the source title or address. The extension requests no blanket website access. It never records the whole desktop or mixes computer audio into the lesson.
 - A player clock drives the timeline. While following, the extension can retain up to eight changed frames for 45 seconds. Raw frames and player audio stay transient. With captions missing and audio enabled, local Whisper runs on CPU in roughly eight-second chunks, flushing on pause. Some players require pressing Play on the page. A seek drops pending context from the old timeline.
 - [Assistant Models](LIVE.md#chatgpt-plan) selects ChatGPT or local discussion for new sessions. In ChatGPT mode, submitted questions send recent discussion, lesson excerpts, previous questions, topic hints and position to OpenAI. Frames require an explicit choice under **More options** for each turn. In local mode the conversational model starts on demand. The local runtime uses Qwen3 8B for text and Qwen3-VL 2B for visual questions. Automatic selection uses wording and available evidence. Override it under **More options**. The panel shows which inputs were supplied. A local model can misinterpret them. The default microphone uses local English Whisper. **Read aloud** streams sentences through local Kokoro. See [voice modes](LIVE.md) for microphone behaviour and measurements.
 - The host keeps up to 240 recent cues covering at most five minutes of advancing media, with up to 150 seconds of relevant text per question. It keeps recent dialogue, five-minute keyword hints and time ranges actually played. Hints are approximate. They do not establish understanding.
