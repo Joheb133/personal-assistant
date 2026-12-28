@@ -218,13 +218,15 @@ class Turn:
             raise PilotError("turn_order")
         stopped = self.stopped if self.broker.pilot else self._provider_stopped
         outcome = self.broker.dispatch(call, stopped)
-        # A late unknown effect ends the exchange without forwarding any data.
-        # _run still checks revocation and stop before returning a partial answer.
-        if self.broker.pilot or outcome.status != "unknown":
+        if self.broker.pilot:
             self.check()
+        # Record the broker's local status even if stop arrives between
+        # verification and delivery. Never forward a late result.
         self.outcomes.append(outcome.status)
         if outcome.status == "unknown":
             raise PilotError("unknown_effect")
+        if not self.broker.pilot:
+            self.check()
         output = outcome.output()
         self.continuation.append(
             {"type": "function_call_output", "call_id": call.call_id, "output": output}

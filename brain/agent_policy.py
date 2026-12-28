@@ -344,6 +344,10 @@ class Scope:
         )
 
 
+def _finite_time(value):
+    return type(value) in (float, int) and isfinite(value)
+
+
 @dataclass(frozen=True, kw_only=True, repr=False)
 class ContextPermission:
     """Exact ordered projections approved by the issuer, bound to one submission."""
@@ -352,6 +356,7 @@ class ContextPermission:
     prompt_digest: str
     item_digests: tuple[str, ...]
     reuse: Literal["once", "turn"] = "once"
+    expires: float | None = None
 
     def matches(self, scope, prompt_digest):
         return (
@@ -360,6 +365,7 @@ class ContextPermission:
             and bool(scope.context_sources)
             and self.prompt_digest == prompt_digest
             and self.reuse in ("once", "turn")
+            and (self.expires is None or _finite_time(self.expires))
             and type(self.item_digests) is tuple
             and 0 < len(self.item_digests) <= 6
             and all(type(d) is str for d in self.item_digests)
@@ -456,14 +462,21 @@ class ClientGrant:
             object.__setattr__(self, "_issued_to", ref(self))
         digest = _digest(prompt) if type(prompt) is str and prompt.strip() else None
         object.__setattr__(self, "prompt_digest", digest)
+        # All existing checks, including provider polls and approval deadlines,
+        # must stop at the first expiry. Invalid times still fail claim().
+        if (
+            type(self.context) is ContextPermission
+            and _finite_time(self.context.expires)
+            and _finite_time(self.expires)
+        ):
+            object.__setattr__(self, "expires", min(self.expires, self.context.expires))
 
     def claim(self):
         return (
             self._issued_to() is self
             and type(self.scope) is Scope
             and self.scope.supported()
-            and type(self.expires) in (float, int)
-            and isfinite(self.expires)
+            and _finite_time(self.expires)
             and type(self.permissions) is tuple
             and all(type(p) is Permission for p in self.permissions)
             and len({p.fingerprint for p in self.permissions}) == len(self.permissions)
@@ -747,13 +760,18 @@ class ClientBroker(Broker):
             ):
                 raise PilotError("turn_order")
             outcome, permission = self._dispatch(call, stopped, local)
+            if outcome.status == "verified" and (stopped() or not self.valid()):
+                outcome = Outcome("unknown", {})
             if outcome.status == "unknown":
                 # This terminal status contains no evidence. Report it even if
                 # the operation ran out of time while awaiting acknowledgement.
                 self._unknown_effect = True
                 self._refs.clear()
                 return outcome
-            self._check(stopped)
+            if outcome.status == "verified":
+                self.writes += 1
+            else:
+                self._check(stopped)
             if replay:
                 output = {
                     "type": "function_call_output",
@@ -835,7 +853,13 @@ class ClientBroker(Broker):
                 fields,
                 interrupted,
             )
-            self._check(stopped)
+            # A returned receipt can follow persistence. Once the turn has
+            # stopped we cannot use it, or assume the write never happened.
+            if tool.review:
+                if stopped() or not self.valid():
+                    return Outcome("unknown", {}), p
+            else:
+                self._check(stopped)
             result = self._project(tool, args, data, fields, local)
         except Exception as error:  # noqa: BLE001 - never disclose adapter diagnostics
             if isinstance(error, PilotError) and str(error) in ("cancelled", "revoked"):
@@ -843,8 +867,6 @@ class ClientBroker(Broker):
             return Outcome("unknown" if tool.review else "unavailable", {}), p
         finally:
             active = False
-        if tool.review:
-            self.writes += 1
         return Outcome("verified" if tool.review else "ok", result), p
 
     def before_send(self, provider, request: Request) -> Request:

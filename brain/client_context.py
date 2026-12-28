@@ -1,8 +1,9 @@
 """Local selection for an opt-in standalone submission. No provider or storage access."""
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import UTC, datetime
+from time import monotonic
 from typing import Literal
 
 from .agent_policy import ContextPermission, ContextSource, Scope, _digest, compact
@@ -80,6 +81,7 @@ class Selection:
     scope: Scope
     prompt_digest: str
     contents: tuple[str, ...]
+    expires: float | None = None
 
     def items(self):
         return tuple({"role": "user", "content": text} for text in self.contents)
@@ -91,6 +93,7 @@ class Selection:
                 prompt_digest=self.prompt_digest,
                 item_digests=tuple(_digest(item) for item in self.items()),
                 reuse=reuse,
+                expires=self.expires,
             )
 
 
@@ -116,20 +119,18 @@ def _eligible(scope, records, now, idle_seconds):
     current = {s.ref: s for s in scope.context_sources}
     if not current:
         return
-    seen = set()
-    # Supersession precedes disclosure. A withheld correction must not resurrect
-    # an earlier claim. A stable key links the claim and any dependent copies.
     candidates = []
     for r in records:
-        if r.origin != origin or r.at.utcoffset() is None or r.at > now:
+        if r.origin != origin or r.at.utcoffset() is None:
+            continue
+        # Local datetimes sharing a time zone can compare equal across a clock
+        # change. Use instants for both the age checks and all subsequent ranking.
+        if r.at.tzinfo is not UTC:
+            r = replace(r, at=r.at.astimezone(UTC))
+        if r.at > now:
             continue
         if r.speaker not in ("assistant", "user", "source") or (
             r.kind in ("preference", "correction") and r.speaker != "user"
-        ):
-            continue
-        if (r.activation or r.kind == "exchange") and (
-            r.activation != scope.activation
-            or (now - r.at).total_seconds() >= idle_seconds
         ):
             continue
         live = current.get(r.source.ref)
@@ -137,11 +138,19 @@ def _eligible(scope, records, now, idle_seconds):
             continue
         candidates.append(r)
     candidates.sort(key=lambda x: (x.kind == "correction", x.at), reverse=True)
+    corrected = set()
     for r in candidates:
-        if r.key:
-            if r.key in seen:
-                continue
-            seen.add(r.key)
+        # The latest user correction invalidates the claim and dependent copies
+        # even when the correction itself can no longer be shared.
+        if r.key in corrected:
+            continue
+        if r.kind == "correction" and r.key:
+            corrected.add(r.key)
+        if (r.activation or r.kind == "exchange") and (
+            r.activation != scope.activation
+            or (now - r.at).total_seconds() >= idle_seconds
+        ):
+            continue
         if r.kind == "summary" and not r.dependencies:
             continue
         if not all(_permitted(s, current) for s in (r.source, *r.dependencies)):
@@ -157,14 +166,14 @@ def _eligible(scope, records, now, idle_seconds):
             yield r
 
 
-def _recall(eligible, prompt, reference):
+def _recall(eligible, prompt, source_ref):
     terms = set(_terms(prompt))
     hits = []
     for entry in eligible:
         if entry.kind not in ("evidence", "summary", "correction", "question"):
             continue
-        if reference:
-            if reference == entry.source.ref:
+        if source_ref is not None:
+            if source_ref == entry.source.ref:
                 hits.append((1, entry))
         elif score := len(terms.intersection(_terms(entry.text))):
             hits.append((score, entry))
@@ -172,15 +181,16 @@ def _recall(eligible, prompt, reference):
         key=lambda hit: (hit[1].kind == "correction", hit[0], hit[1].at),
         reverse=True,
     )
-    return [(r, "reference" if reference else "matching words") for _, r in hits]
+    return [(r, "reference" if source_ref else "matching words") for _, r in hits]
 
 
-def _checkpoints(scope, alternatives, records, reference, now, idle_seconds):
+def _checkpoints(scope, alternatives, records, task_ref, source_ref, now, idle_seconds):
     live = [
         s
         for s in (scope, *alternatives)
         if s.supported()
         and s.context_sources
+        and (task_ref is None or s.task == task_ref)
         and (s.client, s.owner, s.recipient, s.submission)
         == (scope.client, scope.owner, scope.recipient, scope.submission)
     ]
@@ -191,7 +201,7 @@ def _checkpoints(scope, alternatives, records, reference, now, idle_seconds):
         eligible = list(_eligible(candidate, records, now, idle_seconds))
         for entry in eligible:
             if entry.kind == "checkpoint" and (
-                not reference or reference in (candidate.task, entry.source.ref)
+                source_ref is None or entry.source.ref == source_ref
             ):
                 # A source label can repeat on different objects in one task.
                 handle = (entry.origin, entry.source.ref)
@@ -206,15 +216,20 @@ def select_context(
     *,
     now: datetime,
     purpose: Literal["direct", "follow_up", "recall", "resume"] = "direct",
-    reference: str = "",
+    task_ref: str | None = None,
+    source_ref: str | None = None,
     alternatives: tuple[Scope, ...] = (),
     idle_seconds: int = 900,
+    clock: Callable[[], float] = monotonic,
 ) -> Selection | Clarification:
     """Resolve a trusted client cue before issuing a grant for this exact submission.
 
     Records can be lazy. Supply only local, observation-authorised projections.
     Alternative scopes are fresh candidates for the same resume request.
+    Task and source references are independent filters. Omit an unused filter.
+    Pair a fresh observation time with the same monotonic clock as ClientBroker.
     """
+    started = clock()
     if not scope.supported() or not prompt.strip() or now.utcoffset() is None:
         raise ValueError("Invalid submission")
     digest = _digest(prompt)
@@ -222,11 +237,17 @@ def select_context(
         return Selection(scope, digest, ())
     if purpose not in ("follow_up", "recall", "resume"):
         raise ValueError("Invalid context purpose")
+    if any(
+        ref is not None and (type(ref) is not str or not ref.strip())
+        for ref in (task_ref, source_ref)
+    ):
+        raise ValueError("Invalid context reference")
+    now = now.astimezone(UTC)
 
     ranked = []
     if purpose == "resume":
         matches = _checkpoints(
-            scope, alternatives, records, reference, now, idle_seconds
+            scope, alternatives, records, task_ref, source_ref, now, idle_seconds
         )
         if not matches:
             return Clarification("I have no current checkpoint. Where should we start?")
@@ -234,33 +255,32 @@ def select_context(
             return Clarification("Which activity should we resume?", tuple(matches))
         scope, checkpoint, eligible = next(iter(matches.values()))
         ranked.append((checkpoint, "return point"))
+    elif task_ref is not None and task_ref != scope.task:
+        return Selection(scope, digest, ())
     else:
         eligible = list(_eligible(scope, records, now, idle_seconds))
     if purpose == "recall":
-        ranked = _recall(eligible, prompt, reference)
+        ranked = _recall(eligible, prompt, source_ref)
     else:
         for kind in ("correction", "goal", "exchange", "preference"):
             for entry in eligible:
                 if entry.kind != kind or (purpose == "resume" and entry.activation):
                     continue
-                if (
-                    reference
-                    and reference != scope.task
-                    and not any(
-                        s.ref == reference for s in (entry.source, *entry.dependencies)
-                    )
+                if source_ref is not None and not any(
+                    s.ref == source_ref for s in (entry.source, *entry.dependencies)
                 ):
                     continue
                 ranked.append((entry, "current task"))
                 if kind == "goal":
                     break
 
-    contents = []
-    seen = set()
+    contents, deadlines = [], []
+    # Ordinary duplicates compete only after eligibility and targeting.
+    seen_keys, seen_text = set(), set()
     excerpts = 0
     for entry, reason in ranked:
-        key = " ".join(entry.text.casefold().split())
-        if key in seen:
+        text = " ".join(entry.text.casefold().split())
+        if entry.key in seen_keys or text in seen_text:
             continue
         working = (
             entry.kind in ("exchange", "goal", "preference")
@@ -271,8 +291,13 @@ def select_context(
             if excerpts >= 3:
                 continue
             excerpts += 1
-        seen.add(key)
+        if entry.key:
+            seen_keys.add(entry.key)
+        seen_text.add(text)
         contents.append(entry.render(reason))
+        if entry.activation:
+            remaining = idle_seconds - (now - entry.at).total_seconds()
+            deadlines.append(started + remaining)
         if len(contents) == 6:
             break
-    return Selection(scope, digest, tuple(contents))
+    return Selection(scope, digest, tuple(contents), min(deadlines, default=None))

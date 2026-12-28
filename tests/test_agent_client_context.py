@@ -2,7 +2,7 @@
 
 import json
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 
 import pytest
 
@@ -11,6 +11,7 @@ from brain.agent_policy import (
     ClientBroker,
     ClientGrant,
     ContextSource,
+    Decision,
     Permission,
     Scope,
     compact,
@@ -62,12 +63,16 @@ class Client:
     def __init__(self, scope=SCOPE):
         self.scope = scope
         self.recipient = scope.recipient
+        self.now = 1.0
         self.sent = []
         self.reads = []
         self.rows = [{"title": "Hull"}]
 
     def active(self):
         return self.scope
+
+    def clock(self):
+        return self.now
 
     def invoke(self, scope, action, projection, args, fields, stopped):
         self.reads.append(args)
@@ -87,7 +92,9 @@ class Client:
         reply = next(self.replies)
         return reply(stopped) if callable(reply) else reply
 
-    def turn(self, prompt, context, *replies, permissions=(), reuse="once"):
+    def turn(
+        self, prompt, context, *replies, permissions=(), reuse="once", review=None
+    ):
         self.replies = iter(replies or (Reply("Answer"),))
         grant = ClientGrant(
             scope=self.scope,
@@ -96,13 +103,17 @@ class Client:
             permissions=permissions,
             context=context.permission(reuse=reuse),
         )
-        broker = ClientBroker(self, lambda: grant, provider=self, clock=lambda: 1)
+        broker = ClientBroker(
+            self, lambda: grant, provider=self, clock=self.clock, review=review
+        )
         return Turn(
-            prompt, self, broker, context=context, today=NOW.date(), clock=lambda: 1
+            prompt, self, broker, context=context, today=NOW.date(), clock=self.clock
         )
 
     def send(self, prompt, entries, **options):
-        context = select_context(self.scope, prompt, entries, now=NOW, **options)
+        context = select_context(
+            self.scope, prompt, entries, now=NOW, clock=self.clock, **options
+        )
         if isinstance(context, Clarification):
             return context
         assert self.turn(prompt, context).run().status == "answered"
@@ -215,11 +226,58 @@ def test_targeted_follow_up_uses_only_bound_material_even_within_one_task():
         passage(SECRET, "preference", ARTICLE),
     ]
     got = f.send(
-        "Could you explain that?", entries, purpose="follow_up", reference=COURSE.ref
+        "Could you explain that?", entries, purpose="follow_up", source_ref=COURSE.ref
     )
     assert {r["text"] for r in got} == {"Draw the curve", "Use diagrams"}
     assert SECRET.encode() not in f.sent[0]
-    assert not f.send("Why?", entries, purpose="follow_up", reference="other")
+    assert not f.send("Why?", entries, purpose="follow_up", source_ref="other")
+
+
+def test_source_reference_equal_to_the_task_never_expands_a_follow_up():
+    scope = replace(SCOPE, task=COURSE.ref)
+    f = Client(scope)
+    entries = [
+        passage("Use diagrams", "preference", COURSE, scope=scope),
+        passage(SECRET, "preference", ARTICLE, scope=scope),
+    ]
+    got = f.send("Explain again", entries, purpose="follow_up", source_ref=COURSE.ref)
+    assert [r["text"] for r in got] == ["Use diagrams"]
+    assert SECRET.encode() not in f.sent[0]
+    assert not f.send("Explain again", entries, purpose="follow_up", task_ref="other")
+    with pytest.raises(ValueError, match="Invalid context reference"):
+        f.send("Explain again", entries, purpose="follow_up", source_ref="")
+
+
+def test_task_and_source_filters_are_independent_when_resuming():
+    scope = replace(SCOPE, task=COURSE.ref)
+    other = replace(SCOPE, task="physics")
+    entries = [
+        passage("Article checkpoint", "checkpoint", ARTICLE, scope=scope),
+        passage("Video checkpoint", "checkpoint", COURSE, scope=other),
+    ]
+    for target, alternative, filters, point in (
+        (scope, other, {"task_ref": scope.task}, "Article checkpoint"),
+        (other, scope, {"source_ref": COURSE.ref}, "Video checkpoint"),
+    ):
+        f = Client(target)
+        result = f.send(
+            "Continue",
+            entries,
+            purpose="resume",
+            alternatives=(alternative,),
+            **filters,
+        )
+        assert [r["text"] for r in result] == [point]
+    f = Client(scope)
+    missing = f.send(
+        "Continue",
+        entries,
+        purpose="resume",
+        alternatives=(other,),
+        task_ref=scope.task,
+        source_ref=COURSE.ref,
+    )
+    assert isinstance(missing, Clarification) and not missing.choices and not f.sent
 
 
 def test_detour_restart_and_return_only_use_freshly_authorised_checkpoints():
@@ -264,7 +322,7 @@ def test_detour_restart_and_return_only_use_freshly_authorised_checkpoints():
         records,
         purpose="resume",
         alternatives=(other,),
-        reference=COURSE.ref,
+        source_ref=COURSE.ref,
     )
     assert chosen == payload and len(f.sent) == 3
     f.scope = replace(
@@ -275,10 +333,11 @@ def test_detour_restart_and_return_only_use_freshly_authorised_checkpoints():
     assert len(f.sent) == 3 and not f.reads
 
 
-def test_same_task_and_source_label_on_different_objects_needs_a_local_choice():
+@pytest.mark.parametrize("age", [0, 20])
+def test_same_task_and_source_label_on_different_objects_needs_a_local_choice(age):
     other = replace(SCOPE, object_id="second-library-id")
     records = [
-        passage("Return to the first model", "checkpoint", COURSE, age=20),
+        passage("Return to the first model", "checkpoint", COURSE, age=age),
         passage("Return to the second model", "checkpoint", COURSE, scope=other),
     ]
     for current, alternative in ((SCOPE, other), (other, SCOPE)):
@@ -292,7 +351,7 @@ def test_same_task_and_source_label_on_different_objects_needs_a_local_choice():
             (Origin.of(other), COURSE.ref),
         }
     f = Client(other)
-    chosen = f.send("Continue", records, purpose="resume", reference=COURSE.ref)
+    chosen = f.send("Continue", records, purpose="resume", source_ref=COURSE.ref)
     assert [r["text"] for r in chosen] == ["Return to the second model"]
     assert other.object_id.encode() not in f.sent[0]
 
@@ -306,7 +365,9 @@ def test_two_sources_in_one_task_require_a_choice_even_after_a_detour():
     ]
     answer = f.send("Resume", records, purpose="resume")
     assert len(answer.choices) == 2 and not f.sent and not f.reads
-    result = f.send("Resume the video", records, purpose="resume", reference=COURSE.ref)
+    result = f.send(
+        "Resume the video", records, purpose="resume", source_ref=COURSE.ref
+    )
     assert [r["text"] for r in result] == ["Return to the video"]
     # A local choice identifies the task but cannot switch live authority.
     aside = replace(SCOPE, task="aside", context_sources=())
@@ -316,7 +377,7 @@ def test_two_sources_in_one_task_require_a_choice_even_after_a_detour():
         records,
         now=NOW,
         purpose="resume",
-        reference=COURSE.ref,
+        source_ref=COURSE.ref,
         alternatives=(SCOPE,),
     )
     assert context.scope == SCOPE
@@ -336,6 +397,105 @@ def test_revised_source_and_withheld_corrections_never_restore_old_claims():
     hidden = replace(correction, source=replace(ARTICLE, ref="withdrawn"))
     assert not f.send("Recall hull", [current, hidden], purpose="recall")
     assert all(SECRET.encode() not in p for p in f.sent)
+
+
+@pytest.mark.parametrize("age, activation", [(900, SCOPE.activation), (10, "earlier")])
+def test_unavailable_correction_still_invalidates_a_claim_and_its_return_point(
+    age, activation
+):
+    f = Client()
+    claim = passage(
+        "Hull is 8 metres",
+        "summary",
+        CHAT,
+        age=1000,
+        key="width",
+        dependencies=(ARTICLE,),
+    )
+    checkpoint = replace(claim, kind="checkpoint")
+    correction = passage(
+        "Hull is 6 metres",
+        "correction",
+        CHAT,
+        key="width",
+        age=age,
+        activation=activation,
+    )
+    assert not f.send("Recall hull", [claim, correction], purpose="recall")
+    missing = f.send("Resume", [checkpoint, correction], purpose="resume")
+    assert isinstance(missing, Clarification) and not missing.choices
+    assert len(f.sent) == 1 and b"metres" not in f.sent[0]
+
+
+@pytest.mark.parametrize(
+    "dependency",
+    [
+        replace(ARTICLE, revision="edition-1"),
+        replace(COURSE, through_seconds=39),
+    ],
+)
+def test_ineligible_copy_cannot_displace_a_source_or_decide_between_checkpoints(
+    dependency,
+):
+    f = Client()
+    original = passage("Hull measurements", key="width", age=10)
+    copy = passage(
+        SECRET,
+        "summary",
+        CHAT,
+        speaker="assistant",
+        dependencies=(dependency,),
+        key="width",
+    )
+    got = f.send("Recall", [original, copy], purpose="recall", source_ref=ARTICLE.ref)
+    assert [r["text"] for r in got] == [original.text]
+    records = [
+        replace(original, kind="checkpoint"),
+        copy,
+        passage("Other task step", "checkpoint", COURSE),
+    ]
+    question = f.send("Continue", records, purpose="resume")
+    assert isinstance(question, Clarification) and len(question.choices) == 2
+    assert len(f.sent) == 1 and SECRET.encode() not in f.sent[0]
+
+
+class RepeatedHour(tzinfo):
+    """One synthetic repeated hour. No installed time zone rules required."""
+
+    def utcoffset(self, instant):
+        return timedelta(hours=1 - instant.fold)
+
+
+def test_repeated_hour_checks_age_and_future_records_by_instant():
+    local = datetime(2026, 10, 25, 1, 16, tzinfo=RepeatedHour(), fold=1)
+    old = local.replace(minute=10, fold=0)
+    exchange = passage(SECRET, "exchange", CHAT, activation=SCOPE.activation)
+    for now, at in ((local, old), (old.replace(minute=40), local)):
+        selection = select_context(
+            SCOPE, "More", [replace(exchange, at=at)], purpose="follow_up", now=now
+        )
+        f = Client()
+        assert f.turn("More", selection).run().status == "answered"
+        assert json.loads(f.sent[0])["input"] == [{"role": "user", "content": "More"}]
+
+
+def test_repeated_hour_orders_corrections_and_recall_by_instant():
+    now = datetime(2026, 10, 25, 1, 55, tzinfo=RepeatedHour(), fold=1)
+    first = now.replace(minute=48, fold=0)
+    second = now.replace(minute=5, fold=1)
+    old = passage("Hull 8 metres", "correction", key="width")
+    records = [
+        replace(old, at=first),
+        replace(old, at=second, text="Hull 6 metres"),
+        replace(passage("Hull first"), at=first),
+        replace(passage("Hull second"), at=second),
+    ]
+    context = select_context(SCOPE, "Recall hull", records, purpose="recall", now=now)
+    f = Client()
+    assert f.turn("Recall hull", context).run().status == "answered"
+    payload = f.sent[0]
+    assert b"8 metres" not in payload and b"6 metres" in payload
+    assert payload.index(b"Hull second") < payload.index(b"Hull first")
 
 
 def test_explicit_reference_and_authorised_summaries_do_not_outlive_their_dependencies():
@@ -361,7 +521,7 @@ def test_explicit_reference_and_authorised_summaries_do_not_outlive_their_depend
         ),
     ]
     f = Client()
-    result = f.send("Recall my boat", records, purpose="recall", reference=CHAT.ref)
+    result = f.send("Recall my boat", records, purpose="recall", source_ref=CHAT.ref)
     assert len(result) == 1 and result[0]["text"] == summary.text
     for sources in ((CHAT, COURSE), (CHAT, COURSE, replace(ARTICLE, revision="new"))):
         f.scope = replace(SCOPE, context_sources=sources)
@@ -378,6 +538,10 @@ PROMPT = "  Recall the hull.\nKeep all my words 🙂  "
 
 def ask(*queries, text=""):
     calls = tuple(Call(query, "search", {"query": query}) for query in queries)
+    return batch(*calls, text=text)
+
+
+def batch(*calls, text=""):
     return Reply(
         text,
         calls,
@@ -417,6 +581,198 @@ def recall(prompt=PROMPT):
         dependencies=(COURSE, ARTICLE),
     )
     return select_context(SEARCH_SCOPE, prompt, [summary], now=NOW, purpose="recall")
+
+
+@pytest.mark.parametrize("delay", ["lookup", "grant", "turn", "snapshot"])
+def test_context_expiry_stops_even_the_first_one_use_send(delay):
+    f = Client()
+
+    def records():
+        if delay == "lookup":
+            f.now += 1
+        yield passage(SECRET, "exchange", CHAT, age=899, activation=SCOPE.activation)
+
+    context = select_context(
+        f.scope, PROMPT, records(), now=NOW, purpose="follow_up", clock=f.clock
+    )
+    if delay == "grant":
+        f.now += 1
+    turn = f.turn(PROMPT, context)
+    if delay == "turn":
+        f.now += 1
+    if delay == "snapshot":
+        before_send = turn.broker.before_send
+
+        def delayed(*args):
+            payload = before_send(*args)
+            f.now += 1
+            return payload
+
+        turn.broker.before_send = delayed
+    result = turn.run()
+    assert not f.sent and not result.requests and not f.reads
+    assert result.status == "cancelled" and not result.answer
+    assert not turn.context and not turn.broker.valid()
+
+
+@pytest.mark.parametrize("when", ["first_reply", "continuation"])
+def test_first_expiring_item_stops_all_reuse_and_discards_partial_output(when):
+    f = Client(SEARCH_SCOPE)
+    records = [
+        passage("Current goal", "goal", CHAT, activation=f.scope.activation),
+        passage(SECRET, "exchange", CHAT, age=899, activation=f.scope.activation),
+    ]
+    context = select_context(
+        f.scope, PROMPT, records, now=NOW, purpose="follow_up", clock=f.clock
+    )
+
+    def first_reply(stopped):
+        if when == "first_reply":
+            f.now += 2
+        return ask("keel", text=SECRET)
+
+    t = f.turn(
+        PROMPT,
+        context,
+        first_reply,
+        Reply("Late"),
+        permissions=allow("keel"),
+        reuse="turn",
+    )
+
+    def drive(turn):
+        turn.execute(turn.next_reply().calls[0])
+        f.now += 2
+        turn.next_reply()
+
+    result = t.run(drive)
+    assert len(f.sent) == 1 and SECRET.encode() in f.sent[0]
+    assert len(f.reads) == int(when == "continuation")
+    assert result.status == "cancelled" and not result.answer
+    assert not t.context and not t.continuation and not t.partial
+
+
+def test_context_deadline_is_pinned_to_the_grant_and_only_shortens_it():
+    f = Client()
+    exchange = passage(SECRET, "exchange", CHAT, age=9, activation=SCOPE.activation)
+    selected = select_context(
+        SCOPE,
+        PROMPT,
+        [exchange],
+        now=NOW,
+        purpose="follow_up",
+        idle_seconds=10,
+        clock=f.clock,
+    )
+    turn = f.turn(PROMPT, selected)
+    assert turn.broker.grant.expires == 2
+    turn.context = replace(selected, expires=None)
+    f.now = 2
+    assert turn.run().status == "cancelled" and not f.sent
+
+    f = Client()
+    context = select_context(
+        SCOPE,
+        PROMPT,
+        [exchange],
+        now=NOW,
+        purpose="follow_up",
+        clock=f.clock,
+    )
+    valid = f.turn(PROMPT, context)
+    assert valid.broker.grant.expires == 60
+    assert valid.run().status == "answered"
+    assert (
+        f.turn(PROMPT, replace(context, expires=float("nan"))).run().status
+        == "cancelled"
+    )
+    assert len(f.sent) == 1
+
+
+def save_turn(f, review):
+    tool = TOOLS["save_record"]
+    call = Call(
+        "save", tool.name, {"title": "Hull", "body": "Fold paper", "due": "2026-03-06"}
+    )
+    permission = Permission(
+        operation=CAPABILITIES[tool.operation].id,
+        projection=tool.id,
+        arguments=call.arguments,
+        retain=True,
+        act=True,
+        disclose=frozenset({"status"}),
+    )
+    f.scope = replace(f.scope, available=frozenset({permission.operation}))
+    prior = passage(
+        "Draft the hull plan",
+        "exchange",
+        CHAT,
+        scope=f.scope,
+        activation=f.scope.activation,
+        age=899,
+    )
+    prompt = "Save that plan for tomorrow."
+    context = select_context(
+        f.scope, prompt, [prior], now=NOW, purpose="follow_up", clock=f.clock
+    )
+    return f.turn(
+        prompt,
+        context,
+        batch(call),
+        Reply("Done."),
+        permissions=(permission,),
+        reuse="turn",
+        review=review,
+    )
+
+
+def test_pending_write_approval_ends_when_its_context_expires():
+    f = Client()
+    approvals = []
+
+    def review(preview):
+        approvals.append(preview.expires)
+        f.now = 2
+        return Decision(preview.token, "yes")
+
+    result = save_turn(f, review).run()
+    assert approvals == [2] and result.status == "cancelled"
+    assert len(f.sent) == 1 and not f.reads and not result.answer
+    assert b"Draft the hull plan" in f.sent[0]
+
+
+@pytest.mark.parametrize("revision", ["v1", "v2"])
+def test_nonempty_context_keeps_one_receipt_across_reconciliation(revision):
+    receipts = {}
+
+    def persist(scope, action, projection, args, fields, stopped):
+        assert not stopped()
+        key = args["operation_id"]
+        if key not in receipts:
+            receipts[key] = scope.revision
+            raise OSError("Lost acknowledgement")
+        return {
+            "status": "verified",
+            "ref": "local",
+            "due": args["due"],
+            "receipt_revision": receipts[key],
+        }
+
+    def submit(f):
+        f.invoke = persist
+        return save_turn(f, lambda p: Decision(p.token, "yes")).run()
+
+    first = Client()
+    assert submit(first).outcomes == ("unknown",) and len(first.sent) == 1
+    retry = Client(replace(SCOPE, activation="new", revision=revision))
+    result = submit(retry)
+    assert len(receipts) == 1 and result.reviews == 1
+    assert result.outcomes == (("verified",) if revision == "v1" else ("unknown",))
+    assert len(retry.sent) == (2 if revision == "v1" else 1)
+    assert all(
+        b"Draft the hull plan" in wire and b"receipt_revision" not in wire
+        for wire in first.sent + retry.sent
+    )
 
 
 @pytest.mark.parametrize(
@@ -605,7 +961,9 @@ def test_projection_and_total_evidence_limits_trim_optional_items_but_never_cut_
     ]
     entries.insert(0, passage("hull " + "x" * 596))
     entries.append(passage("hull secret quotation", played_chars=4))
-    context = select_context(f.scope, PROMPT, entries, purpose="recall", now=NOW)
+    context = select_context(
+        f.scope, PROMPT, entries, purpose="recall", now=NOW, clock=f.clock
+    )
     assert isinstance(context, Selection) and len(context.contents) == 3
     assert all(entries[i + 1].text in v for i, v in enumerate(context.contents))
     f.rows = [
