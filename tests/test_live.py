@@ -559,3 +559,66 @@ def test_conversation_controls_without_buttons(desktop, tmp_path, monkeypatch):
     finally:
         client.close()
         service.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="optional Windows desktop")
+def test_conversation_layout_and_recovery(desktop, monkeypatch):
+    import tkinter as tk
+
+    from brain.live import Client
+
+    root = tk.Toplevel(desktop)
+    try:
+        root.geometry("+10000+10000")
+        client = Client(root, None, None, [])
+        root.update()
+        assert client.output.winfo_height() > client.editor.winfo_height()
+        client.editor.insert("1.0", "Separate draft")
+        client.start_message("A question")
+        client.write("One ")
+        client.write("reply.")
+        assert "You\tA question\nAssistant\tOne reply." in client.output.get(
+            "1.0", "end"
+        )
+        client.start_message("Another question")
+        client.write("A long answer. " * 150)
+        client.cancel_request()
+        assert client.status.get() == "Interrupted"
+        root.update()
+        client.review_bar.grid()
+        client.heard.insert(0, "Review me")
+        client.messages.put((client.session.turn, "Discuss", ValueError("Offline")))
+        client.tick()
+        root.geometry("780x400")
+        root.update()
+        assert client.status.get() == "Offline"
+        assert client.output.dlineinfo("end-1c")
+        assert client.output["state"] == "disabled"
+        for widget in (client.editor, client.mode, *client.review_bar.winfo_children()):
+            assert widget.winfo_ismapped()
+            assert (
+                widget.winfo_rootx() + widget.winfo_width() <= root.winfo_rootx() + 780
+            )
+            assert (
+                widget.winfo_rooty() + widget.winfo_height() <= root.winfo_rooty() + 400
+            )
+        client.output.yview_moveto(0)
+        root.update()
+        root.geometry("900x600")
+        root.update()
+        assert client.output.dlineinfo("1.0")
+        client.discard_review()
+        client.context.pending = object()
+        client.send(spoken="cancel")
+        assert client.context.pending is None
+        assert client.status.get() == "Review cancelled."
+        sent = []
+        monkeypatch.setattr(
+            client, "send", lambda: sent.append(client.editor.get("1.0", "end-1c"))
+        )
+        client.submit_text()
+        assert sent == ["Separate draft"]
+        client.pause()
+        assert "A question" not in client.output.get("1.0", "end")
+    finally:
+        root.destroy()
