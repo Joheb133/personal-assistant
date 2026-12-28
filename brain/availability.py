@@ -2,7 +2,9 @@
 
 from . import detour
 from .inventory import ACTIONS, INVENTORY, choices
+from .live_session import LOCAL_TEXT_MODEL, LOCAL_VISION_MODEL
 from .operations import Capability
+from .provider_budget import ProviderBudget
 
 # Give one useful next step. A failed check must not expose adapter diagnostics.
 STEPS = {
@@ -21,6 +23,8 @@ STEPS = {
     "reply": "wait for a reply to replay",
     "account": "reopen this session with a signed-in plan in Assistant Models",
     "model": "choose a discussion model in Assistant Models",
+    "request": "check this session’s model limits",
+    "two_requests": "allow room for two model requests in this session",
     "local": "use a local discussion session",
     "plan": "open a session with a ChatGPT plan",
     "settings": "open the desktop outside practice mode",
@@ -32,10 +36,11 @@ STEPS = {
     "answering": "ask during an answer",
     "work": "start a background task first",
     "result": "wait for a completed background answer",
+    "invitation": "open a new invitation before choosing Follow along",
     "study": "choose Follow along on the source first",
     "marks": "bookmark a place first",
-    "video": "choose Follow along on a video",
-    "detour": "start a teaching detour on this source first",
+    "video": "open Study Along on a video",
+    "returnable_detour": "start a teaching detour on this source first",
     "point": "open a question on this source first",
     "unchanged": "ask a question on the current revision first",
     "lesson_offer": "find a lesson experiment first",
@@ -62,6 +67,9 @@ def session_checks(ui, client):
         "local": lambda: not cloud,
         "plan": lambda: bool(cloud),
     }
+    budget = getattr(ui if study else ui.text_chat or ui.chat, "budget", None)
+    if isinstance(budget, ProviderBudget):
+        checks["remaining"] = lambda: budget.remaining
     if cloud:
         # A session is bound to the original selection. A different signed-in
         # model is not a substitute. Token refresh remains at the send boundary.
@@ -75,10 +83,13 @@ def session_checks(ui, client):
         checks["plan_models"] = plan_models
     if study:
         checks.update(
+            invitation=lambda: ui.activity is None,
             study=lambda: bool(ui.activity and ui.activity.active),
-            video=lambda: ui.activity.kind == "video",
-            marks=lambda: bool(ui.activity.state["bookmarks"]),
-            detour=lambda: bool((detour.info(ui.activity) or {}).get("available")),
+            video=lambda: bool(ui.activity and ui.activity.kind == "video"),
+            marks=lambda: bool(ui.activity.jump_targets()),
+            returnable_detour=lambda: bool(
+                (detour.info(ui.activity) or {}).get("available")
+            ),
             point=lambda: bool(ui.activity.return_point()),
             unchanged=lambda: not ui.activity.return_point()["revised"],
             lesson_offer=lambda: bool(ui.offer),
@@ -88,25 +99,37 @@ def session_checks(ui, client):
                 and ui.activity.state["questions"]
                 and not ui.activity.state["questions"][-1].get("second_opinion")
             ),
-            model=lambda: bool(cloud) or _study_model(ui),
+            model=lambda: bool(cloud) or _study_model(ui, LOCAL_TEXT_MODEL),
+            vision=lambda: (
+                _accepts_images(cloud)
+                if cloud
+                else _study_model(ui, LOCAL_VISION_MODEL)
+            ),
         )
     else:
         checks.update(
             model=lambda: bool(ui.text_chat or ui.chat),
-            vision=lambda: bool(ui.chat),
+            vision=lambda: _accepts_images(ui.chat),
             settings=lambda: not ui.practice,
             audio_clip=lambda: ui.context.replay.has_audio(ui.session.window),
         )
     return checks
 
 
-def _study_model(ui):
-    # The host loads the local model lazily. Do not start it to answer help.
+def _accepts_images(chat):
+    return getattr(chat, "supports_images", False) is True
+
+
+def _study_model(ui, model):
+    # The host starts its portable worker lazily. Before that, check only the
+    # bundled model's manifest location, without opening it or loading weights.
     from .desktop import PORTABLE
 
     if ui.models is not None:
-        return "qwen3:8b" in ui.models
-    return (PORTABLE / "ollama.exe").is_file()
+        return model in ui.models
+    name, tag = model.split(":")
+    library = PORTABLE / "models" / "manifests" / "registry.ollama.ai" / "library"
+    return (PORTABLE / "ollama.exe").is_file() and (library / name / tag).is_file()
 
 
 class Availability:
@@ -116,6 +139,7 @@ class Availability:
         self.session = dispatcher
         self.checked = {}
         self.plan = None
+        self.remaining = None
 
     def check(self, key):
         if key not in self.checked:
@@ -155,11 +179,20 @@ class Availability:
             return d.available[key]()
         if key == "vault":
             return d.service is not None
+        if key in ("request", "two_requests"):
+            if "remaining" not in d.available:
+                return True
+            if self.remaining is None:
+                self.remaining = d.available["remaining"]()
+            return self.remaining >= (2 if key == "two_requests" else 1)
         if key in ("account", "pair") and "plan_models" in d.available:
             if self.plan is None:
                 self.plan = d.available["plan_models"]()
             return self.plan[key]
         return key in ("screen", "media_control", "speech", "account", "idle")
+
+    def model_reason(self, route):
+        return self.check("account") or self.check(route) or self.check("request")
 
     def reason(self, spec: Capability):
         d = self.session
@@ -169,13 +202,23 @@ class Availability:
                 if spec.clients == ("desktop",)
                 else "use a supported client"
             )
-        if d.client == "study" and "study" in d.available and self.check("study"):
-            return self.check("study")
+        if (
+            d.client == "study"
+            and "study" in d.available
+            and "invitation" not in spec.needs
+            and (reason := self.check("study"))
+        ):
+            return reason
         for key in spec.needs:
-            if key in ("model", "vision") and self.check("account"):
-                return self.check("account")
-            if self.check(key):
-                return self.check(key)
+            reason = (
+                self.model_reason(key)
+                if key in ("model", "vision")
+                else self.check(key)
+            )
+            if reason:
+                if key == "marks" and self.check("video"):
+                    return "bookmark an article heading with a section ID first"
+                return reason
         if spec.name in d.available:
             return self.check(spec.name)
         return ""
@@ -184,11 +227,7 @@ class Availability:
         d = self.session
         if d.client not in ("desktop", "study"):
             return
-        review = (
-            d.client == "desktop"
-            and not self.check("account")
-            and not self.check("model")
-        )
+        review = d.client == "desktop" and not self.model_reason("model")
         source = (op for op in ACTIONS if op.proposal) if proposals_only else INVENTORY
         for spec, reason in choices(d.client, self.reason, full=True, source=source):
             eligible = bool(review and spec.proposal and not reason)

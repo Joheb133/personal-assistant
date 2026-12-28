@@ -123,6 +123,7 @@ class Fixture:
                 "status": "verified",
                 "ref": PRIVATE,
                 "due": args["due"],
+                "receipt_revision": scope.revision,
                 "log": PRIVATE,
             }
         if projection.name == "read":
@@ -671,3 +672,391 @@ def test_queued_arguments_cannot_be_substituted_even_for_another_granted_input()
     result = turn.run(run)
     assert not f.effects and len(f.requests) == 1
     assert not result.answer and not turn.pending
+
+
+@pytest.mark.parametrize("change", ["local", "date", "limit"])
+def test_standalone_instructions_are_bound_to_the_turn(change):
+    f = Fixture(permission(disclose=frozenset()))
+    f.row["title"] = PRIVATE
+    turn = f.turn(Reply("Unreachable."))
+    if change == "local":
+        outcome = turn.broker.dispatch(SEARCH, running, local=True)
+        turn.instructions += outcome.result["results"][0]["title"]
+    elif change == "date":
+        turn.instructions = turn.instructions.replace("2026-03-05", "2026-03-06")
+    else:
+        turn.instructions += (
+            " No more operations remain. Answer using the available evidence."
+        )
+    result = turn.run()
+    assert not f.requests and not result.answer
+    assert PRIVATE not in repr((vars(turn), vars(turn.broker)))
+
+
+@pytest.mark.parametrize("by_calls", [True, False])
+def test_only_the_budgeted_round_uses_the_limit_suffix(by_calls):
+    calls = [
+        Call(str(i), "search", {"query": str(i)}) for i in range(6 if by_calls else 3)
+    ]
+    f = Fixture(*(permission(c, reuse="turn") for c in calls))
+    rounds = [batch(*calls)] if by_calls else [batch(c) for c in calls]
+    turn = f.turn(*rounds, Reply("Done."))
+    base = turn.instructions
+    assert turn.run().answer == "Done."
+    assert base.endswith("Today's local date is 2026-03-05.")
+    assert [r.instructions for r in f.requests] == [
+        *[base for _ in rounds],
+        base + " No more operations remain. Answer using the available evidence.",
+    ]
+
+
+@pytest.mark.parametrize("change", ["arguments", "output", "tool", "schema"])
+def test_send_uses_detached_request_after_validation(change):
+    f = Fixture(permission())
+    waiting, release = Event(), Event()
+    sent = []
+
+    def complete(request, stopped):
+        if not sent:
+            sent.append(compact([request.instructions, request.items, request.tools]))
+            return batch(SEARCH)
+        waiting.set()
+        release.wait(5)
+        if stopped():
+            raise PilotError("cancelled")
+        sent.append(compact([request.instructions, request.items, request.tools]))
+        return Reply("Done.")
+
+    f.complete = complete
+    turn = f.turn()
+    with ThreadPoolExecutor(max_workers=1) as workers:
+        result = workers.submit(turn.run)
+        try:
+            assert waiting.wait(2)
+            if change == "arguments":
+                turn.continuation[0]["arguments"] = PRIVATE
+            elif change == "output":
+                turn.continuation[1]["output"] = PRIVATE
+            elif change == "tool":
+                turn.tools[0]["description"] = PRIVATE
+            else:
+                turn.tools[0]["parameters"]["properties"]["query"]["title"] = PRIVATE
+        finally:
+            release.set()
+        assert result.result(timeout=2).answer == "Done."
+    assert len(sent) == 2 and all(PRIVATE not in payload for payload in sent)
+    assert PRIVATE not in repr(vars(turn))
+
+
+def test_active_callback_cannot_swap_an_input_after_the_replay_check():
+    original = replace(SEARCH, arguments=SEARCH.arguments.copy())
+    other = replace(SEARCH, arguments={"query": "hull"})
+    f = Fixture(permission(original), permission(other))
+    turn = f.turn(batch(original), Reply("Done."))
+
+    def run(turn):
+        call = turn.next_reply().calls[0]
+
+        def active():
+            if not turn.broker._pending:
+                call.arguments.update(other.arguments)
+            return f.scope
+
+        f.active = active
+        turn.execute(call)
+        turn.next_reply()
+
+    result = turn.run(run)
+    assert result.outcomes == ("ok",) and original.arguments == other.arguments
+    assert f.effects[0][3] == {"query": "sail"}
+    assert f.requests[-1].items[1]["arguments"] == compact(f.effects[0][3])
+
+
+@pytest.mark.parametrize("now", [61, 62])
+def test_approval_expires_at_the_adapters_final_pre_effect_poll(now):
+    f = Fixture(permission(SAVE))
+    polls = []
+
+    def review(preview):
+        assert preview.expires == 61
+        f.now = 60
+        return Decision(preview.token, "yes")
+
+    def persist(scope, action, projection, args, fields, stopped):
+        f.now = now
+        polls.append(stopped())
+        if polls[-1]:
+            raise PilotError("cancelled")
+        return Fixture.invoke(f, scope, action, projection, args, fields, stopped)
+
+    f.invoke = persist
+    result = f.turn(batch(SAVE), Reply("Unreachable."), review=review).run()
+    assert polls == [True] and not f.effects and len(f.requests) == 1
+    assert result.status == "cancelled" and not result.answer
+
+
+@pytest.mark.parametrize("revision", ["r1", "r2"])
+def test_receipt_identity_survives_revision_drift_without_repeating_the_write(revision):
+    receipts, writes = {}, []
+
+    def persist(scope, action, projection, args, fields, stopped):
+        key = args["operation_id"]
+        if key not in receipts:
+            if stopped():
+                raise PilotError("cancelled")
+            writes.append(args["body"])
+            receipts[key] = scope.revision
+            raise OSError("Lost acknowledgement")
+        return {
+            "status": "verified",
+            "ref": "record",
+            "due": args["due"],
+            "receipt_revision": receipts[key],
+        }
+
+    def submit(activation, revision):
+        f = Fixture(permission(SAVE))
+        f.scope = replace(f.scope, revision=revision, activation=activation)
+        f.grant = ClientGrant(
+            scope=f.scope, expires=501, permissions=(permission(SAVE),), prompt=PROMPT
+        )
+        f.invoke = persist
+        b = f.broker(lambda p: Decision(p.token, "yes"))
+        return b.dispatch(SAVE, running)
+
+    assert submit("first", "r1").status == "unknown"
+    retry = submit("next", revision)
+    assert writes == [SAVE.arguments["body"]] and len(receipts) == 1
+    assert retry.status == ("verified" if revision == "r1" else "unknown")
+    assert "receipt_revision" not in retry.result
+
+
+@pytest.mark.parametrize("delay", [0, 31])
+@pytest.mark.parametrize(
+    "fault", [PilotError("timeout"), PilotError(PRIVATE), OSError(PRIVATE)]
+)
+def test_late_write_fault_preserves_valid_partial_results_without_new_sends(
+    fault, delay
+):
+    second = replace(
+        SAVE, call_id="next", arguments={**SAVE.arguments, "title": "Deck"}
+    )
+    f = Fixture(permission(SAVE), permission(second))
+
+    def fail_second(stopped):
+        if len(f.effects) == 2:
+            f.now += delay
+            raise fault
+
+    f.during = fail_second
+    turn = f.turn(
+        batch(SAVE, second, text="Here is the draft."),
+        review=lambda p: Decision(p.token, "yes"),
+    )
+    result = turn.run()
+    assert result.outcomes == ("verified", "unknown") and result.operations == 2
+    assert result.reason == "unknown_effect" and result.answer == "Here is the draft."
+    assert len(f.requests) == 1 and turn.broker.writes == 1 and not result.disclosed
+    assert PRIVATE not in repr(result)
+
+
+@pytest.mark.parametrize("fault", [PilotError("timeout"), OSError(PRIVATE)])
+def test_uncertain_write_stops_even_direct_broker_dispatch(fault):
+    second = replace(
+        SAVE, call_id="next", arguments={**SAVE.arguments, "title": "Deck"}
+    )
+    f = Fixture(permission(SAVE), permission(second), permission(SEARCH))
+
+    def interrupted(stopped):
+        raise fault
+
+    f.during = interrupted
+    b = f.broker(lambda p: Decision(p.token, "yes"))
+    assert b.dispatch(SAVE, running).status == "unknown"
+    f.during = lambda stopped: None
+    assert b.dispatch(second, running).status == "denied"
+    assert b.dispatch(SEARCH, running, local=True).status == "denied"
+    assert not b.catalogue() and len(f.effects) == b.decisions == 1
+
+
+@pytest.mark.parametrize("used", [True, False])
+def test_a_grant_cannot_be_recycled_or_widened_on_reactivation(used):
+    f = Fixture(permission(disclose=frozenset()))
+    original = f.grant
+    if used:
+        using = f.broker()
+        assert using.dispatch(SEARCH, running, local=True).status == "ok"
+        using.revoke()
+        assert not f.broker().valid()
+    f.scope = replace(f.scope, activation="new")
+    f.grant = replace(
+        original, scope=f.scope, permissions=(permission(),), prompt=PROMPT
+    )
+    replay = f.broker()
+    assert (
+        not replay.catalogue() and replay.dispatch(SEARCH, running).status == "denied"
+    )
+    assert len(f.effects) == int(used)
+
+
+def test_same_grant_allows_only_one_broker_even_when_claimed_concurrently():
+    f = Fixture(permission(SAVE))
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        attempts = [
+            workers.submit(f.broker, lambda p: Decision(p.token, "yes"))
+            for _ in range(2)
+        ]
+    results = [job.result().dispatch(SAVE, running).status for job in attempts]
+    assert sorted(results) == ["denied", "verified"] and len(f.effects) == 1
+
+
+def test_revoke_during_an_adapter_wait_cancels_the_pre_effect_poll():
+    f = Fixture(permission(SAVE))
+    waiting, release = Event(), Event()
+    polls = []
+
+    def persist(scope, action, projection, args, fields, stopped):
+        waiting.set()
+        release.wait(5)
+        polls.append(stopped())
+        if polls[-1]:
+            raise PilotError("cancelled")
+        return Fixture.invoke(f, scope, action, projection, args, fields, stopped)
+
+    f.invoke = persist
+    turn = f.turn(batch(SAVE), review=lambda p: Decision(p.token, "yes"))
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        result = workers.submit(turn.run)
+        try:
+            assert waiting.wait(2)
+            workers.submit(turn.broker.revoke).result(timeout=2)
+            assert not result.done() and not turn.instructions and not turn.tools
+        finally:
+            release.set()
+        assert result.result(timeout=2).status == "cancelled"
+    assert not f.effects and polls == [True] and len(f.requests) == 1
+
+
+def test_receipt_must_prove_the_original_revision_and_late_poll_is_inactive():
+    f = Fixture(permission(SAVE))
+    callbacks, polls = [], []
+
+    def persist(scope, action, projection, args, fields, stopped):
+        callbacks.append(stopped)
+        polls.append(stopped())
+        return {"status": "verified", "ref": "record", "due": args["due"]}
+
+    f.invoke = persist
+    b = f.broker(lambda p: Decision(p.token, "yes"))
+    assert b.dispatch(SAVE, running).status == "unknown"
+    assert b.writes == 0 and polls == [False] and callbacks[0]()
+
+
+@pytest.mark.parametrize("reason", ["cancelled", "revoked"])
+def test_explicit_adapter_cancellation_discards_partial_answer(reason):
+    f = Fixture(permission(SAVE))
+
+    def cancel(stopped):
+        raise PilotError(reason)
+
+    f.during = cancel
+    result = f.turn(
+        batch(SAVE, text=PRIVATE), review=lambda p: Decision(p.token, "yes")
+    ).run()
+    assert result.status == "cancelled" and not result.answer and len(f.requests) == 1
+
+
+@pytest.mark.parametrize("event", ["stop", "withdraw"])
+def test_uncertainty_never_overrides_withdrawal_of_the_partial_answer(event):
+    f = Fixture(permission(SAVE))
+
+    def interrupted(stopped):
+        if event == "stop":
+            f.stop = True
+        else:
+            f.grant = None
+        raise PilotError("timeout")
+
+    f.during = interrupted
+    result = f.turn(
+        batch(SAVE, text=PRIVATE), review=lambda p: Decision(p.token, "yes")
+    ).run()
+    assert result.status == "cancelled" and not result.answer and not result.disclosed
+    assert result.outcomes == ("unknown",) and len(f.requests) == 1
+
+
+@pytest.mark.parametrize("event", ["timeout", "stop", "withdraw", "expire"])
+def test_late_receipt_cannot_erase_a_submitted_write_or_start_another(event):
+    second = replace(
+        SAVE, call_id="next", arguments={**SAVE.arguments, "title": "Deck"}
+    )
+    f = Fixture(permission(SAVE), permission(second))
+
+    def persist(scope, action, projection, args, fields, stopped):
+        assert not stopped()
+        receipt = Fixture.invoke(f, scope, action, projection, args, fields, stopped)
+        if event == "timeout":
+            f.now += 31
+        elif event == "stop":
+            f.stop = True
+        elif event == "withdraw":
+            f.grant = None
+        else:
+            f.now = f.grant.expires
+        return receipt
+
+    f.invoke = persist
+    turn = f.turn(
+        batch(SAVE, second, text="Here is the draft."),
+        review=lambda p: Decision(p.token, "yes"),
+    )
+    result = turn.run()
+    assert result.outcomes == ("unknown",) and result.operations == 1
+    assert len(f.requests) == len(f.effects) == result.reviews == 1
+    assert not result.disclosed and not turn.broker.writes
+    if event == "timeout":
+        assert result.reason == "unknown_effect" and result.answer == "Here is the draft."
+    else:
+        assert result.status == "cancelled" and not result.answer
+
+
+def test_stop_after_verification_preserves_local_status_without_sending_or_speaking():
+    f = Fixture(permission(SAVE))
+    turn = f.turn(batch(SAVE, text=PRIVATE), review=lambda p: Decision(p.token, "yes"))
+    dispatch = turn.broker.dispatch
+
+    def stop_after_verification(*args):
+        outcome = dispatch(*args)
+        assert outcome.status == "verified"
+        f.stop = True
+        return outcome
+
+    turn.broker.dispatch = stop_after_verification
+    result = turn.run()
+    assert result.status == "cancelled" and result.outcomes == ("verified",)
+    assert len(f.requests) == len(f.effects) == turn.broker.writes == 1
+    assert not result.answer and not result.disclosed and not turn.continuation
+
+
+def test_approval_deadline_applies_to_submission_not_receipt_delivery():
+    f = Fixture(permission(SAVE))
+
+    def review(preview):
+        f.now = preview.expires - 1
+        return Decision(preview.token, "yes")
+
+    def persist(scope, action, projection, args, fields, stopped):
+        if stopped():
+            raise PilotError("cancelled")
+        receipt = Fixture.invoke(f, scope, action, projection, args, fields, stopped)
+        f.now += 2
+        return receipt
+
+    f.invoke = persist
+    result = f.turn(batch(SAVE), Reply("Done."), review=review).run()
+    assert result.status == "saved" and result.outcomes == ("verified",)
+    assert len(f.effects) == 1 and len(f.requests) == 2
+    assert json.loads(f.requests[-1].items[-1]["output"]) == {
+        "status": "verified",
+        "evidence": {"status": "verified"},
+    }

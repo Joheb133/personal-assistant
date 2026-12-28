@@ -76,3 +76,5 @@ Run from the checkout using the existing project environment. The default comman
 The voice comparison requires the locally provisioned speech assets and exclusive access to the voice test lock. The optional framework comparison runs in a separate environment with the core project dependencies, pytest and `pydantic-ai-slim==2.84.0`. Use that environment's Python for `-m scripts.agent_pilot --runtime pydantic`, `-m pytest -q tests/test_agent_pydantic.py` and `-m tests.test_agent_pydantic`.
 
 Live inference requires separate permission for each trial, a successful signed-in probe and an explicit per-run comparison cap. See `--help` on the probe and comparison commands. They never run automatically in CI. The previous allowance is not a standing grant.
+
+For the next authorised synthetic Luna trial, pass `low_reasoning=True` to [`authorised_luna`](../../brain/agent_plan.py) in the programmatic runner. The same option on `PlanProvider` supports offline transport tests. Every request, including each continuation, sends `{"reasoning":{"effort":"low"}}` within the input limit. Stop on rejection. The CLI, frozen trial and everyday clients keep their existing defaults.

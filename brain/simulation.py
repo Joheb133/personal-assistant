@@ -16,6 +16,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
 
+from .provider_budget import local_limit_environment
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -26,6 +28,7 @@ def environment(home):
         for key in ("SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "PROCESSOR_ARCHITECTURE")
         if key in os.environ
     }
+    env.update(local_limit_environment())
     for key in (
         "HOME",
         "USERPROFILE",

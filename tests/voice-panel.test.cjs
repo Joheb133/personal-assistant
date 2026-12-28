@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
-function panel(planModel = null, capabilities = {}) {
+function panel(planModel = null, capabilities = {}, { kind = "video", invite } = {}) {
   let command;
   const elements = new Map();
   const timers = new Map();
@@ -63,10 +63,11 @@ function panel(planModel = null, capabilities = {}) {
         commands: { onCommand: { addListener(fn) { command = fn; } } },
       },
       window: { addEventListener() {} },
-      transcriptAt: () => "",
+      ...require("../browser/transcript.js"),
     },
   );
-  source.receive({ op: "source", source: { kind: "video", title: "Test" } });
+  source.receive({ op: "source", source: { kind, title: "Test" } });
+  invite?.(get);
   get("follow").onclick();
   host.receive({
     op: "ready",
@@ -78,6 +79,51 @@ function panel(planModel = null, capabilities = {}) {
   });
   return { host, source, get, timers, command };
 }
+
+test("saved article labels without a destination do not enter the Jump picker", () => {
+  const { host, source, get } = panel(null, {}, { kind: "article" });
+  const label = { location: "Area", label: "Question", anchor: "", at: 0 };
+  host.receive({ op: "marked", mark: label, jumpable: false });
+  assert.match(get("status").textContent, /Saved bookmark/);
+  assert.equal(get("marks").hidden, true);
+  get("jump").onclick();
+  assert.ok(!source.log.some((m) => m.op === "control"));
+  host.receive({ op: "marked", mark: { ...label, anchor: "area" }, jumpable: true });
+  host.receive({ op: "marked", mark: label, jumpable: false });
+  assert.equal(get("bookmarks").items.length, 1);
+  get("jump").onclick();
+  assert.equal(source.log.at(-1).anchor, "area");
+});
+
+test("the invitation keeps player audio, archival and pasted passages separate", () => {
+  const markup = fs.readFileSync(path.join(__dirname, "../browser/panel.html"), "utf8");
+  assert.match(markup, /<input[^>]*id="audio"[^>]* checked/);
+  assert.doesNotMatch(markup, /<input[^>]*id="archive"[^>]* checked/);
+  for (const [audio, archive] of [[true, false], [false, true]]) {
+    const { host, source, get } = panel(null, {}, {
+      invite(get) {
+        get("audio").checked = audio;
+        get("archive").checked = archive;
+        get("paste").value = "0:00 Near the start\n12:00 Unrelated material";
+        get("paste").oninput();
+      },
+    });
+    const opening = host.log.find((m) => m.op === "open");
+    const start = source.log.find((m) => m.op === "start");
+    assert.equal(opening.archive, archive);
+    assert.equal(start.audio, audio);
+    assert.ok(!("audio" in opening) && !("archive" in start));
+    assert.ok(!JSON.stringify([opening, start]).includes("Near the start"));
+    get("question").value = "Explain this.";
+    get("ask").onclick();
+    const request = source.log.at(-1).request;
+    source.receive({ op: "evidence", epoch: 0, request });
+    assert.match(host.log.at(-1).passage, /Near the start/);
+    assert.ok(!JSON.stringify(host.log).includes("Unrelated material"));
+    get("end").onclick();
+    assert.equal(get("paste").value, "");
+  }
+});
 
 test("a side question leaves the lesson stream live and requests no additional frame", () => {
   const { host, source, get } = panel("main", { coordination: true });
@@ -396,18 +442,46 @@ test("open microphone requires a choice, pauses on speech and stops on interrupt
   assert.equal(host.log.at(-1).mode, "off");
   assert.equal(get("micState").textContent, "Microphone off");
 });
-test("spoken stop listening disarms the microphone without another model question", () => {
-  const { host, get } = panel();
-  host.receive({
-    op: "mic",
-    key: "voice",
-    mode: "wake",
-    text: "Stop listening.",
-  });
-  assert.equal(host.log.at(-1).mode, "off");
-  assert.equal(get("question").value, "");
-  assert.equal(
-    host.log.some((e) => e.op === "ask"),
-    false,
-  );
+test("explicit microphone stops abandon pending approvals before disarming", () => {
+  for (const text of ["Microphone off", "Stop listening.", "Jarvis, microphone off!", "Please, stop listening."]) {
+    for (const input of ["typed", "spoken", "review"]) {
+      const { host, source, get } = panel(null, { coordination: true });
+      get("reviewSpeech").checked = input === "review";
+      const start = host.log.length;
+      if (input === "typed") {
+        get("question").value = text;
+        get("ask").onclick();
+      } else {
+        host.receive({ op: "mic", key: "onset", mode: "chat" });
+        host.receive({ op: "mic", key: "voice", mode: "chat", text });
+      }
+      const events = host.log.slice(start);
+      assert.deepEqual(events.map((e) => e.op), ["cancel", "mic_mode"], text);
+      assert.equal(events[0].replace, false, text);
+      assert.equal(events[1].mode, "off");
+      assert.equal(get("question").value, "");
+      assert.ok(!source.log.some((e) => e.op === "evidence"));
+    }
+  }
+});
+
+test("a spoken confirmation replaces the turn without cancelling the review", () => {
+  for (const review of [false, true]) {
+    const { host, source, get } = panel(null, { coordination: true });
+    get("reviewSpeech").checked = review;
+    host.receive({ op: "mic", key: "onset", mode: "chat" });
+    host.receive({ op: "mic", key: "voice", mode: "chat", text: "Yes" });
+    if (review) {
+      assert.equal(host.log.at(-1).mode, "off");
+      get("submitHeard").onclick();
+    }
+    const turn = host.log.at(-1);
+    assert.equal(turn.action, "interpret");
+    host.receive({ op: "ordinary", id: turn.id });
+    assert.deepEqual(host.log.filter((e) => e.op === "cancel").map((e) => e.replace), [true]);
+    const evidence = source.log.at(-1);
+    source.receive({ op: "evidence", epoch: 0, request: evidence.request });
+    assert.equal(host.log.at(-1).op, "ask");
+    assert.equal(host.log.at(-1).question, "Yes");
+  }
 });

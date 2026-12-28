@@ -63,6 +63,21 @@ class FixtureProvider:
         return Reply(self.text)
 
 
+@pytest.mark.parametrize("legacy", [True, False])
+def test_trial_allows_a_provider_that_records_requests_in_a_list(legacy):
+    class Recorder:
+        def __init__(self):
+            self.requests = []
+
+        def complete(self, request, stopped):
+            self.requests.append(request)
+            return Reply("I have no evidence for that.")
+
+    provider = Recorder()
+    row = trial(CASES[0], provider=provider, legacy=legacy)
+    assert row["requests"] == len(provider.requests) == 1
+
+
 def test_comparison_never_feeds_model_rubric_or_retries(monkeypatch):
     monkeypatch.setattr(
         "scripts.agent_pilot.replay", lambda c: pytest.fail("scripted path")

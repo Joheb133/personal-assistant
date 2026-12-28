@@ -9,6 +9,7 @@ import pytest
 
 from brain import live_session
 from brain.live_session import LocalChat, VoiceWarmup
+from brain.provider_budget import ProviderBudget
 
 
 def test_preload_validates_local_model_and_sends_no_context(monkeypatch):
@@ -99,5 +100,46 @@ def test_only_one_prepare_and_cancellation_before_model_request(monkeypatch):
     chat.preload.assert_not_called()
     assert warm.start(chat, enabled=True)
     warm.worker.join(2)
-    chat.preload.assert_called_once_with(warm.stop)
+    chat.preload.assert_called_once_with(warm.stop, speculative=True)
     assert not warm.stop.is_set()
+
+
+@pytest.mark.parametrize("limit", [1, 2])
+def test_optional_warmup_leaves_a_request_for_the_answer(monkeypatch, limit):
+    budget = ProviderBudget(plan=False, max_requests=limit)
+    prepare = Mock()
+    chat = LocalChat("fixture", budget=budget, ensure_model=prepare)
+    conn = Mock()
+
+    def response():
+        answer = BytesIO(b'{"message":{"content":"Ready."},"done":true}\n')
+        answer.status = 200
+        return answer
+
+    conn.getresponse.side_effect = response
+    monkeypatch.setattr(chat, "_checked_connection", lambda _: (conn, False))
+    warm = VoiceWarmup()
+    assert warm.start(chat, enabled=True) == (limit == 2)
+    if warm.worker:
+        warm.worker.join(2)
+        assert not warm.worker.is_alive()
+    assert prepare.call_count == conn.request.call_count == budget.requests == limit - 1
+    assert budget.remaining == 1
+    assert list(chat.stream("Fixture", (), None, Event())) == ["Ready."]
+    assert budget.requests == limit and not budget.remaining
+
+
+def test_preload_rechecks_reservations_after_preparation():
+    budget = ProviderBudget(plan=False, max_requests=2)
+    start = Mock(side_effect=AssertionError)
+    chat = LocalChat("fixture", budget=budget, ensure_model=start)
+    warm = VoiceWarmup()
+    pending = []
+    assert warm.start(
+        chat, enabled=True, prepare=lambda: pending.append(budget.reserve())
+    )
+    warm.worker.join(2)
+    assert not warm.worker.is_alive() and len(pending) == 1
+    start.assert_not_called()
+    assert budget.remaining == 1 and not budget.requests
+    pending[0].release()

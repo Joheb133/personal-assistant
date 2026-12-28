@@ -16,6 +16,7 @@ from brain.conversation import Conversation
 from brain.live_session import Observation, respond
 from brain.memory import MemoryService
 from brain.plan_chat import PlanChat, selected
+from brain.provider_budget import BudgetError
 from brain.voice import Listener, synthesizer
 from scripts.voice_benchmark import one_turn
 
@@ -108,11 +109,23 @@ def main():
     active = selected()
     if not active:
         parser.error("Choose Test and use in Assistant Models first.")
+    try:
+        active.budget.check_available()
+    except BudgetError as exc:
+        parser.error(str(exc))
     chats = [active]
     if args.compare and args.compare != active.model:
         if args.compare not in active.store.models(active.client):
             parser.error("Comparison model unavailable.")
-        chats.append(PlanChat(active.store, active.client, args.compare, testing=True))
+        chats.append(
+            PlanChat(
+                active.store,
+                active.client,
+                args.compare,
+                testing=True,
+                budget=active.budget,
+            )
+        )
     synth = synthesizer()
     data, rate = synth.create("What is the capital of Ireland?", "af_heart", speed=1.05)
     assert rate == 24000

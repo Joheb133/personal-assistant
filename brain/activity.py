@@ -254,8 +254,21 @@ class Activity:
             "questions": self.state["questions"][-2:],
             "return_point": self.return_point(),
             "question_feedback": dict(self.state.get("question_feedback", {})),
-            "bookmarks": self.state["bookmarks"][-5:],
+            "bookmarks": self.jump_targets()[-5:],
         }
+
+    def can_jump(self, mark):
+        """A saved label can be useful even when there is nowhere to seek."""
+        if self.kind == "article":
+            anchor = mark.get("anchor")
+            return isinstance(anchor, str) and bool(anchor.strip())
+        at = mark.get("at")
+        return isinstance(at, (int, float)) and 0 <= at <= self.state.get(
+            "duration", MAX_TIME
+        )
+
+    def jump_targets(self):
+        return [mark for mark in self.state["bookmarks"] if self.can_jump(mark)]
 
     def check(self):
         if not self.active:
