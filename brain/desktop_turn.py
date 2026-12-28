@@ -284,7 +284,7 @@ class DesktopTurn:
                 valid = current()
             except Exception:  # noqa: BLE001 - never display adapter diagnostics
                 valid = False
-            if not valid:
+            if not valid or self._withdrawn.is_set():
                 # A transient withdrawal observed between UI ticks is final.
                 self._withdrawn.set()
                 return "Turn permission changed."
@@ -365,6 +365,9 @@ class DesktopTurn:
             return (
                 current() is grant
                 and adapter.active() == grant.scope
+                and destination.recipient == grant.scope.recipient
+                # A scope check can overlap withdrawal on the playback thread.
+                and current() is grant
                 and destination.recipient == grant.scope.recipient
                 and monotonic() < grant.expires
             )

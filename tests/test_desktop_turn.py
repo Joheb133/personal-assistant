@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from brain import client_actions, coordinator, desktop_turn, voice
+from brain.agent_memory import MemoryAdapter, SelectedMemory
 from brain.agent_policy import ClientGrant, ContextSource, Permission, Scope, compact
 from brain.agent_types import Call, Reply
 from brain.capabilities import PlayerChoice
@@ -960,6 +961,71 @@ def test_corrected_mixed_stop_is_a_complete_question(ui, words):
     assert ui.chat.budget.requests == 2
 
 
+def test_desktop_search_and_read_use_only_the_selected_study_passage(stored_ui):
+    ui = stored_ui
+    record = ui.service.capture_memory("Boat design: a centreboard pivots. " + SECRET)
+    selected = SelectedMemory(
+        ui.service.root,
+        record["ref"],
+        record["revision"],
+        record["kind"],
+        record["status"],
+        (0, len("Boat design: a centreboard pivots.")),
+    )
+    # The auto-generated title also contains SECRET. Approve only the excerpt.
+    fields = frozenset({"results.ref", "results.excerpt"})
+    search = replace(
+        allow(SEARCH, reuse="turn"),
+        arguments=SEARCH.arguments,
+        observe=fields,
+        disclose=fields,
+    )
+    read = replace(READ, arguments={"ref": record["ref"]})
+
+    def follow(request, stopped):
+        ref = output(request)["evidence"]["results"][0]["ref"]
+        return batch(replace(read, arguments={"ref": ref}))
+
+    fixture = Fixture(
+        batch(SEARCH),
+        follow,
+        Reply("The boat project uses a pivoting centreboard."),
+        permissions=(search, allow(read)),
+    )
+
+    def prepare(note, stop):
+        fixture.prepare(note, stop)
+        adapter = MemoryAdapter(
+            ui.service,
+            owner=fixture.scope.owner,
+            selected=(selected,),
+            current=fixture.active,
+        )
+        fixture.scope = replace(
+            fixture.scope,
+            object_id=adapter.object_id,
+            revision=adapter.revision,
+            context_sources=(),
+        )
+        context = select_context(fixture.scope, note.text, now=datetime.now(UTC))
+        fixture.grant = ClientGrant(
+            scope=fixture.scope,
+            prompt=note.text,
+            expires=time.monotonic() + 180,
+            permissions=fixture.permissions,
+        )
+        return Binding(fixture, adapter, lambda: fixture.grant, context)
+
+    ui.send(spoken=PROMPT, native=prepare)
+    assert finished(ui) == "The boat project uses a pivoting centreboard."
+    assert ui.native.outcomes == ("ok", "ok") and len(fixture.sent) == 3
+    assert "centreboard pivots" in output(fixture.sent[-1])["evidence"]["body"]
+    for request in fixture.sent:
+        wire = compact(request.items)
+        assert SECRET not in wire and record["ref"] not in wire
+    assert not ui.chat.sent and not ui.session.history
+
+
 def test_linked_reads_use_a_scoped_reference_and_selected_correction(ui):
     def follow(request, stopped):
         ref = output(request)["evidence"]["results"][0]["ref"]
@@ -1359,6 +1425,23 @@ def test_stop_preempts_a_blocked_turn_then_accepts_a_correction(ui, stage):
         assert not ui.session.history
     finally:
         release.set()
+
+
+def test_withdrawal_inside_source_check_stops_the_first_playback_poll(ui):
+    fixture = Fixture(Reply(SECRET))
+    ui.send(spoken=PROMPT, native=fixture.prepare)
+    assert finished(ui) == SECRET
+    grant = fixture.grant
+
+    def withdraw():
+        fixture.grant = None
+        return fixture.scope
+
+    fixture.active = withdraw
+    assert not ui.native.can_play()
+    fixture.grant = grant
+    fixture.active = lambda: fixture.scope
+    assert not ui.native.can_play()
 
 
 @pytest.mark.parametrize("when", ["queued", "playing", "replay", "review"])

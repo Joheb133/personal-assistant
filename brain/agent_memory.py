@@ -265,7 +265,8 @@ class MemoryAdapter:
         # policy invalidate the entire continuation, including earlier results.
         try:
             if all(
-                _identity(self._root, p) == stamp for p, stamp in self._used.items()
+                _identity(self._root, p) == stamp
+                for p, stamp in tuple(self._used.items())
             ):
                 return scope
         except (OSError, ValueError):
