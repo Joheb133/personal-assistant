@@ -33,6 +33,8 @@ The main model handles every model request by default. In **Assistant Models**, 
 
 Try “Quick answer, what does KV stand for?” The optional second model handles short conversational requests, simple facts, some clarifications and short side questions. Routing uses English phrases locally. Long, multipart and explicitly detailed questions normally stay on the main model. Main discussions with images or enabled desktop note retrieval, teaching detours, practice and experiment drafts use the main model. Both models use the same ChatGPT account. Selecting a quick model does not guarantee lower latency.
 
+If you change or remove the quick model while a session is open, reopen the session to use the new selection. Help hides examples that would still request the old model. A session opened without a quick model uses its primary model for side questions.
+
 Ordinary questions use at most one model. For a standalone question, **Brief + detail (2 calls)** or “Brief and detail, explain KV caching” sends the same question to both selected models concurrently. The quick model gives an intuitive overview. The main model prepares a more detailed answer separately. Only the overview can speak automatically. Ask “Read the results” for the details. This uses two plan requests. The two models can disagree and either can finish first.
 
 “Can you hear me?”, “What time is it?” and “What day is it?” have built-in local replies for text-only questions. The clock comes from this PC. These replies skip both discussion models.

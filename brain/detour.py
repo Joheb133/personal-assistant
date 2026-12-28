@@ -83,6 +83,13 @@ def _matches(a, pin):
     )
 
 
+def can_begin(a: Activity) -> bool:
+    """A missing section anchor affects return, not continuing the detour."""
+    a.check()
+    pin = a.state.get("detour")
+    return not pin or _matches(a, pin)
+
+
 def info(a: Activity) -> dict | None:
     a.check()
     pin = a.state.get("detour")
@@ -100,7 +107,7 @@ def begin(a: Activity, question: str, mode=None, passage="") -> dict:
     """Keep the original pin across follow-up questions, seeks and restarts."""
     pin = info(a)
     if pin:
-        if not _matches(a, pin):
+        if not can_begin(a):
             raise ValueError(pin["reason"])
         a.mode = "teach"
         return pin

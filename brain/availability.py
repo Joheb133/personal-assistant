@@ -30,6 +30,7 @@ STEPS = {
     "settings": "open the desktop outside practice mode",
     "vision": "choose a model that supports images",
     "pair": "choose a second plan model in Assistant Models",
+    "side_model": "reopen this session with the current quick model selection",
     "research": "use a session that permits online lookups",
     "idle": "finish or cancel the current background task",
     "side_open": "ask a side question first",
@@ -40,7 +41,9 @@ STEPS = {
     "study": "choose Follow along on the source first",
     "marks": "bookmark a place first",
     "video": "open Study Along on a video",
-    "returnable_detour": "start a teaching detour on this source first",
+    "pin": "start a teaching detour on this source first",
+    "current_detour": "the lesson changed. Choose End here to clear the old detour first",
+    "returnable_detour": "return to the article heading manually, then choose End here",
     "point": "open a question on this source first",
     "unchanged": "ask a question on the current revision first",
     "lesson_offer": "find a lesson experiment first",
@@ -75,9 +78,13 @@ def session_checks(ui, client):
         # model is not a substitute. Token refresh remains at the send boundary.
         def plan_models():
             primary, quick = cloud.store.selected_models(cloud.client)
+            pair = bool(quick and quick != primary and quick == cloud.quick)
             return {
                 "account": bool(primary and primary == cloud.model),
-                "pair": bool(quick and quick != primary and quick == cloud.quick),
+                "pair": pair,
+                # The short definition example routes to the session's quick
+                # selection when configured, even if it has since been removed.
+                "side_model": not cloud.quick or pair,
             }
 
         checks["plan_models"] = plan_models
@@ -87,6 +94,8 @@ def session_checks(ui, client):
             study=lambda: bool(ui.activity and ui.activity.active),
             video=lambda: bool(ui.activity and ui.activity.kind == "video"),
             marks=lambda: bool(ui.activity.jump_targets()),
+            pin=lambda: bool(ui.activity.state.get("detour")),
+            current_detour=lambda: detour.can_begin(ui.activity),
             returnable_detour=lambda: bool(
                 (detour.info(ui.activity) or {}).get("available")
             ),
@@ -185,11 +194,18 @@ class Availability:
             if self.remaining is None:
                 self.remaining = d.available["remaining"]()
             return self.remaining >= (2 if key == "two_requests" else 1)
-        if key in ("account", "pair") and "plan_models" in d.available:
+        if key in ("account", "pair", "side_model") and "plan_models" in d.available:
             if self.plan is None:
                 self.plan = d.available["plan_models"]()
             return self.plan[key]
-        return key in ("screen", "media_control", "speech", "account", "idle")
+        return key in (
+            "screen",
+            "media_control",
+            "speech",
+            "account",
+            "side_model",
+            "idle",
+        )
 
     def model_reason(self, route):
         return self.check("account") or self.check(route) or self.check("request")

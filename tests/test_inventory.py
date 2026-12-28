@@ -12,6 +12,7 @@ from unittest.mock import Mock
 import pytest
 
 from brain import client_actions, coordinator, desktop, detour, windows
+from brain.activity import Activity
 from brain.agent_policy import Broker, Grant
 from brain.agent_types import Call
 from brain.availability import STEPS
@@ -196,11 +197,12 @@ def study(library, monkeypatch):
     monkeypatch.setattr(host, "ensure_runtime", Mock(side_effect=AssertionError))
     monkeypatch.setattr(host, "generate", Mock(side_effect=AssertionError))
 
-    def open_source(kind):
+    def open_source(kind, *, revision=""):
         source = {
             "kind": kind,
             "title": "Geometry",
             "url": "https://example.test/lesson",
+            "revision": revision,
         }
         host.dispatch({"op": "open", "source": source})
         return host.activity
@@ -247,6 +249,48 @@ def test_detour_does_not_require_a_pin_until_returning(study):
     assert not options["detour"]["available"] and options["return"]["available"]
     detour.discard(lesson)
     assert not _options(host.actions)["return"]["available"]
+
+
+def test_stale_article_pin_requires_end_here_before_a_new_detour(library, study):
+    host, open_source, _ = study
+    old = Activity(
+        library,
+        {
+            "kind": "article",
+            "title": "Geometry",
+            "url": "https://example.test/lesson",
+            "revision": "old",
+        },
+    )
+    detour.begin(old, "Why?")
+    old.stop()
+    article = open_source("article", revision="new")
+    options = _options(host.actions)
+    with pytest.raises(ValueError, match="revision changed"):
+        detour.begin(article, options["detour"]["example"])
+    for name in ("detour", "return"):
+        assert not options[name]["available"] and "End here" in options[name]["reason"]
+        assert options[name]["example"] not in host.actions.describe(True)
+    assert options["discard_detour"]["available"]
+    assert options["discard_detour"]["manual"]
+    host.dispatch({"op": "discard_detour", "session": article.session})
+    options = _options(host.actions)
+    assert options["detour"]["available"] and not options["discard_detour"]["available"]
+    assert "start a teaching detour" in options["return"]["reason"]
+    article.state["anchor"] = "geometry"
+    pin = detour.begin(article, options["detour"]["example"])
+    assert _options(host.actions)["return"]["available"]
+    assert detour.plan_return(article)["id"] == pin["id"]
+
+
+def test_article_without_anchor_can_continue_but_not_jump(study):
+    host, open_source, _ = study
+    article = open_source("article")
+    detour.begin(article, "Why?")
+    options = _options(host.actions)
+    assert options["detour"]["available"] and options["discard_detour"]["available"]
+    assert not options["return"]["available"]
+    assert "manually" in options["return"]["reason"]
 
 
 @pytest.mark.parametrize("kind", ["article", "video"])
@@ -475,6 +519,35 @@ def test_desktop_help_and_suggestions_follow_the_last_reservation(library):
     account.token.assert_not_called()
 
 
+@pytest.mark.parametrize("selection", [None, "other-quick"])
+def test_side_example_uses_only_the_bound_plan_selection(library, selection):
+    account = Mock()
+    account.selected_models.return_value = ("main", selection)
+    chat = PlanChat(account, "fixture", "main", quick="quick")
+    ui = SimpleNamespace(chat=chat, text_chat=None, cloud=True)
+    d = client_actions.new_dispatcher(library, session=ui)
+    options = _options(d)
+    account.selected_models.assert_called_once_with("fixture")
+    example = options["side"]["example"]
+    _, query = coordinator.command(example)
+    assert chat.for_turn(query, side=True).model == "quick"
+    assert options["discuss"]["available"] and not options["pair"]["available"]
+    assert not options["side"]["available"] and "reopen" in options["side"]["reason"]
+    assert example not in d.describe(True)
+    account.selected_models.return_value = ("main", "quick")
+    assert example in d.describe(True)
+    account.selected_models.return_value = ("other-primary", "quick")
+    assert not _options(d)["side"]["available"] and not d.catalogue()
+    # A session opened without a quick selection uses its original primary.
+    account.selected_models.return_value = ("main", None)
+    ui.chat = PlanChat(account, "fixture", "main")
+    reopened = client_actions.new_dispatcher(library, session=ui)
+    assert ui.chat.for_turn(query, side=True) is ui.chat
+    assert _options(reopened)["side"]["available"]
+    assert (chat.model, chat.quick) == ("main", "quick")
+    account.token.assert_not_called()
+
+
 def test_study_choices_follow_invitation_and_local_controls_survive_signout(
     library, monkeypatch
 ):
@@ -539,6 +612,11 @@ def test_study_choices_follow_invitation_and_local_controls_survive_signout(
         send("mic_mode", mode="wake")
         assert "Hey Jarvis" in ask("What can you do?")
         send("mic_mode", mode="off")
+        account.selected_models.return_value = ("main", None)
+        assert "Side question, what is a tide?" not in ask("List capabilities")
+        assert _options(host.actions)["discuss"]["available"]
+        account.selected_models.return_value = ("main", "quick")
+        assert "Side question, what is a tide?" in ask("List capabilities")
         account.selected_models.return_value = (None, None)
         assert not _options(host.actions)["pair"]["available"]
         assert not _options(host.actions)["lesson_evidence"]["available"]
