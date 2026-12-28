@@ -871,7 +871,11 @@ class ClientBroker(Broker):
             result = self._project(tool, args, data, fields, local)
         except Exception as error:  # noqa: BLE001 - never disclose adapter diagnostics
             if isinstance(error, PilotError) and str(error) in ("cancelled", "revoked"):
-                raise PilotError("cancelled") from None
+                if not tool.review:
+                    raise PilotError("cancelled") from None
+                # Once the adapter has the approved write, cancellation alone
+                # cannot tell us whether persistence preceded the interruption.
+                self.revoke()
             return Outcome("unknown" if tool.review else "unavailable", {}), p
         finally:
             active = False

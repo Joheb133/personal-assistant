@@ -2,7 +2,7 @@
 
 import re
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from time import monotonic
 
 from .agent_context import Context, build_request
@@ -185,14 +185,24 @@ class Turn:
         self.check()
         if len(reply.text.encode()) > 32768:
             raise PilotError("response_limit")
+        # Only the frozen pilot accepts save narration after a verified write.
+        # Standalone clients report each outcome from its own local receipt.
+        verified = self.broker.pilot and self.broker.writes
         if not reply.calls:
             if not reply.text.strip():
                 raise PilotError("empty_response")
-            self.answer = _discussion(reply.text, self.broker.writes)
+            self.answer = _discussion(reply.text, verified)
             self.finished = True
             return reply
         if reply.text.strip():
-            self.partial = _discussion(reply.text, self.broker.writes)
+            try:
+                self.partial = _discussion(reply.text, verified)
+            except PilotError as error:
+                if self.broker.pilot or str(error) != "unverified_claim":
+                    raise
+                # Discard the speculative draft, preserving any earlier answer.
+                # Typed proposals still need normal validation and review.
+                reply = replace(reply, text="")
         if self.requests == 4 or len(reply.calls) + len(self.ids) > 6:
             raise PilotError("call_limit")
         # Validate all identities before the first effect in a batch.

@@ -73,7 +73,9 @@ A write requires retention, execution, disclosure of its status and one exact pr
 
 Keep the original submission ID across reconciliation and use a new one for a new request. The logical operation ID remains stable across activation and revision changes. Before writing, the adapter must durably reserve that ID with the original target revision. An existing reservation allows only read-back. Return the stored `receipt_revision` for local verification. A missing or mismatched revision leaves the effect unknown. The provider never receives this field.
 
-An adapter fault after write submission, including a timeout, leaves the result unknown. A receipt arriving after the active turn deadline, stop or withdrawal also leaves an unknown outcome for reconciliation. Stop further dispatch and sends. Keep earlier verified statuses and return the partial answer only while authority remains valid. An explicit stop or withdrawal suppresses the answer.
+Once the adapter receives an approved write, a fault or cancellation can leave persistence uncertain. Record an unknown outcome even when the adapter signals cancellation instead of returning a receipt. A receipt arriving after the active turn deadline, stop or withdrawal also leaves an unknown outcome for reconciliation. Stop further dispatch and sends. Keep earlier verified statuses and return the partial answer only while authority remains valid. An explicit stop or withdrawal suppresses the answer.
+
+Report each standalone action from its local outcome. A verified save cannot establish the truth of a later model claim. Discard speculative completion claims without replacing a valid earlier draft. Subject any accompanying typed proposals to the same permission checks and review.
 
 ### Execution boundaries
 
