@@ -3,6 +3,7 @@
 import re
 
 from .conversation import saved_preference
+from .inventory import REVIEWABLE
 
 
 def split_requests(text):
@@ -74,18 +75,6 @@ def split_requests(text):
         )
         discussion = True
     return requests, discussion
-
-
-REVIEWABLE = frozenset(
-    {
-        "capture_memory",
-        "recall",
-        "get_briefing",
-        "suggest_experiment",
-        "recent_activities",
-        "speech_speed",
-    }
-)
 
 
 def tomorrow_task(text):

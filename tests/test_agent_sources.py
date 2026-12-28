@@ -5,6 +5,7 @@ import json
 import os
 import sys
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 from mcp import ClientSession, StdioServerParameters
@@ -90,6 +91,7 @@ def test_scoped_service_and_stdio_views_agree_without_consuming_suggestions(tmp_
             args=["-m", "brain.mcp_server"],
             cwd=str(tmp_path),
             env={
+                "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
                 "AI_TEACHER_EMBEDDINGS": "off",
                 "AI_TEACHER_LEGACY_VAULTS": "{}",
                 "AI_TEACHER_VAULT_PATH": str(tmp_path / "vault"),

@@ -6,154 +6,24 @@ from dataclasses import dataclass
 from datetime import date
 from hashlib import sha256
 from time import monotonic
-from typing import Annotated
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import ValidationError
 
 from .agent_types import Call, PilotError
-from .capabilities import CAPABILITIES, MEMORY, TEACHING
+from .inventory import MCP_SCOPE, TOOLS, choices, inventory
 
-
-class Arguments(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
-
-
-class Search(Arguments):
-    query: Annotated[str, Field(min_length=1, max_length=180)]
-
-
-class Read(Arguments):
-    ref: Annotated[str, Field(min_length=1, max_length=128)]
-
-
-class Recent(Arguments):
-    limit: Annotated[int, Field(ge=1, le=5)]
-
-
-class Processes(Arguments):
-    limit: Annotated[int, Field(ge=1, le=8)]
-
-
-class Record(Arguments):
-    title: Annotated[str, Field(min_length=1, max_length=120)]
-    body: Annotated[str, Field(min_length=1, max_length=1000)]
-    due: Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}$")]
-
-
-@dataclass(frozen=True)
-class Tool:
-    name: str
-    description: str
-    inputs: type[Arguments]
-    source: str
-    operation: str | None = None
-    review: bool = False
-    version: int = 1
-
-    def schema(self):
-        parameters = self.inputs.model_json_schema()
-        parameters.setdefault("required", [])
-        return {
-            "type": "function",
-            "name": self.name,
-            "description": self.description,
-            "parameters": parameters,
-            "strict": True,
-        }
-
-
-# Only explicitly reviewed projections are visible. Never auto-export a service.
-TOOLS = {
-    tool.name: tool
-    for tool in (
-        Tool(
-            "search",
-            "Search shared notes and project ideas by a short keyword or phrase.",
-            Search,
-            "notes",
-            "recall",
-        ),
-        Tool(
-            "read",
-            "Open one note using a reference returned by search or recent.",
-            Read,
-            "notes",
-            "read_memory",
-        ),
-        Tool(
-            "recent",
-            "Find recent shared learning and personal notes, with dates and excerpts.",
-            Recent,
-            "notes",
-            "recent_activities",
-        ),
-        Tool(
-            "processes",
-            "Inspect current system memory and largest process working sets in bytes.",
-            Processes,
-            "system",
-        ),
-        Tool(
-            "installed",
-            "List installed game titles. Installation alone cannot establish session length.",
-            Arguments,
-            "library",
-        ),
-        Tool(
-            "save_record",
-            "Propose a new assistant-authored task with full content and a YYYY-MM-DD due date, only on an explicit request to save or schedule. Requires separate approval.",
-            Record,
-            "tasks",
-            "capture_memory",
-            True,
-        ),
-    )
-}
-
-# No authority can be inferred from being in this inventory.
-MCP_SCOPE = {
-    "evidence": {
-        "recall",
-        "read_memory",
-        "recent_activities",
-        "read_note",
-        "search_vault",
-    },
-    "view requiring review": {
-        "get_learner_context",
-        "get_study_agenda",
-        "get_briefing",
-        "suggest_experiment",
-        "suggest_connections",
-    },
-    "change": {
-        "capture_memory",
-        "revise_memory",
-        "weekly_action",
-        "update_question",
-        "start_learning",
-        "record_feedback",
-        "upsert_concept",
-        "upsert_source",
-        "record_review",
-        "log_session",
-    },
-    "maintenance": {"reindex_vault", "reindex_memories"},
-    "handoff only": {"return_study_answer"},
-}
-
-
-def inventory():
-    """Join the existing registry to reviewed standalone projections by service ID."""
-    names = set(CAPABILITIES) | set(MEMORY) | set(TEACHING) | {"return_study_answer"}
-    for name in sorted(names):
-        yield {
-            "id": name,
-            "application": CAPABILITIES.get(name),
-            "mcp": next((k for k, v in MCP_SCOPE.items() if name in v), None),
-            "projections": tuple(t for t in TOOLS.values() if t.operation == name),
-        }
+__all__ = [
+    "MCP_SCOPE",
+    "TOOLS",
+    "Broker",
+    "Decision",
+    "Grant",
+    "Outcome",
+    "Preview",
+    "compact",
+    "inventory",
+]
 
 
 def compact(data):
@@ -258,13 +128,15 @@ class Broker:
         return tool.source in g.observe and (local or tool.source in g.disclose)
 
     def catalogue(self):
-        return tuple(t.schema() for t in TOOLS.values() if self.allows(t))
+        return tuple(t.schema() for t, _ in choices("pilot", self._reason))
+
+    def _reason(self, tool):
+        return "" if self.allows(tool) else "Unavailable for this turn"
 
     def help(self, full=False):
         return [
-            (t.name, t.description if self.allows(t) else "Unavailable for this turn")
-            for t in TOOLS.values()
-            if full or self.allows(t)
+            (t.name, reason or t.description)
+            for t, reason in choices("pilot", self._reason, full=full)
         ]
 
     def _approve(self, args, stopped):
