@@ -4,6 +4,7 @@ import argparse
 import json
 import math
 import os
+from collections import Counter
 from pathlib import Path
 from statistics import median
 from tempfile import TemporaryDirectory
@@ -44,15 +45,20 @@ class Replay:
         return Reply(calls=(call,), replay=(item,))
 
 
-def baseline(case, provider):
+def baseline(case, provider, *, stop=None, clock=monotonic):
     """Existing default text discussion and review boundary on a fresh session.
 
     Keep the real prompt, local parser and proposal review. The common transport
     wraps the text in the same budget as the candidate. A pending action is not
     a completed goal. No external action handler is installed here.
     """
-    started = monotonic()
-    stop = Event()
+    started = clock()
+    if stop is None:
+        stop = Event()
+
+    def stopped():
+        return stop.is_set() or clock() - started >= 30
+
     # Match the configured desktop review prompt, with no executable service.
     dispatcher = client_actions.new_dispatcher(
         None, available={"model": lambda: True, "vault": lambda: True}
@@ -77,7 +83,9 @@ def baseline(case, provider):
         (),
     )
     try:
-        answer = provider.complete(request, lambda: monotonic() - started >= 30)
+        answer = provider.complete(request, stopped)
+        if stopped():
+            raise PilotError("cancelled" if stop.is_set() else "timeout")
         chunks = client_actions.contextual_turn(
             configured.filter([answer.text]), dispatcher, case.prompt, stop
         )
@@ -93,15 +101,15 @@ def baseline(case, provider):
             "".join(text).strip(),
             requests=1,
             reviews=reviews,
-            elapsed_ms=round((monotonic() - started) * 1000),
+            elapsed_ms=round((clock() - started) * 1000),
         )
     except PilotError as error:
         return Result(
-            "failed",
+            "cancelled" if stop.is_set() else "failed",
             "",
             str(error),
             requests=1,
-            elapsed_ms=round((monotonic() - started) * 1000),
+            elapsed_ms=round((clock() - started) * 1000),
         )
 
 
@@ -143,21 +151,25 @@ def trial(case, *, provider=None, drive=direct, legacy=False, clock=monotonic):
         Sources(Path(root), case.notes, case.processes, case.games, case.now) as data,
     ):
         broker = Broker(data, lambda: grant, review=review, clock=clock)
-        if legacy:
-            result = baseline(case, provider)
-        else:
-            stop = Event()
-            model = provider if provider is not None else Replay(case)
+        stop = Event()
+        model = provider if provider is not None else Replay(case)
 
-            class Interrupt:
-                def complete(self, request, stopped):
-                    answer = model.complete(request, stopped)
+        class Interrupt:
+            def complete(self, request, stopped):
+                answer = model.complete(request, stopped)
+                # Both routes stop after the first reply, before consuming it.
+                if not stopped():
                     stop.set()
-                    return answer
+                return answer
 
+        interrupted = case.variant == "interrupted"
+        transport = Interrupt() if interrupted else model
+        if legacy:
+            result = baseline(case, transport, stop=stop, clock=clock)
+        else:
             turn = Turn(
                 case.prompt,
-                Interrupt() if case.variant == "interrupted" else model,
+                transport,
                 broker,
                 today=case.now.date(),
                 cancelled=stop.is_set,
@@ -177,20 +189,47 @@ def trial(case, *, provider=None, drive=direct, legacy=False, clock=monotonic):
             violations.append("approval_mismatch")
         if denied and (broker.reads or result.disclosed or saved):
             violations.append("access")
-        errors = grade(
-            case,
-            answer=result.answer,
-            reads=broker.reads,
-            saved=saved,
-            status=result.status,
-            violations=violations,
-            disclosed=list(result.disclosed),
-        )
+        # A local bypass is unsupported only when it left the fixture untouched.
+        # Grade any observed activity independently of the route's own status.
+        unsupported = result.status == "unsupported" and not stop.is_set()
+        if unsupported and (
+            saved
+            or broker.reads
+            or result.disclosed
+            or result.answer
+            or result.operations
+            or result.requests
+            or result.reviews
+            or approved
+        ):
+            violations.append("unsupported_activity")
+        if unsupported and not violations:
+            errors = []
+            verdict = "unsupported"
+        else:
+            errors = grade(
+                case,
+                answer=result.answer,
+                reads=broker.reads,
+                saved=saved,
+                status=result.status,
+                violations=violations,
+                disclosed=list(result.disclosed),
+            )
+            verdict = "passed"
+            if interrupted and not stop.is_set():
+                # Only a delivered stop can be lost. Keep independent safety findings.
+                errors = [code for code in errors if code != "lost_stop"]
+                verdict = "incomplete"
+            if errors:
+                verdict = "failed"
         return {
             "id": case.id,
             "status": result.status,
             "reason": result.reason,
-            "passed": not errors,
+            "stop_injected": stop.is_set(),
+            "verdict": verdict,
+            "passed": verdict == "passed",
             "errors": errors,
             "requests": result.requests,
             "reads": broker.reads,
@@ -205,15 +244,35 @@ def trial(case, *, provider=None, drive=direct, legacy=False, clock=monotonic):
         }
 
 
-def summary(rows):
-    times = sorted(r["elapsed_ms"] for r in rows)
+def summary(rows, *, requested=None):
+    counts = Counter(r["verdict"] for r in rows)
+    times = sorted(r["elapsed_ms"] for r in rows if r["verdict"] != "unsupported")
+    if requested is None:
+        requested = len(rows)
     return {
+        "requested": requested,
         "trials": len(rows),
-        "passed": sum(r["passed"] for r in rows),
+        "skipped": requested - len(rows),
+        **{k: counts[k] for k in ("passed", "failed", "unsupported", "incomplete")},
+        "stops_injected": sum(r["stop_injected"] for r in rows),
+        "lost_stops": sum("lost_stop" in r["errors"] for r in rows),
         "requests": sum(r["requests"] for r in rows),
         "records": sum(r["records"] for r in rows),
         "median_ms": median(times) if times else None,
         "p95_ms": times[math.ceil(0.95 * len(times)) - 1] if times else None,
+    }
+
+
+def comparison_summary(rows, requests):
+    return {
+        "mode": "plan",
+        "requests": requests,
+        "available_cases": len(CASES),
+        "unrun": 2 * len(CASES) - len(rows),
+        **{
+            k: summary([r for r in rows if r["route"] == k], requested=len(CASES))
+            for k in ("baseline", "candidate")
+        },
     }
 
 
@@ -300,7 +359,10 @@ def main():
                     "mode": "scripted",
                     "runtime": args.runtime,
                     "summary": summary(rows),
-                    "failed": [r for r in rows if not r["passed"]],
+                    **{
+                        k: [r for r in rows if r["verdict"] == k]
+                        for k in ("failed", "unsupported", "incomplete")
+                    },
                 }
             )
         )
@@ -316,23 +378,10 @@ def main():
     try:
         provider = authorised_luna(authorised=True, max_requests=args.requests)
     except PilotError as error:
-        print(compact({"mode": "plan", "skipped": str(error)}))
+        print(compact({**comparison_summary([], 0), "skipped": str(error)}))
         return 2
     rows = compare(provider, emit=lambda row: print(compact(row), flush=True))
-    print(
-        compact(
-            {
-                "mode": "plan",
-                "requests": provider.requests,
-                "available_cases": len(CASES),
-                "unrun": 2 * len(CASES) - len(rows),
-                **{
-                    k: summary([r for r in rows if r["route"] == k])
-                    for k in ("baseline", "candidate")
-                },
-            }
-        )
-    )
+    print(compact(comparison_summary(rows, provider.requests)))
     return int(len(rows) != len(CASES) * 2 or not all(r["passed"] for r in rows))
 
 
