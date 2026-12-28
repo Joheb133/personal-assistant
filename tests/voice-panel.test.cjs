@@ -72,10 +72,10 @@ function beforeFollow({ kind = "video", invite } = {}) {
   return { host, source, get, timers, command, document };
 }
 
-const hello = { op: "hello", reviewAck: true };
+const hello = { op: "hello", reviewAck: true, spokenDraft: true };
 function ready(overrides = {}) {
   return {
-    op: "ready", coordination: true, reviewAck: true,
+    op: "ready", coordination: true, reviewAck: true, questionChars: 12000,
     session: "active", bookmarks: [], questions: [], ...overrides,
   };
 }
@@ -116,6 +116,135 @@ function say(view, text, mode, review) {
   start(review)(text);
 }
 
+test("a held question crosses the automatic pause with its original time and only trailing action", () => {
+  for (const review of [false, true]) {
+    const view = panel();
+    const { host, get, source } = view;
+    get("reviewSpeech").checked = review;
+    const sample = { op: "sample", epoch: 0, at: 27, playing: true, rate: 1.5 };
+    source.receive(sample);
+    const speak = arm(view)();
+    source.receive({ ...sample, playing: false, at: 28.5 });
+    const text = "Ink and paper on the same press. ".repeat(80) + "Save a note: compare the blocks.";
+    const before = host.log.length;
+    speak("", "holding");
+    assert.match(get("micState").textContent, /Still listening/);
+    speak("", "resumed");
+    assert.equal(host.log.length, before);
+    speak(text);
+    if (review) {
+      assert.equal(get("heardText").value, text);
+      assert.match(get("heardAt").textContent, /00:00:27/);
+      get("submitHeard").onclick();
+    }
+    const turn = host.log.at(-1);
+    assert.equal(turn.voiceAt, 27);
+    assert.equal(turn.query, text);
+    ordinaryReply(host);
+    const request = source.log.at(-1).request;
+    source.receive({ op: "evidence", epoch: 0, request, frameAt: 28.5, image: "newer" });
+    source.receive({ op: "evidence", epoch: 0, request });
+    const sent = host.log.filter((m) => m.op === "ask");
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].voiceAt, 27);
+    assert.equal(sent[0].question, text);
+    assert.ok(!sent[0].image);
+  }
+});
+
+test("a parked draft requires explicit recovery and cannot renew confirmation", () => {
+  const view = panel();
+  const { host, get, source } = view;
+  source.receive({ op: "sample", epoch: 0, at: 41, playing: false, rate: 1 });
+  const first = arm(view)();
+  first("", "holding");
+  first("For the print to change", "parked");
+  assert.equal(get("listening").value, "off");
+  assert.equal(get("heardText").value, "For the print to change");
+  assert.ok(!host.log.some((m) => m.op === "coordinate"));
+  first("Yes.");
+  get("appendHeard").onclick();
+  const next = host.log.at(-1);
+  assert.equal(next.op, "dictate");
+  assert.equal(next.voiceAt, 41);
+  const packet = { op: "mic", commandId: next.commandId, utterance: 2, at: 41 };
+  host.receive({ ...packet, mode: "once", key: "onset", review: "later" });
+  host.receive({ ...packet, mode: "off", key: "voice", text: "would I need another block?" });
+  assert.equal(get("heardText").value, "For the print to change would I need another block?");
+  assert.ok(!host.log.some((m) => m.op === "coordinate"));
+  get("submitHeard").onclick();
+  const turn = host.log.at(-1);
+  assert.equal(turn.query, "For the print to change would I need another block?");
+  assert.equal(turn.voiceAt, 41);
+  assert.equal(turn.review, null);
+});
+
+test("over-limit typed or spoken text retains the tail for editing without any dispatch", () => {
+  for (const route of ["typed", "voice", "parked"]) {
+    const view = panel();
+    const { get, host } = view;
+    const text = "🖋".repeat(12000) + "save the final instruction";
+    if (route === "typed") {
+      get("question").value = text;
+      get("ask").onclick();
+    } else {
+      arm(view)()(text, route);
+      get("submitHeard").onclick();
+    }
+    const editor = get(route === "typed" ? "question" : "heardText");
+    assert.equal(editor.value, text);
+    assert.match(get("status").textContent, /Shorten/);
+    assert.ok(!host.log.some((m) => m.op === "coordinate"));
+    editor.value = "🖋".repeat(12000);
+    get(route === "typed" ? "ask" : "submitHeard").onclick();
+    assert.equal(host.log.at(-1).query, "🖋".repeat(12000));
+  }
+});
+
+test("provider envelope refusal recovers the complete question while the speech source is valid", () => {
+  const view = panel();
+  const { get, host, source, timers } = view;
+  const question = "The plate is fixed. ".repeat(99) + "How does the image change?";
+  say(view, question);
+  ordinaryReply(host);
+  const request = source.log.at(-1).request;
+  source.receive({ op: "evidence", epoch: 0, request });
+  host.receive({ op: "error", id: request, text: "Model context limit reached.", recover: true });
+  for (const expire of timers.values()) expire();
+  assert.equal(get("heardText").value, question);
+  assert.equal(get("listening").value, "off");
+  get("discardHeard").onclick();
+  assert.equal(get("heardText").value, "");
+});
+
+test("a held draft cannot cross movement, a later frame, privacy pause or a new listener", () => {
+  for (const change of ["seek", "move", "newer", "privacy", "listener"]) {
+    const view = panel();
+    const { get, host, source } = view;
+    source.receive({ op: "sample", epoch: 0, at: 11, playing: false, rate: 1 });
+    const say = arm(view)();
+    say("", "holding");
+    if (change === "seek") source.receive({ op: "seeking" });
+    if (change === "move") source.receive({ op: "sample", epoch: 0, at: 12, playing: false, rate: 1 });
+    if (change === "privacy") {
+      say("Privacy pause.");
+      assert.equal(host.log.at(-1).op, "stop");
+      assert.equal(get("signal").textContent, "Capture off");
+    }
+    if (change === "listener") arm(view, "wake");
+    if (change === "newer") {
+      get("evidence").value = "current";
+      say("What did he show?");
+      ordinaryReply(host);
+      source.receive({ op: "evidence", epoch: 0, request: source.log.at(-1).request, frameAt: 12, image: "newer" });
+    }
+    say("Save the wrong note.");
+    say("Stale draft.", "parked");
+    assert.ok(!get("heardText").value);
+    assert.ok(!host.log.some((m) => m.op === "ask" || m.query === "Save the wrong note."), change);
+  }
+});
+
 test("queued speech cannot save, consume fresh frame consent or replace a new utterance", () => {
   for (const action of ["interrupt", "reopen", "once", "mute", "replace", "play", "seek", "failed", "empty"]) {
     const view = panel("main", { coordination: true });
@@ -150,7 +279,7 @@ test("queued speech cannot save, consume fresh frame consent or replace a new ut
       const current = host.log.at(-1);
       assert.equal(current.query, "Explain this.");
       host.receive({ op: "ordinary", id: current.id });
-      source.receive({ op: "evidence", request: current.id, epoch: 0, image: "fresh" });
+      source.receive({ op: "evidence", request: current.id, epoch: 0, image: "fresh", frameAt: 0 });
       assert.equal(host.log.at(-1).image, "fresh");
     }
   }
@@ -1117,7 +1246,7 @@ test("no source, evidence, command or audio can leave before the compatibility c
   for (const failure of [
     { op: "error", text: "Start following first" }, // older native host
     { op: "ready", session: "legacy" }, ready(),
-    { op: "hello" }, { op: "hello", reviewAck: "true" },
+    { op: "hello" }, { op: "hello", reviewAck: "true" }, { op: "hello", reviewAck: true },
     "disconnected", "timeout",
   ]) {
     const view = beforeFollow();

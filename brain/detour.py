@@ -13,9 +13,9 @@ _TIMED_LINE = re.compile(r"^\[(\d+(?:\.\d+)?)s\] (.+)$", re.MULTILINE)
 _SENTENCE_END = re.compile(r"""[.!?]["'’”)]*$""")
 
 
-def _replay_at(a: Activity, passage: str) -> float:
+def _replay_at(a: Activity, passage: str, *, at=None) -> float:
     """Estimate a sentence boundary in media time without storing source text."""
-    at = a.position
+    at = a.position if at is None else at
     start = max(0, at - 20)
     fallback = max(0, at - 8)
     # Pasted lines and captions are timestamped near the start of a cue.
@@ -112,7 +112,9 @@ def info(a: Activity) -> dict | None:
     }
 
 
-def begin(a: Activity, question: str, mode=None, passage="", *, exact=False) -> dict:
+def begin(
+    a: Activity, question: str, mode=None, passage="", *, exact=False, at=None
+) -> dict:
     """Keep the original pin across follow-up questions, seeks and restarts."""
     pin = info(a)
     if pin:
@@ -121,6 +123,7 @@ def begin(a: Activity, question: str, mode=None, passage="", *, exact=False) -> 
         a.mode = "teach"
         return pin
     mode = a.mode if mode is None else mode
+    at = a.position if at is None else at
     if mode not in _MODES or not question.strip():
         raise ValueError("Choose a discussion mode and a question for the detour.")
     a.state["detour"] = {
@@ -130,9 +133,9 @@ def begin(a: Activity, question: str, mode=None, passage="", *, exact=False) -> 
         "revision": a.source_revision,
         "question": question.strip()[:450],
         "mode": mode,
-        "location": a.location(),
-        "at": a.position,
-        "replay_at": (a.position if exact else _replay_at(a, passage))
+        "location": a.location(at=at),
+        "at": at,
+        "replay_at": (at if exact else _replay_at(a, passage, at=at))
         if a.kind == "video"
         else 0,
         "rate": a.state.get("speed", 1),

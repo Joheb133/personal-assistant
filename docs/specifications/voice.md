@@ -45,6 +45,10 @@ The [draft rules](../../brain/spoken_draft.py) inspect up to 512 trailing charac
 
 After 30 seconds of quiet the listener parks unfinished text. A draft can also cross the 12,000-character submission limit. Recovery includes the crossing segment up to 24,000 characters in total. Beyond that bound recognition fails visibly and sends nothing. The [synthetic cases](../../tests/test_spoken_draft.py) exercise the listener and fake device callback. They cannot establish recognition accuracy, acoustic echo rejection or comfort with natural pauses.
 
+Both clients keep the first onset, defer optional discussion preloading and offer [manual recovery](../LIVE.md#thinking-aloud). Continuing a parked draft adds one dictation for review. It grants no new approval. Study Along uses the last available sample at onset, allowing up to two seconds of playback at the selected rate for the automatic pause. It keeps the original time for retrieval, the question and a new detour. The player checkpoint can be later. The complete submitted question reaches the existing discussion path. Saved return cards and conversation history still contain bounded excerpts.
+
+The [client tests](../../tests/test_draft_clients.py) exercise the real desktop and host with disposable data and simulated inference. The [panel tests](../../tests/voice-panel.test.cjs) use simulated browser ports. The panel and native host require matching draft support before opening a source. Reload both before a live trial.
+
 ## 6.6 Spoken draft acceptance tests
 
 Run paired transcript and timed synthetic audio trials without a physical microphone. Use invented examples alongside the motivating case. Verify the actual submitted text, number of requests, timing, audio playback and resulting state.

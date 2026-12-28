@@ -231,7 +231,17 @@ Both clients share `data/voice/audio.json` on this PC. Existing microphone prefe
 
 Say “stop listening” during a recognised turn or use the visible controls. In the desktop main window, **Ctrl+Shift+M** disarms the microphone and cancels speech. **Interrupt** ends one-shot dictation and discards any unfinished transcript. A continuous desktop mic mode stays active for your next utterance. In Study Along, **Interrupt** disarms the microphone. The desktop microphone times out after 15 minutes without detected interaction. In Study Along the activity timeout applies, so continuous playback keeps an explicitly selected mic mode active.
 
-**Review speech** pauses the desktop microphone after a spoken question and offers an editable draft. Choose **Discuss** or **Discard**. The regular editor is separate. **Advanced → Session spellings** accepts up to eight comma-separated terms of 32 characters each. Select **Apply** after editing. Escape clears the spellings and the draft. The desktop **Dictate** action always uses the editor.
+**Review speech** pauses the desktop microphone after a spoken question and offers an editable draft. Choose **Discuss**, **Continue speaking** or **Discard**. The regular editor is separate. **Advanced → Session spellings** accepts up to eight comma-separated terms of 32 characters each. Select **Apply** after editing. Escape clears the spellings and the draft. Ordinary desktop **Dictate** places text in the editor.
+
+### Thinking aloud
+
+In an open microphone mode on desktop or in Study Along, say **“Let me think out loud”** by itself. Wait for **Still listening**. You can now speak several complete sentences and pause to find a word. Say **“I'm done, go ahead”** to submit the whole thought once, or **“Discard that draft”** to abandon it. **“Stop listening”** disarms the microphone. **“Privacy pause”** clears the desktop session or ends the Study Along invitation. Previously saved records remain.
+
+“Give me a moment” also starts a hold. With speech and questions enabled, the assistant can acknowledge a hold or presence check once. Speaking again interrupts that acknowledgement. The assistant stays quiet during ordinary thinking pauses. It can recognise some incomplete clauses automatically. If your opening sentence sounds like a complete request, use the explicit hold first.
+
+After 30 seconds of quiet, unfinished text moves to review and the microphone switches off. **Continue speaking** adds one more dictation and returns to review. Edit the wording, choose **Discuss** on desktop or **Send** in Study Along, or discard it. Review also opens if a draft exceeds 12,000 characters or the provider cannot fit an ordinary question with its evidence. Shorten it before retrying. If a single recognition result takes the draft past 24,000 characters, the client reports the failure and sends nothing. A recording gap can also require a fresh start.
+
+Speech stays with the original screen selection or sampled lesson position. Changing the source can clear a draft. An expired frame or approval needs a fresh selection or review. Study Along pauses the video on the first onset. If the player advances briefly before pausing, a later frame cannot stand in for the one you asked about. See the [spoken draft rules](specifications/voice.md#local-baseline).
 
 ## Speech controls
 
@@ -253,6 +263,8 @@ Run `python -m scripts.speech_compare` to compare Whisper and Parakeet on identi
 Run `python -m scripts.voice_smoke` with the portable voice and discussion models installed. The presence check uses a paced synthetic “Can you hear me?” with warm Whisper and Kokoro. Three Natural-mode trials on the development PC produced a median of 454 ms from the end of generated input to the first non-silent reply sample in memory. An earlier run before adaptive timing and caching measured 1,087 ms. The generated clip includes a short trailing silence. This measurement excludes wake detection, UI scheduling, real microphone and headphone buffering, and cloud generation. The app caches the fixed presence reply only in memory.
 
 ### Onset preloading
+
+Preloading now waits for the listener to finish the spoken request. An unfinished draft uses no discussion request. The earlier timing measurements below used preloading at the start of speech.
 
 Select **Advanced → Preload on speech** on the desktop or use **More options** in Study Along. It is off by default. Set `AI_TEACHER_VOICE_WARMUP=1` in the launching environment to start with it checked. The desktop prepares the selected discussion model. Study Along prepares the 8B text model, so a visual question can still incur a model switch. Passive following never triggers the preload. A speculative load lasts about 30 seconds. A completed answer normally keeps the model resident for 60 seconds.
 

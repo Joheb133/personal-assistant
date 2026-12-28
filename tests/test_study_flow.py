@@ -39,7 +39,7 @@ def lesson(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "hello", [None, {}, {"reviewAck": False}, {"reviewAck": "yes"}]
+    "hello", [None, {}, {"reviewAck": False}, {"reviewAck": "yes"}, {"reviewAck": True}]
 )
 def test_study_native_host_rejects_an_older_panel_before_opening(tmp_path, hello):
     sent = []
@@ -63,11 +63,11 @@ def test_study_native_handshake_precedes_the_invitation(tmp_path):
     host = Host(
         MemoryService(tmp_path / "vault", tmp_path / "test.db", {}), sent.append
     )
-    host.queue.put({"op": "hello", "reviewAck": True})
+    host.queue.put({"op": "hello", "reviewAck": True, "spokenDraft": True})
     host.queue.put({"op": "open", "source": SOURCE, "planAware": True})
     host.queue.put({"op": "disconnect"})
     host.run()
-    assert sent[0] == {"op": "hello", "reviewAck": True}
+    assert sent[0] == {"op": "hello", "reviewAck": True, "spokenDraft": True}
     assert sent[1]["op"] == "ready" and sent[1]["reviewAck"] is True
     assert sent[1]["coordination"] is True and sent[1]["session"]
 
@@ -893,8 +893,9 @@ def test_mic_terms_and_optional_warmup_stay_local(lesson):
         send("sample", seq=2, epoch=0, at=29, rate=1.5)
         assert not warm.called
         send("_mic", tag=tag, key="onset", text="")
-        warm.assert_called_once()
+        warm.assert_not_called()
         send("_mic", tag=tag, key="voice", text="What?")
+        warm.assert_called_once()
         assert "Multiplying" in sent[-1]["hintText"]
         send("warm_mode", enabled=False)
         assert h.warmup.stop.is_set()
