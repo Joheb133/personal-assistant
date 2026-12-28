@@ -189,9 +189,13 @@ class PlanChat(Chat):
         self.budget.check_context(wire, image)
         return wire
 
-    async def events(self, token, wire):
+    async def events(self, token, wire, before_send):
         async with (
-            httpx.AsyncClient(timeout=60, follow_redirects=False) as http,
+            httpx.AsyncClient(
+                timeout=60,
+                follow_redirects=False,
+                event_hooks={"request": [before_send]},
+            ) as http,
             http.stream(
                 "POST",
                 API + "/responses",
@@ -243,21 +247,29 @@ class PlanChat(Chat):
                     )
                 if stopped.is_set():
                     return
-                self.budget.dispatch(slot, wire, image)
-            # Run on the client's inference thread. Cancel blocked network reads
-            # as well as discarding stale tokens after an interruption.
-            with asyncio.Runner() as runner:
-                events = self.events(token, wire)
-                try:
-                    while not stopped.is_set():
-                        try:
-                            part = runner.run(next_part(events, stopped))
-                        except StopAsyncIteration:
-                            return
-                        if part:
-                            yield part
-                finally:
-                    runner.run(events.aclose())
+
+                async def before_send(_request):
+                    # The runner and HTTP client can both take time to initialise.
+                    if stopped.is_set():
+                        raise asyncio.CancelledError
+                    self.budget.dispatch(slot, wire, image)
+
+                # Cancel blocked reads as well as discarding stale tokens.
+                with asyncio.Runner() as runner:
+                    events = self.events(token, wire, before_send)
+                    try:
+                        while not stopped.is_set():
+                            try:
+                                part = runner.run(next_part(events, stopped))
+                            except StopAsyncIteration:
+                                return
+                            if part:
+                                yield part
+                    finally:
+                        runner.run(events.aclose())
+        except asyncio.CancelledError:
+            if not stopped.is_set():
+                raise
         except (PlanError, BudgetError):
             raise
         except Exception:  # noqa: BLE001 - prevent provider diagnostics from leaking to chat

@@ -1,14 +1,61 @@
 """Disposable inference allowances, with no account, network or device."""
 
+import asyncio
 from io import BytesIO
 from threading import Event
 from unittest.mock import Mock
 
+import httpx
 import pytest
 
+from brain.agent_plan import PlanProvider
+from brain.agent_types import PilotError, Request
 from brain.live_session import LocalChat
 from brain.plan_chat import PlanChat
 from brain.provider_budget import BudgetError, ProviderBudget
+
+
+@pytest.mark.parametrize("pilot", [False, True])
+@pytest.mark.parametrize("stage", ["runner", "http"])
+def test_cancel_during_async_setup_preserves_last_request(monkeypatch, pilot, stage):
+    stop = Event()
+    send = Mock(side_effect=AssertionError("unexpected dispatch"))
+    transport = httpx.MockTransport(send)
+
+    class Runner(asyncio.Runner):
+        def __enter__(self):
+            runner = super().__enter__()
+            if stage == "runner":
+                stop.set()
+            return runner
+
+    class Client(httpx.AsyncClient):
+        def __init__(self, **options):
+            super().__init__(**{**options, "transport": transport})
+
+        async def __aenter__(self):
+            client = await super().__aenter__()
+            if stage == "http":
+                stop.set()
+            return client
+
+    monkeypatch.setattr(asyncio, "Runner", Runner)
+    monkeypatch.setattr(httpx, "AsyncClient", Client)
+    if pilot:
+        provider = PlanProvider(max_requests=1, transport=transport)
+        request = Request("Answer.", ({"role": "user", "content": "Fixture"},), ())
+        with pytest.raises(PilotError, match="cancelled"):
+            provider.complete(request, stop.is_set)
+        assert not provider.stats
+    else:
+        budget = ProviderBudget(plan=True, max_requests=1)
+        provider = PlanChat(Mock(), "account", "model", budget=budget)
+        provider.store.token.return_value = "fixture"
+        assert not list(provider.stream("Fixture", (), None, stop))
+    assert stop.is_set()
+    send.assert_not_called()
+    assert provider.budget.requests == provider.budget.input_bytes == 0
+    assert provider.budget.remaining == 1
 
 
 def test_unspent_reservations_release_once_and_never_cross_sessions():

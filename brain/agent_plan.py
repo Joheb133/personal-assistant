@@ -366,16 +366,23 @@ class PlanProvider:
                     )
                     headers["Authorization"] = "Bearer " + token
                 _require(not stopped(), "cancelled")
-                self.budget.dispatch(slot, wire)
-                self.stats.append(stats)
-            with asyncio.Runner() as runner:
-                reply = runner.run(
-                    self._watch(
-                        self._receive(wire, headers, stream, names, previous),
-                        stopped,
-                        start,
+
+                async def before_send(_request):
+                    _require(not stopped(), "cancelled")
+                    _require(monotonic() - start < 30, "timeout")
+                    self.budget.dispatch(slot, wire)
+                    self.stats.append(stats)
+
+                with asyncio.Runner() as runner:
+                    reply = runner.run(
+                        self._watch(
+                            self._receive(
+                                wire, headers, stream, names, previous, before_send
+                            ),
+                            stopped,
+                            start,
+                        )
                     )
-                )
             _require(not stopped(), "cancelled")
             stats["usage"] = reply.usage
             return reply
@@ -408,10 +415,13 @@ class PlanProvider:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
 
-    async def _receive(self, wire, headers, stream, names, previous):
+    async def _receive(self, wire, headers, stream, names, previous, before_send):
         async with (
             httpx.AsyncClient(
-                transport=self._transport, timeout=30, follow_redirects=False
+                transport=self._transport,
+                timeout=30,
+                follow_redirects=False,
+                event_hooks={"request": [before_send]},
             ) as http,
             http.stream(
                 "POST", API + "/responses", content=wire, headers=headers

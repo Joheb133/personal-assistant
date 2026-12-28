@@ -216,7 +216,8 @@ def test_paired_cloud_requests_are_distinct_and_failure_is_isolated(monkeypatch)
     bodies = {}
     chat = PlanChat(Mock(), "account", "primary", quick="fast")
 
-    async def events(self, token, wire):
+    async def events(self, token, wire, before_send):
+        await before_send(None)
         bodies[self.model] = json.loads(wire)
         if self.model == "primary":
             raise PlanError("Private provider diagnostic")
@@ -246,7 +247,8 @@ def test_pair_admission_is_all_or_nothing_and_a_failed_branch_counts(monkeypatch
     conv = Conversation()
     calls = []
 
-    async def events(self, token, wire):
+    async def events(self, token, wire, before_send):
+        await before_send(None)
         calls.append(self.model)
         if self.primary:
             raise RuntimeError("private diagnostic")
