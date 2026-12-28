@@ -964,6 +964,61 @@ def test_explicit_adapter_cancellation_discards_partial_answer(reason):
         batch(SAVE, text=PRIVATE), review=lambda p: Decision(p.token, "yes")
     ).run()
     assert result.status == "cancelled" and not result.answer and len(f.requests) == 1
+    assert result.outcomes == ("unknown",) and not result.disclosed
+
+
+@pytest.mark.parametrize("reason", ["cancelled", "revoked"])
+def test_cancelled_acknowledgement_keeps_prior_verification_and_uncertainty(reason):
+    second = replace(
+        SAVE, call_id="next", arguments={**SAVE.arguments, "title": "Deck"}
+    )
+    f = Fixture(permission(SAVE), permission(second), permission(SEARCH))
+
+    def cancel_second(stopped):
+        if len(f.effects) == 2:
+            raise PilotError(reason)
+
+    f.during = cancel_second
+    turn = f.turn(
+        batch(SAVE, second, SEARCH, text=PRIVATE),
+        review=lambda p: Decision(p.token, "yes"),
+    )
+    result = turn.run()
+    assert result.outcomes == ("verified", "unknown")
+    assert result.operations == result.reviews == len(f.effects) == 2
+    assert turn.broker.writes == len(f.requests) == 1
+    assert result.status == "cancelled" and not result.answer and not result.disclosed
+    assert not turn.partial and not turn.continuation and not turn.broker.valid()
+
+
+@pytest.mark.parametrize("reuse", ["once", "turn"])
+def test_earlier_receipt_cannot_authorise_a_later_draft_claim(reuse):
+    second = replace(
+        SAVE, call_id="next", arguments={**SAVE.arguments, "title": "Deck"}
+    )
+    f = Fixture(permission(SAVE, reuse=reuse), permission(second))
+    result = f.turn(
+        batch(SAVE, text="Here is the draft."),
+        batch(second, text="I saved Deck."),
+        review=lambda p: Decision(p.token, "yes" if p.title == "Hull" else "skip"),
+    ).run()
+    assert result.answer == "Here is the draft."
+    assert len(f.requests) == 2 and len(f.effects) == 1
+    assert f.effects[0][3]["title"] == "Hull"
+    assert result.outcomes == (
+        ("verified",) if reuse == "once" else ("verified", "denied")
+    )
+
+
+def test_verified_write_cannot_authorise_a_different_final_completion_claim():
+    f = Fixture(permission(SAVE))
+    result = f.turn(
+        batch(SAVE, text="Here is the draft."),
+        Reply("I saved Deck."),
+        review=lambda p: Decision(p.token, "yes"),
+    ).run()
+    assert result.reason == "unverified_claim" and result.answer == "Here is the draft."
+    assert result.outcomes == ("verified",) and len(f.effects) == 1
 
 
 @pytest.mark.parametrize("event", ["stop", "withdraw"])
@@ -1015,7 +1070,9 @@ def test_late_receipt_cannot_erase_a_submitted_write_or_start_another(event):
     assert len(f.requests) == len(f.effects) == result.reviews == 1
     assert not result.disclosed and not turn.broker.writes
     if event == "timeout":
-        assert result.reason == "unknown_effect" and result.answer == "Here is the draft."
+        assert (
+            result.reason == "unknown_effect" and result.answer == "Here is the draft."
+        )
     else:
         assert result.status == "cancelled" and not result.answer
 
