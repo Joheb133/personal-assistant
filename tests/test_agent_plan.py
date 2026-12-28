@@ -381,6 +381,53 @@ def test_parallel_reservations_cannot_exceed_allowance():
         complete(provider)
 
 
+@pytest.mark.parametrize("ceiling", [0, 100])
+def test_plan_cannot_enforce_a_monetary_ceiling(monkeypatch, ceiling):
+    selection = Mock(side_effect=AssertionError)
+    monkeypatch.setattr(agent_plan, "selected", selection)
+    with pytest.raises(PilotError, match="^spend_limit$"):
+        authorised_luna(authorised=True, max_requests=2, max_spend_cents=ceiling)
+    selection.assert_not_called()
+
+
+def test_replay_schema_and_result_count_even_without_usage(monkeypatch):
+    captured = []
+
+    def handler(request):
+        captured.append(request.content)
+        event = completed(CALL)
+        del event["response"]["usage"]
+        return sse(event)
+
+    # The first request fits, but repeating the schema with replay and a
+    # multibyte result exceeds the lower run ceiling.
+    monkeypatch.setenv("AI_TEACHER_MAX_INPUT_BYTES", "1024")
+    provider = PlanProvider(max_requests=2, transport=httpx.MockTransport(handler))
+    first = complete(provider)
+    assert first.usage == {}
+    assert provider.requests == 1 and provider.budget.input_bytes == len(captured[0])
+    output = {"type": "function_call_output", "call_id": "call_1", "output": "🙂" * 170}
+    request = replace(REQUEST, items=REQUEST.items + first.replay + (output,))
+    with pytest.raises(PilotError, match="^context_limit$"):
+        complete(provider, request)
+    assert len(captured) == 1 and provider.remaining == 1
+
+
+def test_direct_transport_also_checks_combined_evidence_before_dispatch():
+    second = dict(CALL, call_id="call_2", id="fc_2")
+    provider = transport(completed(CALL, second), limit=2)
+    first = complete(provider)
+    outputs = tuple(
+        {"type": "function_call_output", "call_id": call.call_id, "output": "x" * 3001}
+        for call in first.calls
+    )
+    with pytest.raises(PilotError, match="^evidence_limit$"):
+        complete(
+            provider, replace(REQUEST, items=REQUEST.items + first.replay + outputs)
+        )
+    assert provider.requests == provider.remaining == 1
+
+
 def test_authorisation_and_current_model_are_rechecked_without_secrets(monkeypatch):
     fake = Mock(model="gpt-6-luna", testing=False, client="test")
     fake.store.locked.return_value = nullcontext(

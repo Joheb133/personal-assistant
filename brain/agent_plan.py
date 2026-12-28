@@ -6,7 +6,6 @@ inference retries, API key, account selection changes or implicit tool execution
 
 import asyncio
 import json
-from threading import Lock
 from time import monotonic
 
 import httpx
@@ -14,10 +13,16 @@ import httpx
 from .agent_types import Call, PilotError, Reply, Request
 from .plan_auth import API, SCOPE, PlanError
 from .plan_chat import selected
+from .provider_budget import (
+    MAX_EVIDENCE_CHARS,
+    MAX_INPUT_BYTES,
+    MAX_STREAM_BYTES,
+    BudgetError,
+    ProviderBudget,
+    encode,
+)
 
 _NAMESPACE = "jarvis"
-_MAX_INPUT = 32 * 1024
-_MAX_STREAM = 512 * 1024
 _MAX_ARGUMENTS = 8192
 _COUNTED = {
     "response.created",
@@ -94,6 +99,7 @@ def _payload(model, request: Request):
         names.add(tool["name"])
     # Only text and validated continuation items belong in this pilot.
     pending, previous = set(), set()
+    evidence = 0
     for item in request.items:
         kind = item.get("type")
         if kind == "function_call":
@@ -111,6 +117,7 @@ def _payload(model, request: Request):
                 "replay",
             )
             pending.remove(item["call_id"])
+            evidence += len(item["output"])
         elif kind == "reasoning":
             _require(
                 set(item) <= {"type", "id", "encrypted_content", "summary"}
@@ -156,10 +163,9 @@ def _payload(model, request: Request):
                 "tools": request.tools,
             }
         ]
-    wire = json.dumps(
-        body, separators=(",", ":"), ensure_ascii=False, allow_nan=False
-    ).encode()
-    _require(len(wire) <= _MAX_INPUT, "context_limit")
+    wire = encode(body)
+    _require(len(wire) <= MAX_INPUT_BYTES, "context_limit")
+    _require(evidence <= MAX_EVIDENCE_CHARS, "evidence_limit")
     return wire, names, previous
 
 
@@ -306,23 +312,22 @@ class _Stream:
 class PlanProvider:
     """One explicit allowance shared by all turns and continuations in a trial."""
 
-    def __init__(self, *, max_requests, transport=None):
+    def __init__(self, *, max_requests, transport=None, max_spend_cents=None):
         _require(type(max_requests) is int and 1 <= max_requests <= 40, "request_limit")
-        self._lock = Lock()
-        self._limit = max_requests
-        self._used = 0
+        self.budget = ProviderBudget(
+            plan=True, max_requests=max_requests, max_spend_cents=max_spend_cents
+        )
         self._transport = transport
         self._chat = None
         self.stats = []
 
     @property
     def requests(self):
-        with self._lock:
-            return self._used
+        return self.budget.requests
 
     @property
     def remaining(self):
-        return self._limit - self.requests
+        return self.budget.remaining
 
     def complete(self, request: Request, stopped) -> Reply:
         _require(not stopped(), "cancelled")
@@ -340,22 +345,22 @@ class PlanProvider:
         )
         stream = _Stream()
         stats = {"input_bytes": len(wire), "events": stream.events}
-        with self._lock:
-            _require(self._used < self._limit, "request_limit")
-            self._used += 1
-            self.stats.append(stats)
         start = monotonic()
         try:
-            headers = {
-                "Accept": "text/event-stream",
-                "Content-Type": "application/json",
-            }
-            if self._chat:
-                token = self._chat.store.token(
-                    self._chat.client, active_model=self._chat.model
-                )
-                headers["Authorization"] = "Bearer " + token
-            _require(not stopped(), "cancelled")
+            with self.budget.reserve() as slot:
+                self.budget.check_context(wire)
+                headers = {
+                    "Accept": "text/event-stream",
+                    "Content-Type": "application/json",
+                }
+                if self._chat:
+                    token = self._chat.store.token(
+                        self._chat.client, active_model=self._chat.model
+                    )
+                    headers["Authorization"] = "Bearer " + token
+                _require(not stopped(), "cancelled")
+                self.budget.dispatch(slot, wire)
+                self.stats.append(stats)
             with asyncio.Runner() as runner:
                 reply = runner.run(
                     self._watch(
@@ -369,6 +374,8 @@ class PlanProvider:
             return reply
         except PilotError:
             raise
+        except BudgetError as exc:
+            raise PilotError(exc.code) from None
         except PlanError:
             raise PilotError("authentication") from None
         except (httpx.TimeoutException, TimeoutError):
@@ -417,7 +424,7 @@ class PlanProvider:
             received = 0
             async for chunk in response.aiter_bytes():
                 received += len(chunk)
-                _require(received <= _MAX_STREAM, "stream_limit")
+                _require(received <= MAX_STREAM_BYTES, "stream_limit")
                 lines = (pending + chunk).split(b"\n")
                 pending = lines.pop()
                 for line in lines:
@@ -430,11 +437,12 @@ class PlanProvider:
         raise PilotError("incomplete")
 
 
-def authorised_luna(*, authorised, max_requests):
+def authorised_luna(*, authorised, max_requests, max_spend_cents=None):
     """Check plan selection and catalogue, leaving configuration untouched."""
     _require(authorised is True, "not_authorised")
-    provider = PlanProvider(max_requests=max_requests)
+    provider = PlanProvider(max_requests=max_requests, max_spend_cents=max_spend_cents)
     try:
+        provider.budget.check_available()
         chat = selected()
         _require(chat and not chat.testing, "unavailable")
         with chat.store.locked() as data:
@@ -445,5 +453,7 @@ def authorised_luna(*, authorised, max_requests):
         return provider
     except PilotError:
         raise
+    except BudgetError as exc:
+        raise PilotError(exc.code) from None
     except Exception:  # noqa: BLE001 - keep account details out of diagnostics
         raise PilotError("authentication") from None
