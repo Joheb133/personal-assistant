@@ -396,18 +396,46 @@ test("open microphone requires a choice, pauses on speech and stops on interrupt
   assert.equal(host.log.at(-1).mode, "off");
   assert.equal(get("micState").textContent, "Microphone off");
 });
-test("spoken stop listening disarms the microphone without another model question", () => {
-  const { host, get } = panel();
-  host.receive({
-    op: "mic",
-    key: "voice",
-    mode: "wake",
-    text: "Stop listening.",
-  });
-  assert.equal(host.log.at(-1).mode, "off");
-  assert.equal(get("question").value, "");
-  assert.equal(
-    host.log.some((e) => e.op === "ask"),
-    false,
-  );
+test("explicit microphone stops abandon pending approvals before disarming", () => {
+  for (const text of ["Microphone off", "Stop listening.", "Jarvis, microphone off!", "Please, stop listening."]) {
+    for (const input of ["typed", "spoken", "review"]) {
+      const { host, source, get } = panel(null, { coordination: true });
+      get("reviewSpeech").checked = input === "review";
+      const start = host.log.length;
+      if (input === "typed") {
+        get("question").value = text;
+        get("ask").onclick();
+      } else {
+        host.receive({ op: "mic", key: "onset", mode: "chat" });
+        host.receive({ op: "mic", key: "voice", mode: "chat", text });
+      }
+      const events = host.log.slice(start);
+      assert.deepEqual(events.map((e) => e.op), ["cancel", "mic_mode"], text);
+      assert.equal(events[0].replace, false, text);
+      assert.equal(events[1].mode, "off");
+      assert.equal(get("question").value, "");
+      assert.ok(!source.log.some((e) => e.op === "evidence"));
+    }
+  }
+});
+
+test("a spoken confirmation replaces the turn without cancelling the review", () => {
+  for (const review of [false, true]) {
+    const { host, source, get } = panel(null, { coordination: true });
+    get("reviewSpeech").checked = review;
+    host.receive({ op: "mic", key: "onset", mode: "chat" });
+    host.receive({ op: "mic", key: "voice", mode: "chat", text: "Yes" });
+    if (review) {
+      assert.equal(host.log.at(-1).mode, "off");
+      get("submitHeard").onclick();
+    }
+    const turn = host.log.at(-1);
+    assert.equal(turn.action, "interpret");
+    host.receive({ op: "ordinary", id: turn.id });
+    assert.deepEqual(host.log.filter((e) => e.op === "cancel").map((e) => e.replace), [true]);
+    const evidence = source.log.at(-1);
+    source.receive({ op: "evidence", epoch: 0, request: evidence.request });
+    assert.equal(host.log.at(-1).op, "ask");
+    assert.equal(host.log.at(-1).question, "Yes");
+  }
 });
