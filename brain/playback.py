@@ -4,6 +4,15 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+# A second clause following a topic rules out local replay. Keep this separate
+# from the request separators that can split a discussion into actions.
+_DESKTOP_FOLLOWUP = re.compile(
+    r"(?:[,:]\s*|\b(?:and|but|or|so|then|also)\s+)"
+    r"(?:then|who|whose|which|what|when|where|why|how|can't|won't|"
+    r"(?:can|could|may|might|must|shall|should|will|would|do|does|did|"
+    r"am|is|are|was|were|have|has|had)(?:n't)?)\s+\S"
+)
+
 
 def playback_command(text, *, desktop=False):
     phrase = text.casefold().strip(" .?!").replace("’", "'")
@@ -40,7 +49,11 @@ def playback_command(text, *, desktop=False):
         from .intents import REQUEST_SEPARATOR
 
         topic = match[1]
-        if re.search(r"[.!?](?=\s)|[;…—]", topic) or REQUEST_SEPARATOR.search(topic):
+        if (
+            re.search(r"[.!?](?=\s)|[;…—]", topic)
+            or REQUEST_SEPARATOR.search(topic)
+            or (desktop and _DESKTOP_FOLLOWUP.search(topic))
+        ):
             return None
         return "about " + topic
     return None

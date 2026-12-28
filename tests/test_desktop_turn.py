@@ -3,6 +3,7 @@
 import json
 import os
 import time
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
 from statistics import median
@@ -172,6 +173,7 @@ class Fixture:
 
 class Legacy(Chat):
     model = "offline"
+    answer = "Ordinary answer."
 
     def __init__(self):
         self.sent = []
@@ -187,7 +189,7 @@ class Legacy(Chat):
             body = self.prepare(question, history, image, style)
             self.budget.dispatch(slot, encode(body))
             self.sent.append((question, history, style))
-            yield "Ordinary answer."
+            yield self.answer
 
 
 def client_window(desktop, monkeypatch, service=None):
@@ -695,20 +697,35 @@ def test_topic_replay_stays_local_for_compounds_decimals_and_descriptions(ui, to
     assert len(fixture.sent) == 1 and not ui.chat.sent and ui.chat.budget.requests == 1
 
 
-@pytest.mark.parametrize("route", ["trial", "ordinary"])
+@pytest.mark.parametrize("route", ["trial", "ordinary", "ordinary_after_trial"])
 @pytest.mark.parametrize(
     "prompt",
     [
         "Repeat the part about hulls. Explain why they float.",
         "Repeat the part about hulls and explain why they float.",
+        "Repeat the part about hulls, then can I build one?",
+        "Repeat the part about hulls and could I build one?",
+        "Repeat the part about hulls, is one enough?",
+        "Repeat the part about hulls but isn't one enough?",
+        "Repeat the part about hulls, then sketch one.",
     ],
 )
-def test_mixed_playback_request_keeps_the_whole_goal(ui, route, prompt):
-    ui.send(spoken=PROMPT, native=Fixture(Reply("Hulls displace water.")).prepare)
-    assert finished(ui) == "Hulls displace water."
-    ui.send(spoken="Repeat the part about hulls.", native=pytest.fail)
-    assert ui.speaker.text.get_nowait()[1] == "Hulls displace water."
-    assert playback_command(prompt, desktop=True) is None
+def test_mixed_playback_request_keeps_the_whole_goal(ui, monkeypatch, route, prompt):
+    answer = "Hulls displace water."
+    if route == "ordinary":
+        ui.chat.answer = answer
+        ui.send(spoken=PROMPT)
+        wait(ui, lambda: ui.status.get() == "Ready")
+    else:
+        ui.send(spoken=PROMPT, native=Fixture(Reply(answer)).prepare)
+        assert finished(ui) == answer
+    ui.send(
+        spoken="Repeat the part about hulls.",
+        native=pytest.fail if route == "trial" else None,
+    )
+    assert ui.speaker.text.get_nowait()[1] == answer
+    monkeypatch.setattr(ui, "playback", pytest.fail)
+    monkeypatch.setattr(client_actions, "run_action", pytest.fail)
     if route == "trial":
         fixture = Fixture(Reply("A hollow hull displaces water."))
         ui.send(spoken=prompt, native=fixture.prepare)
@@ -718,11 +735,19 @@ def test_mixed_playback_request_keeps_the_whole_goal(ui, route, prompt):
     else:
         ui.send(spoken=prompt)
         wait(ui, lambda: ui.status.get() == "Ready")
-        assert len(ui.chat.sent) == 1 and ui.chat.sent[0][0] == prompt
+        assert len(ui.chat.sent) == (2 if route == "ordinary" else 1)
+        submitted = ui.chat.sent[-1][0]
+        if route == "ordinary":
+            # Only an ordinary reply can supply a playback hint.
+            submitted = submitted.splitlines()[-1]
+        assert submitted == prompt
+        assert ui.session.history[-2]["content"] == prompt
+    assert playback_command(prompt, desktop=True) is None
     assert ui.chat.budget.requests == 2
 
 
-def test_background_controls_remain_local_and_reject_late_results(ui):
+@contextmanager
+def blocked_background(ui, monkeypatch):
     entered, release, returned = Event(), Event(), Event()
 
     def blocked(*args, **kwargs):
@@ -731,29 +756,109 @@ def test_background_controls_remain_local_and_reject_late_results(ui):
         returned.set()
         yield SECRET
 
-    ui.chat.stream = blocked
-    ui.task("think", "Compare two hulls.")
-    job = ui.coordinator.work
     try:
-        assert entered.wait(2)
-        ui.send(spoken="Are you still working?", native=pytest.fail)
-        assert "still working" in ui.playback_status.get()
-        assert ui.coordinator.work is job
-        ui.send(spoken="Cancel background task.", native=pytest.fail)
+        with monkeypatch.context() as patch:
+            patch.setattr(ui.chat, "stream", blocked)
+            ui.task("think", "Compare two hulls.")
+            job = ui.coordinator.work
+            assert entered.wait(2)
+        yield job
         assert job.stop.is_set() and not ui.coordinator.work
-        assert not ui.native and not ui.chat.budget.requests
     finally:
         release.set()
     assert returned.wait(2)
     ui.results.put(coordinator.Result(job, SECRET))
     ui.tick()
-    assert not job.answer and not ui.work_status.get()
+    assert not job.answer and not job.finished
     assert SECRET not in transcript(ui) + ui.playback_status.get()
+
+
+def test_background_controls_remain_local_and_reject_late_results(ui, monkeypatch):
+    with blocked_background(ui, monkeypatch) as job:
+        ui.send(spoken="Are you still working?", native=pytest.fail)
+        assert "still working" in ui.playback_status.get()
+        assert ui.coordinator.work is job
+        ui.send(spoken="Cancel background task.", native=pytest.fail)
+        assert not ui.native and not ui.chat.budget.requests
+    assert not ui.work_status.get()
     prompt = "Cancel background task and explain why hulls float."
     fixture = Fixture(Reply("Water pushes up."))
     ui.send(spoken=prompt, native=fixture.prepare)
     assert finished(ui) == "Water pushes up."
     assert len(fixture.sent) == 1 and fixture.sent[0].items[-1]["content"] == prompt
+
+
+def discuss_correction(ui, words):
+    fixture = native_preview(ui)
+    dialog = ui.native_dialog
+    ui.mode.current(2)
+    ui.review.set(True)
+    tag = ui.listener.stop = Event()
+    ui.listener.emit(tag, "onset", "")
+    ui.listener.emit(tag, "voice", "Please paws all.")
+    ui.tick()
+    assert not ui.native and ui.heard_review is dialog
+    assert ui.heard.get() == "Please paws all."
+    ui.heard.delete(0, "end")
+    ui.heard.insert(0, words)
+    next(
+        widget
+        for widget in ui.review_bar.winfo_children()
+        if widget.winfo_class() == "TButton" and widget.cget("text") == "Discuss"
+    ).invoke()
+    assert not ui.heard.get() and not ui.review_bar.winfo_manager()
+    assert len(fixture.sent) == 1 and not fixture.invoked
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "Please pause all.",
+        "Could you cancel background task?",
+        "Please stop listening.",
+    ],
+)
+def test_corrected_stop_after_interruption_rejects_late_work(ui, monkeypatch, words):
+    ui.send(spoken="Explain buoyancy.")
+    wait(ui, lambda: ui.status.get() == "Ready")
+    session, history = ui.session.id, tuple(ui.session.history)
+    assert history
+    with blocked_background(ui, monkeypatch):
+        discuss_correction(ui, words)
+    assert len(ui.chat.sent) == 1 and ui.chat.budget.requests == 2
+    if words == "Please pause all.":
+        assert ui.session.id != session and not ui.session.history
+        assert "Explain buoyancy." not in transcript(ui)
+    else:
+        assert ui.session.id == session and tuple(ui.session.history) == history
+        if words == "Please stop listening.":
+            assert ui.status.get() == "Stopped" and not ui.mode.current()
+        else:
+            assert "cleared" in ui.playback_status.get()
+
+
+@pytest.mark.parametrize("words", ["Yes, please.", "Save once.", "Skip this."])
+def test_corrected_decision_still_belongs_to_the_interrupted_review(ui, words):
+    discuss_correction(ui, words)
+    assert "review changed" in ui.status.get()
+    assert not ui.chat.sent and ui.chat.budget.requests == 1
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "Could you cancel background task and explain why it started?",
+        "Please pause all. Can I keep this draft?",
+        "Please stop listening and explain why you heard that.",
+    ],
+)
+def test_corrected_mixed_stop_is_a_complete_question(ui, words):
+    work = ui.coordinator.work = coordinator.Job("think", "An unrelated job.")
+    discuss_correction(ui, words)
+    wait(ui, lambda: ui.status.get() == "Ready")
+    assert ui.coordinator.work is work and not work.stop.is_set()
+    assert len(ui.chat.sent) == 1 and ui.chat.sent[0][0] == words
+    assert ui.chat.budget.requests == 2
 
 
 def test_linked_reads_use_a_scoped_reference_and_selected_correction(ui):

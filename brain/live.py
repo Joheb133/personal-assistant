@@ -1080,6 +1080,10 @@ class Client:
 
     def submit_heard(self):
         text = self.heard.get().strip()
+        # A corrected local stop is independent of the prompt visible at onset.
+        if self.immediate_control(control_phrase(text)):
+            self.discard_heard()
+            return
         if self.stale_decision(text, self.heard_review):
             return
         if text:
