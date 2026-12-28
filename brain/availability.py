@@ -4,6 +4,7 @@ from . import detour
 from .inventory import ACTIONS, INVENTORY, choices
 from .live_session import LOCAL_TEXT_MODEL, LOCAL_VISION_MODEL
 from .operations import Capability
+from .provider_budget import ProviderBudget
 
 # Give one useful next step. A failed check must not expose adapter diagnostics.
 STEPS = {
@@ -22,6 +23,8 @@ STEPS = {
     "reply": "wait for a reply to replay",
     "account": "reopen this session with a signed-in plan in Assistant Models",
     "model": "choose a discussion model in Assistant Models",
+    "request": "check this session’s model limits",
+    "two_requests": "allow room for two model requests in this session",
     "local": "use a local discussion session",
     "plan": "open a session with a ChatGPT plan",
     "settings": "open the desktop outside practice mode",
@@ -64,6 +67,9 @@ def session_checks(ui, client):
         "local": lambda: not cloud,
         "plan": lambda: bool(cloud),
     }
+    budget = getattr(ui if study else ui.text_chat or ui.chat, "budget", None)
+    if isinstance(budget, ProviderBudget):
+        checks["remaining"] = lambda: budget.remaining
     if cloud:
         # A session is bound to the original selection. A different signed-in
         # model is not a substitute. Token refresh remains at the send boundary.
@@ -133,6 +139,7 @@ class Availability:
         self.session = dispatcher
         self.checked = {}
         self.plan = None
+        self.remaining = None
 
     def check(self, key):
         if key not in self.checked:
@@ -172,11 +179,20 @@ class Availability:
             return d.available[key]()
         if key == "vault":
             return d.service is not None
+        if key in ("request", "two_requests"):
+            if "remaining" not in d.available:
+                return True
+            if self.remaining is None:
+                self.remaining = d.available["remaining"]()
+            return self.remaining >= (2 if key == "two_requests" else 1)
         if key in ("account", "pair") and "plan_models" in d.available:
             if self.plan is None:
                 self.plan = d.available["plan_models"]()
             return self.plan[key]
         return key in ("screen", "media_control", "speech", "account", "idle")
+
+    def model_reason(self, route):
+        return self.check("account") or self.check(route) or self.check("request")
 
     def reason(self, spec: Capability):
         d = self.session
@@ -194,9 +210,12 @@ class Availability:
         ):
             return reason
         for key in spec.needs:
-            if key in ("model", "vision") and self.check("account"):
-                return self.check("account")
-            if reason := self.check(key):
+            reason = (
+                self.model_reason(key)
+                if key in ("model", "vision")
+                else self.check(key)
+            )
+            if reason:
                 if key == "marks" and self.check("video"):
                     return "bookmark an article heading with a section ID first"
                 return reason
@@ -208,11 +227,7 @@ class Availability:
         d = self.session
         if d.client not in ("desktop", "study"):
             return
-        review = (
-            d.client == "desktop"
-            and not self.check("account")
-            and not self.check("model")
-        )
+        review = d.client == "desktop" and not self.model_reason("model")
         source = (op for op in ACTIONS if op.proposal) if proposals_only else INVENTORY
         for spec, reason in choices(d.client, self.reason, full=True, source=source):
             eligible = bool(review and spec.proposal and not reason)

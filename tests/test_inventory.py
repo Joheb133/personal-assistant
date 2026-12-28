@@ -33,6 +33,7 @@ from brain.live_session import LocalChat
 from brain.mcp_server import create_server
 from brain.memory import MemoryService
 from brain.plan_chat import PlanChat
+from brain.provider_budget import ProviderBudget
 from brain.service import BrainService
 
 
@@ -212,6 +213,24 @@ def study(library, monkeypatch):
         host.speaker.close()
         host.ensure_runtime.assert_not_called()
         host.generate.assert_not_called()
+
+
+def test_study_help_keeps_the_last_local_request_for_the_answer(study):
+    host, open_source, _ = study
+    open_source("video")
+    assert _options(host.actions)["preload"]["available"]
+    slots = host.budget.reserve_many(host.budget.remaining - 1)
+    try:
+        options = _options(host.actions)
+        assert options["lesson_text"]["available"]
+        assert not options["preload"]["available"]
+        with host.budget.reserve():
+            assert not _options(host.actions)["discuss"]["available"]
+            assert _options(host.actions)["player"]["available"]
+        assert not host.budget.requests
+    finally:
+        for slot in slots:
+            slot.release()
 
 
 def test_detour_does_not_require_a_pin_until_returning(study):
@@ -427,13 +446,43 @@ def test_failed_checks_do_not_disable_unrelated_controls_or_disclose_diagnostics
     assert d.dispatch("Read that note").text.strip() == "Amber"
 
 
+def test_desktop_help_and_suggestions_follow_the_last_reservation(library):
+    account = Mock()
+    account.selected_models.return_value = ("main", "quick")
+    budget = ProviderBudget(plan=True, max_requests=2)
+    chat = PlanChat(account, "fixture", "main", quick="quick", budget=budget)
+    ui = SimpleNamespace(
+        chat=chat, text_chat=None, cloud=True, coordinator=SimpleNamespace(work=None)
+    )
+    d = client_actions.new_dispatcher(library, session=ui)
+    assert _options(d)["pair"]["available"]
+    with budget.reserve():
+        options = _options(d)
+        assert options["discuss"]["available"]
+        assert not options["pair"]["available"]
+        assert "two model requests" in options["pair"]["reason"]
+        assert "recall" in _offered(d, chat)
+        with budget.reserve():
+            assert not _offered(d, chat)
+            assert "How do tides work?" not in d.describe()
+            assert "model limits" in d.describe(True)
+            assert _options(d)["usage"]["available"]
+            assert d.dispatch("Save a note: Geometry").status == "done"
+            assert d.dispatch("Read that note").text.strip() == "Geometry"
+        assert "recall" in _offered(d, chat)
+    assert _options(d)["pair"]["available"]
+    assert budget.requests == 0
+    account.token.assert_not_called()
+
+
 def test_study_choices_follow_invitation_and_local_controls_survive_signout(
     library, monkeypatch
 ):
     sent = []
     account = Mock()
     account.selected_models.return_value = ("main", "quick")
-    chat = PlanChat(account, "fixture", "main", quick="quick")
+    budget = ProviderBudget(plan=True, max_requests=2)
+    chat = PlanChat(account, "fixture", "main", quick="quick", budget=budget)
     host = Host(library, sent.append, cloud=chat)
     generate = Mock(side_effect=AssertionError("unexpected inference"))
     monkeypatch.setattr(host, "generate", generate)
@@ -469,6 +518,14 @@ def test_study_choices_follow_invitation_and_local_controls_survive_signout(
         account.selected_models.assert_called_once_with("fixture")
         assert options["player"]["available"] and options["pair"]["available"]
         assert options["lesson_evidence"]["available"]
+        with budget.reserve():
+            assert not _options(host.actions)["pair"]["available"]
+            assert _options(host.actions)["lesson_evidence"]["available"]
+            with budget.reserve():
+                limited = _options(host.actions)
+                assert not limited["lesson_evidence"]["available"]
+                assert not limited["lesson_text"]["available"]
+                assert limited["player"]["available"]
         chat.supports_images = False
         assert not _options(host.actions)["lesson_evidence"]["available"]
         assert _options(host.actions)["lesson_text"]["available"]

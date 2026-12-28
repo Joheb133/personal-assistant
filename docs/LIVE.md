@@ -21,6 +21,8 @@ A paired answer or a test of two distinct models needs room for both requests be
 
 The app checks up to **32 KiB of UTF-8 JSON** per request, including instructions, history and evidence. It drops older optional history first. A selected frame has a separate limit of 1,500,000 bytes before encoding. A refusal leaves the provider selection unchanged. Try a narrower question or less evidence.
 
+Ask “List capabilities” to check what the session can do. With one request left you can still ask a question. Paired answers and optional local preloading need room for two. Help checks the remaining allowance without sending a request. Image support for a plan model is confirmed only when the provider accepts the selected frame.
+
 You can lower these limits in the launching environment with `AI_TEACHER_MAX_REQUESTS` and `AI_TEACHER_MAX_INPUT_BYTES`. Use whole numbers. Zero disables model requests. Invalid values stop generation. A fresh client process starts a new allowance. Separate clients, the [idle worker](WORKER.md) and T3 have independent limits.
 
 ChatGPT manages plan allowance and credit use. A request count cannot guarantee a monetary ceiling. Setting `AI_TEACHER_MAX_SPEND_CENTS` to any value, including zero, blocks plan inference. Local models have no provider charge. No setting here enables paid API access or permits an autonomous plan job.
