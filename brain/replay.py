@@ -198,6 +198,22 @@ class Replay:
             return False
         return self._add(token, window, "dialogue", start, end, excerpt.encode(), media)
 
+    def has_audio(self, window):
+        """Check the invitation and recent packet metadata without copying audio."""
+        with self._lock:
+            now = self.clock()
+            return (
+                self.window == window
+                and "pcm" in self._inputs
+                and any(
+                    s.kind == "pcm"
+                    and s.start >= self._gaps.get("pcm", self._start)
+                    and s.start < now
+                    and s.end >= now - 2.1
+                    for s in reversed(self._samples)
+                )
+            )
+
     def pcm_excerpt(self, window, asked_at, *, ago=0):
         """Local playback only. Return up to eight seconds ending at the question."""
         with self._lock:

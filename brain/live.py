@@ -6,13 +6,23 @@ import os
 import queue
 import time
 from copy import copy
+from dataclasses import dataclass
 from datetime import timedelta
 from threading import Event, Thread
 
 from . import client_actions, coordinator, research
 from . import windows as win
+from .capabilities import PlayerChoice
 from .conversation import Conversation
 from .desktop_context import DesktopContext
+from .intents import (
+    MIC_STOPS,
+    SCREEN_APPROVALS,
+    SEARCH_APPROVALS,
+    control_phrase,
+    help_request,
+    isolated_control,
+)
 from .live_session import (
     LiveSession,
     LocalChat,
@@ -22,6 +32,35 @@ from .live_session import (
 )
 from .playback import playback_command
 from .voice import Listener, Speaker, audio_options, save_audio
+
+
+@dataclass(frozen=True, eq=False)
+class _Unconfirmed:
+    """Keep local reply vocabulary without the identity of an active prompt."""
+
+    players: frozenset[PlayerChoice]
+
+
+def _player_choices(*prompts):
+    for prompt in prompts:
+        if isinstance(prompt, PlayerChoice):
+            yield prompt
+        elif isinstance(prompt, _Unconfirmed):
+            yield from prompt.players
+
+
+def _shared_review(first, second):
+    # Combining drafts can only narrow permission. Neither an edit nor a
+    # second dictation can confer authority on words from a different prompt.
+    if first is second:
+        return first
+    return _Unconfirmed(frozenset(_player_choices(first, second)))
+
+
+def _is_review_answer(text, *prompts):
+    return isolated_control(text) or any(
+        prompt.match(text) is not None for prompt in _player_choices(*prompts)
+    )
 
 
 def identify(hwnd, excluded=()):
@@ -112,8 +151,10 @@ class Client:
         self.conversation = Conversation(service)
         self.context = DesktopContext(self)
         self.capture_frames = True
+        self.mic_mode = "off"
         self.actions = client_actions.new_dispatcher(
             service,
+            session=self,
             handlers={
                 "screen": self.context.handle,
                 "media_control": self.context.media_handler(self.session.turn),
@@ -133,12 +174,15 @@ class Client:
         self.work_window = None
         self.lookup_window = None
         self.voice_events = queue.Queue()
+        self.voice_epoch = self.recording_epoch = object()
+        self.interrupted_at = float("-inf")
+        self.displayed_review = (None, None, 0)
+        self.retired_players = {}
+        self.display_review_id = None
         self.speaker = Speaker(
             lambda err: self.voice_events.put((self.speaker.stop, "sound_error", err))
         )
-        self.listener = Listener(
-            lambda tag, key, text: self.voice_events.put((tag, key, text))
-        )
+        self.listener = Listener(self.queue_voice)
         self.listener.playing = self.speaker.speaking
         self.draft = None
         self.dictated, self.reply = "", ""
@@ -147,6 +191,7 @@ class Client:
         self.frame_ids = []
         self.choices = []
         practice = os.getenv("AI_TEACHER_PRACTICE") == "1"
+        self.practice = practice
         root.title(
             "Practice · Temporary vault"
             if practice
@@ -486,6 +531,7 @@ class Client:
             command=lambda: None if self.preload.get() else self.warmup.cancel(),
         ).pack(side="left")
         self.review = tk.BooleanVar()
+        self.dictated_review = self.heard_review = self.recording_review = None
         ttk.Checkbutton(bar, text="Review speech", variable=self.review).pack(
             side="left"
         )
@@ -647,6 +693,9 @@ class Client:
         # Measure actual themed controls, including scaled fonts, after geometry
         # negotiation. Only fixed controls should determine the minimum width.
         def fit_window(_=None):
+            # Siblings can already be gone during the final Unmap events.
+            if not all(w.winfo_exists() for w in (header, toolbar, self.activity_bar)):
+                return
             width = max(
                 780,
                 header.winfo_reqwidth(),
@@ -670,8 +719,11 @@ class Client:
     def submit_text(self, event=None):
         if self.editor.get("1.0", "end").strip():
             self.send()
+            self.dictated, self.dictated_review = "", None
             self.editor.delete("1.0", "end")
             self.editor.focus_set()
+        else:
+            self.discard_proposals()
         return "break"
 
     def start_message(self, text):
@@ -688,6 +740,7 @@ class Client:
         self.output.configure(state="disabled")
 
     def dismiss_side(self):
+        self.discard_proposals()
         self.coordinator.cancel_side()
         self.speaker.suspend()
         self.show_side("")
@@ -712,6 +765,11 @@ class Client:
         import tkinter as tk
         from tkinter import ttk
 
+        review = self.current_review()
+        self.discard_proposals()
+        if _is_review_answer(query, review):
+            self.status.set("Cancelled. Enter a public search topic.")
+            return
         if not research.available():
             self.status.set("Online research disabled in this session.")
             return
@@ -727,8 +785,15 @@ class Client:
             text=f"Only this topic goes to English Wikipedia. The topic and up to three article introductions go to {provider}. No notes, frames or history are attached.",
             wraplength=450,
         ).pack(anchor="w")
-        entry = ttk.Entry(box, width=68)
-        entry.insert(0, " ".join(query.split()))
+
+        # A spoken approval belongs to the topic that was visible at onset.
+        def changed(*_):
+            self.lookup_review = object()
+            self.display_review()
+
+        topic = tk.StringVar(box, value=" ".join(query.split()))
+        topic.trace_add("write", changed)
+        entry = ttk.Entry(box, width=68, textvariable=topic)
         entry.pack(fill="x", pady=12)
         entry.focus_set()
         warning = ttk.Label(
@@ -738,7 +803,9 @@ class Client:
         warning.pack(anchor="w")
 
         def submit():
-            value = entry.get().strip()
+            if self.lookup_window is not dialog or not dialog.winfo_exists():
+                return
+            value = topic.get().strip()
             if not 0 < len(value) <= research.QUERY_LIMIT:
                 warning.configure(text="Enter a shorter, nonempty topic.")
                 return
@@ -763,12 +830,15 @@ class Client:
         )
         ttk.Button(box, text="Cancel", command=dialog.destroy).pack(side="right")
         dialog.bind("<Escape>", lambda _: dialog.destroy())
+        changed()
 
-    def show_work(self):
+    def show_work(self, *, refresh=False):
         import tkinter as tk
         import webbrowser
         from tkinter import ttk
 
+        if not refresh:
+            self.discard_proposals()
         work = self.coordinator.work
         if not work:
             self.work_status.set("No background task.")
@@ -804,10 +874,24 @@ class Client:
         )
 
     def task(self, action, query=None, *, aloud=False):
+        # A task is a different submission even if validation fails. It can
+        # neither answer a preview nor turn a local decision into a new topic.
+        review = self.current_review()
+        # A player choice in the editor can outlive the prompt it answered.
+        # Explicit queries (for example a reviewed lookup) have their own source.
+        origin = self.dictated_review if query is None and self.dictated else None
+        self.discard_proposals()
         coord = self.coordinator
         coord.listening = False
         if query is None:
             query = self.editor.get("1.0", "end").strip()
+        if action in ("side", "think", "research", "pair", "review"):
+            if _is_review_answer(query, review, origin):
+                self.status.set("Cancelled. Enter a question to start a task.")
+                return
+            if help_request(query):
+                self.send(spoken=query)
+                return
         if action == "review":
             self.review_lookup(query)
             return
@@ -872,14 +956,16 @@ class Client:
         else:
             self.work_status.set(job.error or "Ready · open Results")
             if self.work_window and self.work_window.winfo_exists():
-                self.show_work()
+                self.show_work(refresh=True)
 
     def playback(self, command):
+        self.discard_proposals()
         self.coordinator.cancel_side()
         self.coordinator.listening = False
         self.playback_status.set(self.speaker.replay(command))
 
     def audio_settings(self):
+        self.discard_proposals()
         import tkinter as tk
         from tkinter import ttk
 
@@ -963,6 +1049,7 @@ class Client:
         dialog.grab_set()
 
     def set_terms(self):
+        self.discard_proposals()
         try:
             self.listener.set_terms(
                 [s.strip() for s in self.terms.get().split(",") if s.strip()]
@@ -972,18 +1059,72 @@ class Client:
             self.status.set(str(exc))
 
     def discard_heard(self):
+        self.heard_review = None
         self.heard.delete(0, "end")
         self.review_bar.grid_remove()
 
     def discard_review(self):
+        self.discard_proposals()
         self.discard_heard()
         self.coordinator.empty(self.speaker, self.speak.get())
 
+    def current_review(self):
+        if self.lookup_window and self.lookup_window.winfo_exists():
+            return self.lookup_review
+        return self.context.dialog or self.actions.pending or self.actions.players
+
+    def display_review(self):
+        """Publish the prompt to speech only after Tk has drawn its contents."""
+        review = self.current_review()
+        if review is not None and review is self.displayed_review[1]:
+            return
+        self.clear_displayed_review()
+        if review is None:
+            return
+
+        # A player name is already a local reply while the widget is being
+        # drawn. It may only select that player after display, never before.
+        token = review if isinstance(review, PlayerChoice) else object()
+        self.displayed_review = (token, review, None)
+
+        def displayed():
+            self.display_review_id = None
+            if self.current_review() is review:
+                self.displayed_review = (token, review, time.monotonic())
+            else:
+                self.clear_displayed_review()
+
+        self.display_review_id = self.root.after_idle(displayed)
+
+    def clear_displayed_review(self):
+        if self.display_review_id is not None:
+            self.root.after_cancel(self.display_review_id)
+            self.display_review_id = None
+        _, prompt, _ = self.displayed_review
+        if isinstance(prompt, PlayerChoice) and not self.listener.stop.is_set():
+            # The microphone may already have the answer, even if the
+            # detector has yet to report an utterance. Keep only the latest
+            # retirement for each set of names within this listen.
+            self.retired_players[prompt.options] = (time.monotonic(), prompt)
+        self.displayed_review = (None, None, 0)
+
+    def stale_decision(self, text, review):
+        current = self.current_review()
+        if review is current or not _is_review_answer(text, review, current):
+            return False
+        self.discard_review()
+        self.status.set("The review changed. Ask again for a new prompt.")
+        return True
+
     def submit_heard(self):
         text = self.heard.get().strip()
+        if self.stale_decision(text, self.heard_review):
+            return
         if text:
             self.discard_heard()
             self.send("Discuss", spoken=text)
+        else:
+            self.discard_review()
 
     def write(self, text, clear=False):
         self.output.configure(state="normal")
@@ -1003,7 +1144,8 @@ class Client:
         self.output.configure(state="disabled")
 
     def list_windows(self):
-        self.stop_screen()
+        if not self.prepare_capture():
+            return
         self.choices = [
             w
             for w in (
@@ -1015,6 +1157,7 @@ class Client:
         self.picker.set("")
 
     def stop_screen(self):
+        self.actions.cancel_pending()
         self.capture_stopped.set()
         self.context.clear()
         if self.next_sample is not None:
@@ -1024,10 +1167,15 @@ class Client:
         self.screen.set("Screen off")
         self.refresh_frames()
 
-    def snapshot(self, watch=False, *, window=None, options=None):
+    def prepare_capture(self):
         self.stop_screen()
-        if not self.context.enabled:
+        if not self.context.enabled or self.actions.unavailable_reason("screen"):
             self.status.set("Desktop capture is disabled in this session.")
+            return False
+        return True
+
+    def snapshot(self, watch=False, *, window=None, options=None):
+        if not self.prepare_capture():
             return False
         if window is None:
             if self.picker.current() < 0:
@@ -1140,16 +1288,26 @@ class Client:
             self.screen.set("Screen off")
 
     def toggle_speech(self):
-        self.actions.read_aloud = self.speak.get()
+        self.actions.cancel_pending()
+        result = self.actions.execute("read_aloud", {"enabled": self.speak.get()})
+        if result.status != "done":
+            self.speak.set(self.actions.read_aloud)
+            self.status.set(result.text)
+            return
         if self.speak.get():
             self.speaker.warm()
         else:
             self.speaker.replay("pause")
 
     def change_mode(self, event=None):
+        self.recording_review = None
+        self.retired_players.clear()
         self.mic_activity = time.monotonic()
         mode = ("off", "wake", "chat", "conversation")[self.mode.current()]
+        self.mic_mode = mode
         if mode == "off":
+            if event is not None:
+                self.discard_proposals()
             self.meter["value"] = 0
             self.mic_name.set("")
             self.warmup.cancel()
@@ -1163,6 +1321,14 @@ class Client:
             self.status.set("Use headphones · Ctrl+Shift+M to stop the mic")
 
     def cancel_request(self):
+        # Leave the chosen microphone mode alone, but retire both queued
+        # events and a recognition still in progress at the time of Interrupt.
+        self.interrupted_at = time.monotonic()
+        self.voice_epoch = object()
+        self.recording_review = None
+        if self.mode.current() == 0:
+            # One-shot dictation has no later ready event to reset the label.
+            self.change_mode()
         self.discard_proposals()
         self.interrupt()
         self.status.set("Interrupted")
@@ -1173,7 +1339,8 @@ class Client:
         self.stop()
 
     def discard_proposals(self):
-        self.actions.pending = self.actions.players = None
+        self.clear_displayed_review()
+        self.actions.cancel_pending()
         if self.lookup_window and self.lookup_window.winfo_exists():
             self.lookup_window.destroy()
         self.context.cancel_review()
@@ -1202,6 +1369,7 @@ class Client:
         self.status.set("Stopped")
 
     def pause(self):
+        self.clear_displayed_review()
         self.stop()
         self.advanced.withdraw()
         self.coordinator.clear()
@@ -1230,12 +1398,14 @@ class Client:
         self.add_memories.set(False)
         self.kind.current(0)
         self.dictated, self.reply, self.draft = "", "", None
+        self.dictated_review = None
         self.action_text = ""
         self.editor.delete("1.0", "end")
         self.write("Session cleared. Microphone and screen off.", clear=True)
 
     def on_destroy(self, event):
         if event.widget is self.root:
+            self.clear_displayed_review()
             self.context.shortcut_stop.set()
             if self.tick_id:
                 self.root.after_cancel(self.tick_id)
@@ -1272,13 +1442,44 @@ class Client:
         self.status.set("Dictating into draft")
         self.listener.start("once")
 
-    def voice_event(self, tag, key, text):
+    def queue_voice(self, tag, key, text):
+        # Called from the listener thread. A preview or edit can arrive before
+        # Tk processes this onset, even during the very same UI tick.
+        epoch = self.voice_epoch
+        origin = captured = None
+        if key == "onset":
+            # Device samples can be older than the listener's detection.
+            captured = self.listener.onset_at
+            origin, _, displayed_at = self.displayed_review
+            # Directly emitted events have no buffer but still require display.
+            if displayed_at is None or (
+                captured is not None and captured <= displayed_at
+            ):
+                origin = _Unconfirmed(frozenset(_player_choices(origin)))
+        self.voice_events.put((tag, key, text, epoch, origin, captured))
+
+    def voice_event(self, tag, key, text, epoch=None, origin=None, captured=None):
         if key == "sound_error":
             if tag is self.speaker.stop:
                 self.playback_status.set(text)
             return
         if tag is not self.listener.stop or tag.is_set():
             return
+        if key in ("onset", "decoding", "voice", "empty"):
+            if epoch is not None and epoch is not self.voice_epoch:
+                return
+            if key == "onset":
+                if captured is not None and captured <= self.interrupted_at:
+                    # Ignore this entire utterance, including a transcript after
+                    # a capture gap. The following onset starts a new recording.
+                    self.recording_epoch = self.recording_review = None
+                    if self.mode.current() == 0:
+                        self.change_mode()
+                        self.status.set("Audio interrupted. Please dictate again.")
+                    return
+                self.recording_epoch = self.voice_epoch
+            elif self.recording_epoch is not self.voice_epoch:
+                return
         if key == "device":
             self.mic_name.set(text)
         elif key == "level":
@@ -1294,6 +1495,27 @@ class Client:
                 }[text]
             )
         elif key == "onset":
+            current = self.current_review()
+            token, shown, _ = self.displayed_review
+            if captured is not None and self.retired_players:
+                # Audio arrives in order. A newer recording cannot be the
+                # answer to an already closed player prompt.
+                self.retired_players = {
+                    names: record
+                    for names, record in self.retired_players.items()
+                    if record[0] >= captured
+                }
+                if self.retired_players:
+                    prompts = (p for _, p in self.retired_players.values())
+                    origin = _Unconfirmed(frozenset(_player_choices(origin, *prompts)))
+            # Direct UI events have no queue delay. For listener events even
+            # an absent prompt at onset is binding, never infer it later.
+            if epoch is None or (origin is token and shown is current):
+                self.recording_review = current
+            else:
+                self.recording_review = _Unconfirmed(
+                    frozenset(_player_choices(origin, current))
+                )
             self.context.voice_start = time.monotonic()
             self.mic_activity = time.monotonic()
             if self.coordinator.discussing or self.coordinator.side:
@@ -1311,6 +1533,8 @@ class Client:
                 self.warmup.start(chat, enabled=True)
             self.mic_label.set("Listening...")
         elif key == "empty":
+            self.recording_review = None
+            self.discard_proposals()
             self.coordinator.empty(self.speaker, self.speak.get())
         elif key == "decoding":
             self.mic_label.set("Transcribing...")
@@ -1320,32 +1544,34 @@ class Client:
             self.discard_review()
             self.status.set(text)
         elif key == "voice":
-            if self.mode.current() and text.casefold().strip(" .!?") in (
-                "stop listening",
-                "microphone off",
-            ):
+            review = _shared_review(self.recording_review, self.current_review())
+            self.recording_review = None
+            if self.mode.current() and control_phrase(text) in MIC_STOPS:
                 self.stop_and_cancel()
                 return
             if self.mode.current() == 0:
                 self.change_mode()
                 self.coordinator.listening = False
-                self.editor.insert(
-                    "end", (" " if self.editor.get("1.0", "end").strip() else "") + text
-                )
+                previous = self.editor.get("1.0", "end").strip()
+                if previous:
+                    review = _shared_review(self.dictated_review, review)
+                self.editor.insert("end", (" " if previous else "") + text)
                 self.dictated = self.editor.get("1.0", "end").strip()
+                self.dictated_review = review
                 self.status.set("Draft ready")
             elif self.review.get():
                 self.mode.current(0)
                 self.change_mode()
+                self.heard_review = review
                 self.heard.insert(0, text)
                 self.review_bar.grid()
                 self.heard.focus_set()
                 self.status.set("Mic off · edit or discard before discussing")
-            else:
+            elif not self.stale_decision(text, review):
                 self.send("Discuss", spoken=text)
 
     def manual_action(self, name, **args):
-        self.actions.pending = None
+        self.discard_proposals()
         self.write("", clear=True)
         client_actions.run_action(self, (name, args, False), manual=True)
 
@@ -1366,9 +1592,25 @@ class Client:
     def send(self, action="Discuss", spoken=None):
         text = spoken or self.editor.get("1.0", "end").strip()
         if not text:
+            self.discard_proposals()
             self.status.set("Enter or dictate some text first.")
             return
-        key = text.casefold().strip(".!? ")
+        if (
+            not spoken
+            and self.dictated
+            and self.stale_decision(text, self.dictated_review)
+        ):
+            return
+        key = control_phrase(text)
+        if action != "Discuss":
+            reviewing = self.current_review()
+            self.discard_proposals()
+            if reviewing and _is_review_answer(text, reviewing):
+                self.status.set("Cancelled. Enter the text to save or find.")
+                return
+        elif key in MIC_STOPS:
+            self.stop_and_cancel()
+            return
         if action == "Discuss" and key in (
             "pause all",
             "clear the session",
@@ -1383,11 +1625,7 @@ class Client:
             and self.lookup_window
             and self.lookup_window.winfo_exists()
         ):
-            if key in (
-                "approve the search",
-                "search that topic",
-                "approve this search",
-            ):
+            if text.casefold().strip(".!? ") in SEARCH_APPROVALS:
                 self.submit_lookup()
                 return
             self.lookup_window.destroy()
@@ -1404,7 +1642,7 @@ class Client:
         context.voice_start = None
         if context.pending:
             key = text.casefold().strip(".!? ")
-            if key in ("use this once", "share this once", "send this once"):
+            if key in SCREEN_APPROVALS:
                 context.approve()
                 return
             context.cancel_review()
@@ -1436,6 +1674,18 @@ class Client:
                 text, self.speaker, self.speak.get()
             ):
                 self.task(*request)
+                return
+            if isolated_control(text):
+                self.discard_proposals()
+                self.start_message(text)
+                client_actions.run_action(
+                    self,
+                    client_actions.Result(
+                        "help",
+                        "cancelled",
+                        "No pending action. Ask again for a new review.",
+                    ),
+                )
                 return
             hint = self.coordinator.context(self.speaker)
         if spoken:
@@ -1478,7 +1728,7 @@ class Client:
         if not self.session.accept(note):
             return
         if action in ("Save", "Find"):
-            self.actions.pending = None
+            self.actions.cancel_pending()
             self.action_text = text
             self.write("", clear=True)
             if action == "Save":
@@ -1539,22 +1789,35 @@ class Client:
         )
         self.status.set(f"{action} · {label}")
         include_notes = self.add_memories.get()
-        configured = client_actions.model_turn(chat, plan, image, include_notes)
+        history = tuple(self.session.history)
+        configured = client_actions.model_turn(
+            chat,
+            plan,
+            image,
+            include_notes,
+            self.actions,
+            history=history,
+            playback=hint,
+        )
         source = respond(
             note,
             self.service,
             action,
             turn.stopped,
             chat=chat,
-            history=tuple(self.session.history),
+            history=history,
             image=image,
             use_memories=include_notes,
             playback=hint,
             plan=configured,
         )
-        if configured is not plan:
+        if client_actions.reviewable(chat, plan, image, include_notes):
             source = client_actions.contextual_turn(
-                source, copy(self.actions), text, turn.stopped
+                source,
+                copy(self.actions),
+                text,
+                turn.stopped,
+                suggestions=configured is not plan,
             )
         self.run(action, source)
 
@@ -1618,12 +1881,15 @@ class Client:
                     self.playback_status.set("Say “go on” or “read the rest”.")
                 self.status.set("Ready")
             else:
-                if isinstance(part, client_actions.Completed):
+                completed = isinstance(part, client_actions.Completed)
+                if completed:
                     part = client_actions.show_result(self, part)
                     if action == "Discuss" and self.reply.strip():
                         self.remember_discussion(self.reply.rstrip())
                 self.reply += part
                 self.write(part)
+                if completed:
+                    self.display_review()
                 self.read_aloud(part, False)
         self.tick_id = self.root.after(50, self.tick)
 

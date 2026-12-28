@@ -3,6 +3,7 @@
 import re
 
 from .conversation import saved_preference
+from .inventory import REVIEWABLE
 
 
 def split_requests(text):
@@ -76,18 +77,6 @@ def split_requests(text):
     return requests, discussion
 
 
-REVIEWABLE = frozenset(
-    {
-        "capture_memory",
-        "recall",
-        "get_briefing",
-        "suggest_experiment",
-        "recent_activities",
-        "speech_speed",
-    }
-)
-
-
 def tomorrow_task(text):
     """Extract one explicit task from a discussion for a local preview only."""
     matches = list(
@@ -106,37 +95,72 @@ def tomorrow_task(text):
         return matches[0]["body"].strip()
 
 
-def intent(text, previous=""):
-    if saved_preference(text):
-        return None
-    raw = re.sub(
+def _request(text):
+    return re.sub(
         r"^(?:(?:hey )?jarvis[, ]+)?(?:please )?(?:(?:can|could|would|will) you (?:please )?)?",
         "",
         text.strip(),
         flags=re.IGNORECASE,
     )
-    phrase = raw.casefold().replace("’", "'").strip(" .!?")
-    phrase = re.sub(r",? please$", "", phrase)
-    if phrase in (
-        "enable read aloud",
-        "turn on read aloud",
-        "read your answers aloud",
-        "read your replies aloud",
-        "speak your answers",
-        "turn speech on",
-        "unmute yourself",
+
+
+def control_phrase(text):
+    """Normalise an isolated control without changing the submitted request."""
+    phrase = _request(text).casefold().replace("’", "'").strip(" .!?,")
+    phrase = re.sub(r"^please,\s+", "", phrase)
+    return re.sub(r",?\s+please$", "", phrase)
+
+
+def review_reply(text):
+    """Only whole, standalone replies can answer an action preview."""
+    key = control_phrase(text)
+    if key in (
+        "yes",
+        "do it",
+        "go ahead",
+        "confirm",
+        "yes do it",
+        "yes, do it",
+        "save it",
+        "sure",
     ):
-        return "read_aloud", {"enabled": True}
-    if phrase in (
-        "disable read aloud",
-        "turn off read aloud",
-        "don't read your answers aloud",
-        "stop reading aloud",
-        "turn speech off",
-        "mute yourself",
-        "text only",
+        # A question such as "Can you confirm?" is not permission to act.
+        if re.search(r"\b(?:can|could|would|will) you\b", text, re.IGNORECASE):
+            return "cancel"
+        return "approve"
+    if key in ("skip", "skip this"):
+        return "skip"
+    if key in ("no", "no thanks", "no, thanks", "no thank you", "no, thank you"):
+        return "decline"
+    if key in (
+        "cancel all",
+        "cancel",
+        "cancel that",
+        "never mind",
+        "nevermind",
+        "don't",
+        "stop",
     ):
-        return "read_aloud", {"enabled": False}
+        return "cancel"
+
+
+SCREEN_APPROVALS = ("use this once", "share this once", "send this once")
+SEARCH_APPROVALS = ("approve the search", "approve this search", "search that topic")
+MIC_STOPS = ("stop listening", "microphone off")
+
+
+def isolated_control(text):
+    """A decision for one local prompt is never a separate task or search topic."""
+    return bool(review_reply(text)) or control_phrase(text) in (
+        *SCREEN_APPROVALS,
+        *SEARCH_APPROVALS,
+        *MIC_STOPS,
+        "cancel the search",
+    )
+
+
+def help_request(text):
+    phrase = control_phrase(text)
     if phrase in (
         "help",
         "what can you do",
@@ -157,6 +181,35 @@ def intent(text, previous=""):
         "show me everything you can do",
     ):
         return "help", {"all": True}
+
+
+def intent(text, previous=""):
+    if saved_preference(text):
+        return None
+    raw = _request(text)
+    phrase = control_phrase(text)
+    if phrase in (
+        "enable read aloud",
+        "turn on read aloud",
+        "read your answers aloud",
+        "read your replies aloud",
+        "speak your answers",
+        "turn speech on",
+        "unmute yourself",
+    ):
+        return "read_aloud", {"enabled": True}
+    if phrase in (
+        "disable read aloud",
+        "turn off read aloud",
+        "don't read your answers aloud",
+        "stop reading aloud",
+        "turn speech off",
+        "mute yourself",
+        "text only",
+    ):
+        return "read_aloud", {"enabled": False}
+    if request := help_request(text):
+        return request
     if re.fullmatch(
         r"(?:(?:give|show|read|tell) me )?(?:(?:a|my|the|today's|morning|daily) )*(briefing|brief me|daily brief|what's on my plate|what should i work on(?: today)?)",
         phrase,
