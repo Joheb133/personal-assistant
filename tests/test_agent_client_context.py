@@ -253,7 +253,10 @@ def test_detour_restart_and_return_only_use_freshly_authorised_checkpoints():
     other = replace(aside, submission=fresh.submission)
     records.append(passage("Review the score", "checkpoint", CHAT, scope=other))
     question = f.send("Carry on", records, purpose="resume", alternatives=(other,))
-    assert question.choices == (("design", COURSE.ref), ("film", CHAT.ref))
+    assert question.choices == (
+        (Origin.of(fresh), COURSE.ref),
+        (Origin.of(other), CHAT.ref),
+    )
     assert question.question.count("?") == 1
     assert len(f.sent) == 2
     chosen = f.send(
@@ -270,6 +273,28 @@ def test_detour_restart_and_return_only_use_freshly_authorised_checkpoints():
     missing = f.send("Carry on", records, purpose="resume", alternatives=(aside,))
     assert isinstance(missing, Clarification) and not missing.choices
     assert len(f.sent) == 3 and not f.reads
+
+
+def test_same_task_and_source_label_on_different_objects_needs_a_local_choice():
+    other = replace(SCOPE, object_id="second-library-id")
+    records = [
+        passage("Return to the first model", "checkpoint", COURSE, age=20),
+        passage("Return to the second model", "checkpoint", COURSE, scope=other),
+    ]
+    for current, alternative in ((SCOPE, other), (other, SCOPE)):
+        f = Client(current)
+        question = f.send(
+            "Continue", records, purpose="resume", alternatives=(alternative,)
+        )
+        assert isinstance(question, Clarification) and not f.sent and not f.reads
+        assert set(question.choices) == {
+            (Origin.of(SCOPE), COURSE.ref),
+            (Origin.of(other), COURSE.ref),
+        }
+    f = Client(other)
+    chosen = f.send("Continue", records, purpose="resume", reference=COURSE.ref)
+    assert [r["text"] for r in chosen] == ["Return to the second model"]
+    assert other.object_id.encode() not in f.sent[0]
 
 
 def test_two_sources_in_one_task_require_a_choice_even_after_a_detour():

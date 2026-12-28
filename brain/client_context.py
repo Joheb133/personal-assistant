@@ -96,10 +96,10 @@ class Selection:
 
 @dataclass(frozen=True, repr=False)
 class Clarification:
-    """A local response. Task handles are for a trusted chooser only."""
+    """A local response. Only the trusted chooser may see the origins."""
 
     question: str
-    choices: tuple[tuple[str, str], ...] = ()
+    choices: tuple[tuple[Origin, str], ...] = ()
 
 
 def _permitted(source, current):
@@ -190,9 +190,11 @@ def _checkpoints(scope, alternatives, records, reference, now, idle_seconds):
     for candidate in live:
         eligible = list(_eligible(candidate, records, now, idle_seconds))
         for entry in eligible:
-            handle = (candidate.task, entry.source.ref)
-            if entry.kind == "checkpoint" and (not reference or reference in handle):
-                # Only revisions of the same return point collapse by recency.
+            if entry.kind == "checkpoint" and (
+                not reference or reference in (candidate.task, entry.source.ref)
+            ):
+                # A source label can repeat on different objects in one task.
+                handle = (entry.origin, entry.source.ref)
                 matches.setdefault(handle, (candidate, entry, eligible))
     return matches
 
