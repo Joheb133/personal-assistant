@@ -68,7 +68,7 @@ function renderDetour(pin, mode) {
   $("detour").hidden = !pin;
   if (pin) {
     priorMode = pin.mode;
-    if (pin.available || (!pin.anchor && pin.revision === info.revision))
+    if (pin.available || (!pin.unverified && !pin.anchor && pin.revision === info.revision))
       $("mode").value = "teach";
     $("detourTitle").textContent = "Teaching detour · " + pin.location;
     $("detourQuestion").textContent = pin.reason || pin.question;
@@ -913,7 +913,7 @@ function startSession(msg) {
   $("active").hidden = $("input").hidden = $("end").hidden = false;
   if (msg.revised)
     $("answer").textContent =
-      "This article changed since the previous session. Check the current section.";
+      "The article changed or its version could not be verified. Check the current section.";
   else if (msg.saved != null) {
     $("earlier").hidden = false;
     $("last").textContent =

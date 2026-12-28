@@ -82,7 +82,11 @@ def _return_point(state):
     point = state.get("return_point")
     if not point or point["status"] not in ("candidate", "open"):
         return None
-    revised = bool(point["revision"] and point["revision"] != state.get("revision"))
+    revised = bool(
+        point.get("unverified")
+        or point["revision"]
+        and point["revision"] != state.get("revision")
+    )
     return {
         **point,
         "revised": revised,
@@ -219,9 +223,11 @@ class MemoryService(Library):
                 )
                 pin = state.get("detour")
                 if pin:
-                    same = pin["source"] == state["source"] and pin[
-                        "revision"
-                    ] == state.get("revision")
+                    same = (
+                        not pin.get("unverified")
+                        and pin["source"] == state["source"]
+                        and pin["revision"] == state.get("revision")
+                    )
                     pin = {
                         **pin,
                         "resume_url": _activity_url(

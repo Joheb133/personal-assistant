@@ -184,7 +184,11 @@ class Activity:
         self.ref = None
         self.revision = None
         self.saved = None
-        self.source_revision = str(source.get("revision") or "")[:120]
+        revision = source.get("revision")
+        self.source_revision = str(revision or "")[:120]
+        if self.kind == "article":
+            value = str(revision) if type(revision) in (str, int) else ""
+            self.source_revision = value if value.strip() and len(value) <= 120 else ""
         self.started = datetime.now(UTC).isoformat()
         self.active = True
         self.last_active = self.last_write = self.timer()
@@ -226,11 +230,13 @@ class Activity:
                 self.state = json.loads(row["meta"])["activity"]
                 self.saved = self.state.get("position")
                 self._fingerprint = _activity_fingerprint(row)
+        previous = self.state.get("revision")
         self.revised = bool(
-            self.source_revision
-            and self.state.get("revision")
-            and self.source_revision != self.state["revision"]
+            previous and self.source_revision and previous != self.source_revision
         )
+        if self.ref and self.kind == "article":
+            self.revised = not self.source_revision or previous != self.source_revision
+            self._partition_article_history()
         if self.revised:
             self.saved = None
             self.state["heading"] = ""
@@ -242,6 +248,24 @@ class Activity:
         self.state["sessions"].append({"start": self.started, "id": self.session})
         self.state["sessions"] = self.state["sessions"][-100:]
         self.checkpoint()
+
+    def _partition_article_history(self):
+        # Older checkpoints did not tag individual turns. Their enclosing
+        # revision may already have changed, so keep them as history only.
+        state = self.state
+        earlier = state.get("earlier_questions", [])
+        current = []
+        for turn in state["questions"]:
+            if not self.revised and turn.get("revision") == self.source_revision:
+                current.append(turn)
+            else:
+                earlier.append(turn)
+        state["questions"] = current
+        state["earlier_questions"] = earlier
+        for key in ("return_point", "detour"):
+            item = state.get(key)
+            if item and not item.get("revision"):
+                item["unverified"] = True
 
     def resume_info(self):
         return {
@@ -580,12 +604,20 @@ class Activity:
         self.state["questions"].append(
             {
                 "id": question_id or uuid4().hex,
+                **(
+                    {"revision": self.source_revision} if self.kind == "article" else {}
+                ),
                 "location": location or self.location(),
                 "question": question[:450],
                 "assistant": answer[:400],
             }
         )
         self.state["questions"] = self.state["questions"][-50:]
+        if self.state.get("earlier_questions"):
+            earlier = self.state["earlier_questions"]
+            excess = len(earlier) + len(self.state["questions"]) - 50
+            if excess > 0:
+                del earlier[:excess]
         self.checkpoint()
 
     def _render(self):
@@ -602,9 +634,14 @@ class Activity:
                 "## Bookmarks\n"
                 + "\n".join(f"- {m['location']} · {m['label']}" for m in s["bookmarks"])
             )
-        for q in s["questions"]:
+        earlier = s.get("earlier_questions", [])
+        for index, q in enumerate(earlier + s["questions"]):
+            prefix = ""
+            if index < len(earlier):
+                revision = q.get("revision") or "unknown"
+                prefix = f"Earlier article (revision {revision}) - "
             parts.append(
-                f"## {q['location']} · {q['question']}\nAssistant excerpt — {q['assistant']}"
+                f"## {prefix}{q['location']} · {q['question']}\nAssistant excerpt — {q['assistant']}"
             )
             if reply := q.get("second_opinion"):
                 parts.append(

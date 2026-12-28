@@ -113,6 +113,64 @@ def test_reading_revision_and_boundaries(service):
         source_key("file:///private.txt")
 
 
+@pytest.mark.parametrize(
+    "old,new", [("7", "8"), ("7", ""), ("", ""), ("", "7"), ("7", "7")]
+)
+def test_article_history_in_actual_prompt(service, old, new):
+    source = {
+        "kind": "article",
+        "url": "https://study.invalid/wiki/Test",
+        "title": "Test",
+        "revision": old,
+    }
+    a = Activity(service, source)
+    a.observe(
+        sample(a, 1, 0, heading="Old heading", anchor="old", text="Transient text")
+    )
+    a.record_question("Old question", "Old explanation")
+    a.state["questions"][-1]["second_opinion"] = {
+        "answer": "Old opinion",
+        "via": "T3",
+        "source": "Old citation",
+        "uncertainty": "unsure",
+    }
+    a.stop()
+    b = Activity(service, dict(source, revision=new))
+    same = bool(old and old == new)
+    assert bool(b.resume_info()["questions"]) == same
+    assert b.return_point()["revised"] == (not same)
+    b.observe(sample(b, 1, 0, heading="Current", text="Current evidence"))
+    prompt = b.prompt("Explain this")
+    assert "Current evidence" in prompt and "Transient text" not in prompt
+    for part in ("Old question", "Old explanation", "Old opinion", "Old citation"):
+        assert (part in prompt) == same
+    b.record_question("New question", "New explanation")
+    assert "New explanation" in b.prompt("Why?")
+    b.stop()
+    body = service.read_memory(b.ref)["body"]
+    assert "Old opinion" in body
+    if not same:
+        assert "Earlier article" in body
+    service.revise_memory(b.ref, "forget")
+    assert service.reindex_memories()["documents"] == 0
+
+
+def test_legacy_article_turn_has_no_proven_revision(service):
+    source = {
+        "kind": "article",
+        "url": "https://study.invalid/wiki/Test",
+        "title": "Test",
+        "revision": "7",
+    }
+    a = Activity(service, source)
+    a.record_question("Why?", "Unverified answer")
+    del a.state["questions"][-1]["revision"]
+    a.stop()
+    b = Activity(service, source)
+    assert "Unverified answer" not in b.prompt("Explain", passage="New text")
+    assert "Unverified answer" in service.read_memory(b.ref)["body"]
+
+
 def test_rewind_reuses_only_earlier_speech_from_same_source(service):
     a = Activity(service, SOURCE)
     a.observe(sample(a, 1, 23, caption="use the chain rule"))

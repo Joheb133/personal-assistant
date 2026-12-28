@@ -132,6 +132,28 @@ def test_source_guard_and_retry_after_failed_checkpoint(library, monkeypatch):
     assert detour.info(a) is None
 
 
+@pytest.mark.parametrize("revision", ["edition-a", ""])
+def test_detour_does_not_reuse_unverified_article_answer(library, revision):
+    source = dict(ARTICLE, revision=revision)
+    a = Activity(library, source)
+    observe(a, 0, heading="Rule", anchor="rule")
+    detour.begin(a, "Why?")
+    a.record_question("Why?", "Earlier explanation")
+    assert "Earlier explanation" in detour.context(a)
+    a.stop()
+    b = Activity(library, dict(source, revision="edition-b" if revision else ""))
+    assert not detour.info(b)["available"]
+    assert detour.context(b) == ""
+    assert detour.info(b)["resume_url"] is None
+    other = Activity(library, VIDEO)
+    assert detour.other(other) is None
+    other.stop()
+    detour.discard(b)
+    observe(b, 0, heading="Rule", anchor="rule")
+    detour.begin(b, "Why?")
+    assert "Earlier explanation" not in detour.context(b)
+
+
 def test_article_anchor_and_revision_protection(library):
     a = Activity(library, ARTICLE)
     observe(a, 0, anchor="Rule 1", heading="Chain rule", text="Private paragraph")

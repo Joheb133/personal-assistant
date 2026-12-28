@@ -62,6 +62,9 @@ def other(a: Activity) -> dict | None:
                AND ref<>? AND status NOT IN ('archived','deferred')
                AND json_type(meta,'$.activity.detour')='object'
                AND json_extract(meta,'$.activity.source')=json_extract(meta,'$.activity.detour.source')
+               AND (json_extract(meta,'$.activity.type') <> 'article' OR (
+                    length(json_extract(meta,'$.activity.revision')) > 0
+                    AND json_extract(meta,'$.activity.revision')=json_extract(meta,'$.activity.detour.revision')))
                ORDER BY coalesce(json_extract(meta,'$.updated'),captured_at) DESC LIMIT 1""",
             (a.ref,),
         ).fetchone()
@@ -77,7 +80,8 @@ def other(a: Activity) -> dict | None:
 
 def _matches(a, pin):
     return (
-        pin["source"] == a.url
+        not pin.get("unverified")
+        and pin["source"] == a.url
         and pin["kind"] == a.kind
         and pin["revision"] == a.source_revision
     )
@@ -100,7 +104,12 @@ def info(a: Activity) -> dict | None:
         reason = "The original source or revision changed. Check the original lesson before resuming."
     elif pin["kind"] == "article" and not pin["anchor"]:
         reason = "This section has no anchor. Return to the heading manually."
-    return {**pin, "available": not reason, "reason": reason, "resume_url": _link(pin)}
+    return {
+        **pin,
+        "available": not reason,
+        "reason": reason,
+        "resume_url": _link(pin) if _matches(a, pin) else None,
+    }
 
 
 def begin(a: Activity, question: str, mode=None, passage="") -> dict:
