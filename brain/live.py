@@ -1554,8 +1554,15 @@ class Client:
         )
         self.status.set(f"{action} · {label}")
         include_notes = self.add_memories.get()
+        history = tuple(self.session.history)
         configured = client_actions.model_turn(
-            chat, plan, image, include_notes, self.actions
+            chat,
+            plan,
+            image,
+            include_notes,
+            self.actions,
+            history=history,
+            playback=hint,
         )
         source = respond(
             note,
@@ -1563,15 +1570,19 @@ class Client:
             action,
             turn.stopped,
             chat=chat,
-            history=tuple(self.session.history),
+            history=history,
             image=image,
             use_memories=include_notes,
             playback=hint,
             plan=configured,
         )
-        if configured is not plan:
+        if client_actions.reviewable(chat, plan, image, include_notes):
             source = client_actions.contextual_turn(
-                source, copy(self.actions), text, turn.stopped
+                source,
+                copy(self.actions),
+                text,
+                turn.stopped,
+                suggestions=configured is not plan,
             )
         self.run(action, source)
 

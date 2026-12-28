@@ -228,7 +228,8 @@ class Chat:
     def style(self, request):
         return response_style(request)
 
-    def stream(self, question, history, image, stopped, *, plan=None, reservation=None):
+    def turn_input(self, question, history, plan):
+        """Build the same complete question and instructions for sizing and sending."""
         style = self.style(plan.request if plan else question)
         if plan:
             style = plan.style if plan.override else style + " " + plan.style
@@ -243,6 +244,15 @@ class Chat:
                 )
             if plan.checks and len(history) >= 4 and plan.goal:
                 style += " If several steps have accumulated, briefly connect them before moving on. Avoid repeating a previous check."
+        return question, style
+
+    def prepare_turn(self, question, history, image, plan):
+        """Encode and check a turn offline, without reserving or starting anything."""
+        question, style = self.turn_input(question, history, plan)
+        return self.prepare(question, history, image, style)
+
+    def stream(self, question, history, image, stopped, *, plan=None, reservation=None):
+        question, style = self.turn_input(question, history, plan)
         options = {"reservation": reservation} if reservation is not None else {}
         chunks = self._stream(question, history, image, stopped, style, **options)
         if plan:

@@ -1,10 +1,16 @@
 """Short-lived discovery for the desktop and Study Along, never an authority grant."""
 
-from . import detour
-from .inventory import ACTIONS, INVENTORY, choices
+from dataclasses import replace
+
+from . import coordinator, detour
+from .conversation import Conversation
+from .inventory import ACTIONS, CONTROLS, INVENTORY, choices
 from .live_session import LOCAL_TEXT_MODEL, LOCAL_VISION_MODEL
 from .operations import Capability
 from .provider_budget import ProviderBudget
+from .suggestions import TextTurn
+
+DISCUSSION = next(spec for spec in CONTROLS if spec.name == "discuss")
 
 # Give one useful next step. A failed check must not expose adapter diagnostics.
 STEPS = {
@@ -24,6 +30,7 @@ STEPS = {
     "account": "reopen this session with a signed-in plan in Assistant Models",
     "model": "choose a discussion model in Assistant Models",
     "request": "check this session’s model limits",
+    "discussion_input": "check the model input limit or use less context",
     "two_requests": "allow room for two model requests in this session",
     "local": "use a local discussion session",
     "plan": "open a session with a ChatGPT plan",
@@ -73,6 +80,8 @@ def session_checks(ui, client):
     budget = getattr(ui if study else ui.text_chat or ui.chat, "budget", None)
     if isinstance(budget, ProviderBudget):
         checks["remaining"] = lambda: budget.remaining
+        if not study:
+            checks["example_turn"] = lambda: _desktop_example(ui)
     if cloud:
         # A session is bound to the original selection. A different signed-in
         # model is not a substitute. Token refresh remains at the send boundary.
@@ -125,6 +134,27 @@ def session_checks(ui, client):
     return checks
 
 
+def _desktop_example(ui):
+    # Planning a hypothetical question must not consume a clarification or
+    # consult the preference store. Only copy the current session's state.
+    conversation = getattr(ui, "conversation", None)
+    preview = (
+        replace(conversation, service=None, session=dict(conversation.session))
+        if conversation
+        else Conversation()
+    )
+    plan = preview.plan(DISCUSSION.example, adaptive=ui.cloud)
+    chat = ui.text_chat or ui.chat
+    if ui.cloud:
+        chat = chat.for_turn(plan.request)
+    history = tuple(getattr(getattr(ui, "session", None), "history", ()))
+    coord = getattr(ui, "coordinator", None)
+    playback = (
+        coord.context(ui.speaker) if isinstance(coord, coordinator.Coordinator) else ""
+    )
+    return TextTurn(chat, plan, history, playback)
+
+
 def _accepts_images(chat):
     return getattr(chat, "supports_images", False) is True
 
@@ -149,6 +179,7 @@ class Availability:
         self.checked = {}
         self.plan = None
         self.remaining = None
+        self.example_turn = None
 
     def check(self, key):
         if key not in self.checked:
@@ -188,6 +219,11 @@ class Availability:
             return d.available[key]()
         if key == "vault":
             return d.service is not None
+        if key == "discussion_input":
+            if "example_turn" not in d.available:
+                return True
+            self.example_turn = d.available["example_turn"]()
+            return self.example_turn.fits()
         if key in ("request", "two_requests"):
             if "remaining" not in d.available:
                 return True
@@ -239,13 +275,29 @@ class Availability:
             return self.check(spec.name)
         return ""
 
-    def project(self, *, proposals_only=False):
+    def project(self, *, proposals_only=False, turn=None):
         d = self.session
         if d.client not in ("desktop", "study"):
             return
         review = d.client == "desktop" and not self.model_reason("model")
+        if review and turn is None:
+            review = not self.check("discussion_input")
+            turn = self.example_turn
         source = (op for op in ACTIONS if op.proposal) if proposals_only else INVENTORY
-        for spec, reason in choices(d.client, self.reason, full=True, source=source):
+        options = list(choices(d.client, self.reason, full=True, source=source))
+        if review and turn is not None:
+            catalogue = tuple(
+                spec for spec, reason in options if spec.proposal and not reason
+            )
+            if (
+                getattr(turn.chat, "primary", None)
+                and "plan_models" in d.available
+                and self.check("pair")
+            ):
+                review = False
+            else:
+                review = bool(catalogue) and turn.fits(catalogue)
+        for spec, reason in options:
             eligible = bool(review and spec.proposal and not reason)
             if eligible or not proposals_only:
                 yield spec, reason, eligible

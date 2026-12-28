@@ -100,10 +100,11 @@ class Dispatcher:
     def unavailable_reason(self, name):
         return Availability(self).reason(CAPABILITIES[name])
 
-    def catalogue(self):
-        """Only reviewed desktop suggestions for an otherwise eligible text turn."""
+    def catalogue(self, *, turn=None):
+        """Suggestions that fit this text turn, or the example shown in help."""
         return tuple(
-            spec for spec, _, _ in Availability(self).project(proposals_only=True)
+            spec
+            for spec, _, _ in Availability(self).project(proposals_only=True, turn=turn)
         )
 
     def inventory(self):

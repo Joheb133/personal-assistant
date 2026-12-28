@@ -460,7 +460,7 @@ CONTROLS = (
         "submitted words and relevant session context",
         "send to selected model, Study Along checkpoints the exchange",
         "received text or provider failure",
-        needs=("model",),
+        needs=("model", "discussion_input"),
         brief=True,
         cancel="interrupt the reply",
         question=str,
