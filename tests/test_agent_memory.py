@@ -248,8 +248,19 @@ def test_real_service_and_stdio_facts_and_unchanged_state(library, tmp_path):
     def follow(request):
         return batch(read(outputs(request)["one"]["results"][0]["ref"]))
 
+    help_text = dict(client.broker.help())
     result = client.turn(batch(SEARCH, RECENT), follow, Reply("Done")).run()
     assert result.status == "answered" and result.outcomes == ("ok", "ok", "ok")
+    descriptions = {
+        tool["name"]: tool["description"] for tool in client.requests[0].tools
+    }
+    assert descriptions == help_text
+    assert "selected" in descriptions["search"]
+    assert "search" in descriptions["read"] and "recent" not in descriptions["read"]
+    assert "checkpoint" in descriptions["recent"]
+    assert "cannot" in descriptions["recent"]
+    # The disposable pilot still supports reading notes from its recent results.
+    assert "search or recent" in TOOLS["read"].schema()["description"]
     assert not result.disclosed
     evidence = outputs(client.requests[-1])
     match, last = (evidence[k]["results"][0] for k in ("one", "two"))

@@ -182,7 +182,7 @@ class Broker:
         return tool.source in g.observe and (local or tool.source in g.disclose)
 
     def catalogue(self):
-        return tuple(t.schema() for t, _ in self._choices())
+        return tuple(t.schema(standalone=not self.pilot) for t, _ in self._choices())
 
     def _choices(self, full=False):
         return choices("pilot", self._reason, full=full)
@@ -191,7 +191,10 @@ class Broker:
         return "" if self.allows(tool) else "Unavailable for this turn"
 
     def help(self, full=False):
-        return [(t.name, reason or t.description) for t, reason in self._choices(full)]
+        return [
+            (t.name, reason or t.describe(standalone=not self.pilot))
+            for t, reason in self._choices(full)
+        ]
 
     def _approve(self, args, stopped, *, scope=None, operation=""):
         start = self.clock()
