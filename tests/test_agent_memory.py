@@ -18,8 +18,16 @@ from brain import retrieval, weekly
 from brain.activity import Activity
 from brain.agent_loop import Turn
 from brain.agent_memory import MemoryAdapter, SelectedMemory
-from brain.agent_policy import ClientBroker, ClientGrant, Permission, Scope, compact
+from brain.agent_policy import (
+    ClientBroker,
+    ClientGrant,
+    ContextSource,
+    Permission,
+    Scope,
+    compact,
+)
 from brain.agent_types import Call, Reply
+from brain.client_context import Origin, Passage, select_context
 from brain.inventory import CAPABILITIES, TOOLS
 from brain.library import digest, write_markdown
 from brain.memory import MemoryService
@@ -94,7 +102,9 @@ def outputs(request):
 class Client:
     """Supply independent live state, a one-submission grant and a recording provider."""
 
-    def __init__(self, library, selected, *permissions, **changes):
+    def __init__(
+        self, library, selected, *permissions, context=None, reuse="once", **changes
+    ):
         self.adapter = MemoryAdapter(
             library, owner="owner", selected=selected, current=lambda: self.scope
         )
@@ -114,14 +124,23 @@ class Client:
             **changes,
         )
         self.recipient = self.scope.recipient
+        self.now = 1
+        self.context = context(self.scope, self.clock) if context else None
         self.grant = ClientGrant(
-            scope=self.scope, expires=60, permissions=permissions, prompt=PROMPT
+            scope=self.scope,
+            expires=60,
+            permissions=permissions,
+            prompt=PROMPT,
+            context=self.context.permission(reuse=reuse) if self.context else None,
         )
         self.broker = ClientBroker(
-            self.adapter, lambda: self.grant, provider=self, clock=lambda: 1
+            self.adapter, lambda: self.grant, provider=self, clock=self.clock
         )
         self.requests = []
         self.stop = False
+
+    def clock(self):
+        return self.now
 
     def dispatch(self, call=SEARCH, *, local=False):
         return self.broker.dispatch(call, lambda: self.stop, local=local)
@@ -139,6 +158,8 @@ class Client:
             self,
             self.broker,
             today=date(2026, 3, 5),
+            context=self.context,
+            clock=self.clock,
             cancelled=lambda: self.stop,
         )
 
@@ -946,6 +967,69 @@ def test_disclosure_rechecks_authority_before_reading_bytes(
     result = turn.run(drive)
     assert result.status == "cancelled" and opened == [note.path]
     assert len(client.requests) == 1 and PRIVATE not in client.payload
+
+
+@pytest.mark.parametrize("event", ["once", "expire", "reusable"])
+def test_context_authority_limits_selected_note_rechecks(library, monkeypatch, event):
+    source = ContextSource(ref="chat", revision="v1")
+    note = selection(library, library.capture_memory("Origami " + PRIVATE))
+
+    def context(scope, clock):
+        exchange = Passage(
+            origin=Origin.of(scope),
+            source=source,
+            at=datetime(2026, 3, 5, tzinfo=UTC),
+            kind="exchange",
+            activation=scope.activation,
+            speaker="user",
+            text="Use paper models.",
+        )
+        return select_context(
+            scope,
+            PROMPT,
+            [exchange],
+            now=exchange.at,
+            purpose="follow_up",
+            idle_seconds=1,
+            clock=clock,
+        )
+
+    client = Client(
+        library,
+        (note,),
+        permit(SEARCH),
+        context_sources=(source,),
+        context=context,
+        reuse="once" if event == "once" else "turn",
+    )
+    assert client.grant.expires == 2
+    original_open = Path.open
+    opened = []
+
+    def observe(file, *args, **kwargs):
+        opened.append(file)
+        return original_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", observe)
+
+    def drive(turn):
+        (call,) = turn.next_reply().calls
+        assert PRIVATE in turn.execute(call)
+        if event == "expire":
+            client.now += 1
+        turn.next_reply()
+
+    result = client.turn(batch(SEARCH), Reply("Done")).run(drive)
+    assert "Use paper models." in client.requests[0].items[0]["content"]
+    if event == "reusable":
+        assert result.status == "answered" and len(client.requests) == 2
+        assert PRIVATE in client.payload and opened == [note.path, note.path]
+    else:
+        assert len(client.requests) == 1 and PRIVATE not in client.payload
+        if event == "once":
+            assert result.reason == "disclosure_limit" and not opened
+        else:
+            assert result.status == "cancelled" and opened == [note.path]
 
 
 def test_replay_checks_earlier_search_dependencies_including_no_match(library):
