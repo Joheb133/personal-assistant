@@ -40,6 +40,11 @@ function panel(planModel = null, capabilities = {}, { kind = "video", invite } =
   }
   const source = port(),
     host = port();
+  const document = {
+    getElementById: get,
+    querySelectorAll: () => [],
+    createElement: () => ({}),
+  };
   vm.runInNewContext(
     fs.readFileSync(path.join(__dirname, "../browser/panel.js"), "utf8"),
     {
@@ -51,11 +56,7 @@ function panel(planModel = null, capabilities = {}, { kind = "video", invite } =
       clearTimeout(id) {
         timers.delete(id);
       },
-      document: {
-        getElementById: get,
-        querySelectorAll: () => [],
-        createElement: () => ({}),
-      },
+      document,
       Option: function(text, value) { this.text = text; this.value = value; },
       chrome: {
         tabs: { connect: () => source },
@@ -72,12 +73,13 @@ function panel(planModel = null, capabilities = {}, { kind = "video", invite } =
   host.receive({
     op: "ready",
     planModel,
+    reviewAck: true,
     ...capabilities,
     session: "active",
     bookmarks: [],
     questions: [],
   });
-  return { host, source, get, timers, command };
+  return { host, source, get, timers, command, document };
 }
 
 function arm({ host, get }, mode = "chat") {
@@ -87,10 +89,10 @@ function arm({ host, get }, mode = "chat") {
     get("listening").onchange();
   }
   let serial = 0;
-  return () => {
+  return (review) => {
     const commandId = host.log.findLast((event) => event.commandId != null)?.commandId;
     const message = { op: "mic", mode, commandId, utterance: ++serial };
-    host.receive({ ...message, key: "onset", text: "" });
+    host.receive({ ...message, key: "onset", text: "", review });
     return (text, key = "voice") => host.receive({
       ...message, key, text,
       mode: key === "failed" || (key === "voice" && mode === "once") ? "off" : mode,
@@ -98,9 +100,9 @@ function arm({ host, get }, mode = "chat") {
   };
 }
 
-function say(view, text, mode) {
+function say(view, text, mode, review) {
   const start = arm(view, mode);
-  start()(text);
+  start(review)(text);
 }
 
 test("queued speech cannot save, consume fresh frame consent or replace a new utterance", () => {
@@ -710,12 +712,16 @@ test("player failure and setup failure retire only their own pending speech", ()
   assert.equal(get("micState").textContent, "Microphone off");
 });
 
-function showDeletion(view) {
+function prepareDeletion(view) {
   const { host, source } = view;
   const turn = submit(view, "Forget that note");
   host.receive({ op: "ordinary", id: turn.id });
   source.receive({ op: "evidence", epoch: 0, request: source.log.at(-1).request });
-  host.receive({ op: "answer", id: turn.id, review: "preview", text: "Delete the note?" });
+  return { op: "answer", id: turn.id, review: "preview", text: "Delete the note?" };
+}
+
+function showDeletion(view) {
+  view.host.receive(prepareDeletion(view));
   assert.equal(view.get("answer").textContent, "Delete the note?");
 }
 
@@ -734,7 +740,7 @@ test("replacement retires interpretation, evidence and delayed previews immediat
     host.receive({ op: "ordinary", id: old.id });
     source.receive(evidence);
     host.receive({ op: "answer", id: old.id, review: "unseen", text: "Delete?" });
-    assert.ok(!host.log.slice(before).some((m) => m.op === "ask"), phase);
+    assert.ok(!host.log.slice(before).some((m) => ["ask", "review_shown"].includes(m.op)), phase);
     assert.notEqual(get("answer").textContent, "Delete?");
     host.receive({ op: "ordinary", id: pause.id });
     const yes = submit(view, "Yes");
@@ -826,7 +832,7 @@ test("local review decisions skip frame selection and lesson evidence", () => {
         get("ask").onclick();
       } else {
         get("reviewSpeech").checked = input === "reviewed";
-        say({ host, get }, text);
+        say({ host, get }, text, "chat", "preview");
         if (input === "reviewed") get("submitHeard").onclick();
       }
       const turn = host.log.at(-1);
@@ -868,6 +874,85 @@ test("a local recap, edited approval or missing frame retires the previous revie
   assert.ok(!host.log.some((m) => m.op === "ask"));
 });
 
+test("only the display acknowledged at speech onset can supply a decision, even after edits", () => {
+  for (const reviewed of [false, true]) {
+    for (const atOnset of [undefined, null, "older", "preview"]) {
+      const view = panel("main", { coordination: true });
+      const { host, get, source } = view;
+      get("reviewSpeech").checked = reviewed;
+      arm(view);
+      if (atOnset === "older")
+        host.receive({ ...prepareDeletion(view), review: "older" });
+      const answer = prepareDeletion(view);
+      const packet = { op: "mic", mode: "chat", commandId: host.log.at(-1).commandId, utterance: 1 };
+      const onset = { ...packet, key: "onset", text: "", review: atOnset };
+      const send = host.postMessage;
+      host.postMessage = (message) => {
+        if (message.op === "review_shown") assert.equal(get("answer").textContent, answer.text);
+        send(message);
+      };
+      get("evidence").value = "current";
+      const before = source.log.length;
+      host.receive(answer);
+      assert.deepEqual({ ...host.log.at(-1) }, {
+        op: "review_shown", session: "active", epoch: 0, review: answer.review,
+      });
+      assert.equal(get("evidence").value, "current");
+      // Even if the whole recording is delivered after display, later packets
+      // and the editor cannot supply a missing or different onset identity.
+      host.receive(onset);
+      host.receive({ ...packet, key: "decoding", review: answer.review });
+      host.receive({ ...packet, key: "voice", text: "Yes", review: answer.review });
+      if (reviewed) {
+        assert.equal(get("heardText").value, "Yes");
+        get("heardText").value = "Yes, please!";
+        get("submitHeard").onclick();
+      }
+      const decision = host.log.at(-1);
+      const expected = atOnset === answer.review ? answer.review : null;
+      assert.equal(decision.query, reviewed ? "Yes, please!" : "Yes");
+      assert.equal(decision.review, expected);
+      host.receive({ op: "ordinary", id: decision.id, local: true });
+      const ask = host.log.at(-1);
+      assert.equal(ask.review, expected);
+      assert.equal(get("evidence").value, "text");
+      assert.ok(!("image" in ask || "passage" in ask));
+      assert.ok(!source.log.slice(before).some((m) => m.op === "evidence"));
+    }
+  }
+});
+
+test("a hidden preview is acknowledged only if it is still current when shown", () => {
+  for (const cancelled of [false, true]) {
+    const view = panel(null, { coordination: true });
+    const { host, get, document } = view;
+    let reveal;
+    document.hidden = true;
+    document.addEventListener = (name, callback) => {
+      assert.equal(name, "visibilitychange");
+      reveal = callback;
+    };
+    showDeletion(view);
+    const receipts = () => host.log.filter((m) => m.op === "review_shown");
+    assert.equal(receipts().length, 0);
+    if (cancelled) get("cancel").onclick();
+    document.hidden = false;
+    reveal();
+    assert.deepEqual(receipts().map((m) => m.review), cancelled ? [] : ["preview"]);
+  }
+});
+
+test("a host without display acknowledgements cannot obtain a decision token", () => {
+  for (const spoken of [false, true]) {
+    const view = panel(null, { coordination: true, reviewAck: undefined });
+    showDeletion(view);
+    assert.ok(!view.host.log.some((m) => m.op === "review_shown"));
+    if (spoken) say(view, "Yes");
+    else submit(view, "Yes");
+    assert.ok(!view.host.log.at(-1).review);
+  }
+});
+
 test("speech can only confirm a preview visible from onset to submission", () => {
   for (const reviewed of [false, true]) {
     for (const delay of ["late preview", "missing onset", "changed answer"]) {
@@ -876,7 +961,7 @@ test("speech can only confirm a preview visible from onset to submission", () =>
       get("reviewSpeech").checked = reviewed;
       if (delay !== "late preview") showDeletion(view);
       const start = arm(view);
-      const heard = delay === "missing onset" ? null : start();
+      const heard = delay === "missing onset" ? null : start("preview");
       if (delay === "late preview") showDeletion(view);
       if (delay === "changed answer") get("answer").textContent = "Different answer.";
       const before = host.log.length;

@@ -123,7 +123,7 @@ class Host:
         self.actions = new_dispatcher(library, "study", session=self)
         self.last_submission_id = 0
         self.submission = None
-        self.review_id = None
+        self.review_id = self.displayed_review = None
         self.answer_id = None
         self.selected_mode = None
         self.last_user = ""
@@ -171,6 +171,9 @@ class Host:
         self.last_discussion = None
 
     def queue_mic(self, tag, key, text):
+        # A preview displayed while this packet waits in the queue must never
+        # become available to speech that already started.
+        review = self.displayed_review if key == "onset" else None
         # The listener emits one utterance at a time. Stamp it before the
         # queue, where another panel command or a new listener can overtake it.
         if tag is not self.listener.stop or tag.is_set():
@@ -191,6 +194,7 @@ class Host:
                 "text": text,
                 "commandId": command,
                 "utterance": utterance,
+                "review": review,
             }
         )
 
@@ -242,6 +246,7 @@ class Host:
                 "key": key,
                 "commandId": self.command_id,
                 "utterance": utterance,
+                "review": event.get("review"),
                 "text": event["text"],
                 "mode": self.mic_mode,
                 "hintText": self.activity.evidence()[-1000:] if key == "voice" else "",
@@ -268,7 +273,7 @@ class Host:
         self.waiting = None
 
     def retire_submission(self):
-        self.submission = self.review_id = None
+        self.submission = self.review_id = self.displayed_review = None
         self.actions.cancel_pending()
 
     def send_control(self, message):
@@ -318,11 +323,11 @@ class Host:
                 return
             # Only the very next submission can claim a displayed preview.
             # Consume it here, before interpretation or evidence can be delayed.
-            review = self.review_id
+            review = self.displayed_review
             if not (review and event.get("review") == review and review_reply(query)):
                 self.retire_submission()
                 review = None
-            self.review_id = None
+            self.review_id = self.displayed_review = None
             local = isolated_control(query) or bool(help_request(query))
             request = (
                 None
@@ -859,6 +864,7 @@ class Host:
                     "planModel": self.cloud.model if self.cloud else None,
                     "lookup": research.available(),
                     "coordination": True,
+                    "reviewAck": True,
                     "paired": bool(self.cloud and self.cloud.quick),
                     "preload": self.preload,
                     **self.activity.resume_info(),
@@ -962,6 +968,16 @@ class Host:
                 self.suggest(proactive=True)
             return
         if event.get("session") != a.session:
+            return
+        if op == "review_shown":
+            # Acknowledging a display is passive. Only the exact outstanding
+            # preview can be acknowledged, even across a delayed round trip.
+            if (
+                self.review_id
+                and event.get("epoch") == a.epoch
+                and event.get("review") == self.review_id
+            ):
+                self.displayed_review = self.review_id
             return
         command_id = event.get("commandId")
         if command_id is not None and (

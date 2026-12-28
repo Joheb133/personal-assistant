@@ -148,8 +148,8 @@ function retireSubmission() {
 function post(event) {
   if (!closed && session) {
     // Supersede queued recognition immediately, including an onset that
-    // hasn't reached this panel yet. Passive source updates can run alongside it.
-    if (event.op !== "sample" && event.op !== "audio") {
+    // hasn't reached this panel yet. Samples and display receipts are passive.
+    if (!["sample", "audio", "review_shown"].includes(event.op)) {
       // A seek caused by a return to the lesson cancels the answer while
       // the matching player command is still waiting for its destination.
       if (event.op !== "cancel") playerRequest = null;
@@ -519,14 +519,22 @@ function speechControl(phrase) {
     /^(?:repeat|replay|read) (?:the )?(?:part|bit|sentence|section) (?:about|on|with) .+$/,
   ].some((pattern) => pattern.test(command));
 }
-function ask(spoken, origin = null, preview = visibleReview) {
+function displayedReview() {
+  return !document.hidden && visibleReview && visibleReview.text === $("answer").textContent
+    ? visibleReview : null;
+}
+function acknowledgeReview() {
+  const shown = displayedReview();
+  if (shown) post({ op: "review_shown", epoch, review: shown.id });
+}
+function ask(spoken, origin = null, preview = null) {
   if (reviewMoment) return;
   const isVoice = typeof spoken === "string";
   const submitted = (isVoice ? spoken : $("question").value).trim();
   if (closed) return;
   if (!submitted) return dismissReview();
-  const review = preview && preview === visibleReview && preview.text === $("answer").textContent
-    ? preview.id : null;
+  const shown = displayedReview();
+  const review = shown && (!isVoice || preview === shown) ? shown.id : null;
   retireSubmission();
   const frame = takeFrame();
   if (stopsListening(submitted)) {
@@ -1011,9 +1019,12 @@ $("follow").onclick = () => {
       $("answer").textContent = msg.text;
       // Only a preview actually displayed for this submission can supply a
       // decision token. Interpretation never supplies or changes that token.
-      visibleReview = current && msg.review ? { id: msg.review, text: msg.text } : null;
+      visibleReview = current && msg.review && saved.reviewAck === true
+        ? { id: msg.review, text: msg.text } : null;
       if (current) submission = null;
       if (!submission && $("question").value.trim() === question) $("question").value = "";
+      if (msg.review && !visibleReview)
+        return show("Update Study Along and start a fresh invitation to confirm actions.");
       show(
         msg.preference
           ? (msg.instant ? "Answered locally" : "Conversation settings")
@@ -1023,6 +1034,11 @@ $("follow").onclick = () => {
               : "Local draft · session only"
             : "Discussion saved locally",
       );
+      if (visibleReview) {
+        if (document.hidden)
+          document.addEventListener("visibilitychange", acknowledgeReview, { once: true });
+        else acknowledgeReview();
+      }
     }
     if (msg.op === "mic" && !reviewMoment) {
       if (micMode === "off" || msg.commandId !== commandId ||
@@ -1060,7 +1076,11 @@ $("follow").onclick = () => {
         clearHeard();
         if (recordingMoment) takeFrame();
         lastUtterance = msg.utterance;
-        recordingMoment = { epoch, chapter, preview: visibleReview, utterance: msg.utterance };
+        // The listener stamps the preview at onset, before either message
+        // queue. A later display or a corrected draft cannot add permission.
+        const shown = displayedReview();
+        const preview = shown && msg.review === shown.id ? shown : null;
+        recordingMoment = { epoch, chapter, preview, utterance: msg.utterance };
         if (submission && submission.phase !== "answer") retireSubmission();
         if (info.kind === "video") control("pause");
         $("micState").textContent = "Mic on - listening...";

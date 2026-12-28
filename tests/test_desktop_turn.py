@@ -588,7 +588,7 @@ def test_selected_trial_cannot_receive_an_existing_or_replaced_player_choice(
 @pytest.mark.parametrize(
     "route", ["side", "think", "review", "pair", "research", "send", "reviewed"]
 )
-@pytest.mark.parametrize("early", [False])
+@pytest.mark.parametrize("early", [False, True])
 def test_player_draft_stays_local_after_native_replacement(
     ui, monkeypatch, route, early
 ):
@@ -858,7 +858,9 @@ def discuss_correction(ui, words):
     ui.listener.emit(tag, "onset", "")
     ui.listener.emit(tag, "voice", "Please paws all.")
     ui.tick()
-    assert not ui.native and ui.heard_review is dialog
+    assert not ui.native and not dialog.winfo_exists()
+    # The revoked prompt cannot authorise corrections to the replacement speech.
+    assert ui.heard_review is not ui.current_review()
     assert ui.heard.get() == "Please paws all."
     ui.heard.delete(0, "end")
     ui.heard.insert(0, words)

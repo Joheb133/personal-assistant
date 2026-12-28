@@ -186,25 +186,94 @@ def test_study_stop_abandons_a_pending_deletion(lesson, stop):
 
 
 @pytest.mark.parametrize("review_speech", [False, True])
-def test_study_spoken_yes_can_still_confirm_the_current_review(lesson, review_speech):
+@pytest.mark.parametrize(
+    "onset", ["before_prepare", "before_send", "before_ack", "shown"]
+)
+def test_study_speech_needs_a_displayed_review_at_queue_time(
+    lesson, onset, review_speech
+):
     host, send, sent, generate = lesson
-    send("ask", epoch=0, question="Save a note: Delete this")
-    _panel_ask(send, sent, "Forget that note")
-    review = sent[-1]["review"]
-    assert host.actions.pending
+    assert sent[0]["reviewAck"] is True
+    send("ask", epoch=0, question="Save a note: Keep this")
+    ref = host.actions.focus["ref"]
     host.listener.stop = Event()
     host.mic_mode = "chat"
     host.preload = False
-    send("_mic", tag=host.listener.stop, key="onset", text="")
-    send("_mic", tag=host.listener.stop, key="voice", text="Yes")
-    assert sent[-1]["text"] == "Yes"
+
+    def speak():
+        for key in ("onset", "decoding", "voice"):
+            host.listener.emit(host.listener.stop, key, "Yes" if key == "voice" else "")
+
+    prepare = host.local_action
+
+    def prepare_preview(question):
+        if onset == "before_prepare":
+            speak()
+        return prepare(question)
+
+    def deliver(message):
+        if onset == "before_send" and message.get("review"):
+            speak()
+        sent.append(message)
+
+    with (
+        patch.object(host, "local_action", prepare_preview),
+        patch.object(host, "send", deliver),
+    ):
+        _panel_ask(send, sent, "Forget that note", display=False)
+    review = sent[-1]["review"]
+    if onset == "before_ack":
+        speak()
+    send("review_shown", epoch=0, review=review)
+    if onset == "shown":
+        speak()
+    assert host.actions.pending
+
+    # Delay all listener events until the host has the display acknowledgement.
+    for _ in range(3):
+        host.dispatch(host.queue.get(timeout=1))
+    start, decoding, voice = sent[-3:]
+    assert [m["key"] for m in (start, decoding, voice)] == [
+        "onset",
+        "decoding",
+        "voice",
+    ]
+    assert start.get("review") == (review if onset == "shown" else None)
     if review_speech:
         # Pausing input while editing a draft is not an explicit stop.
         with patch.object(host.listener, "start"):
             send("mic_mode", mode="off")
-    _panel_ask(send, sent, "Yes", review=review, local=True)
-    assert sent[-1]["text"] == "Deleted the note."
-    assert host.actions.focus is None and not host.actions.pending
+    decision = "Yes, please!" if review_speech else voice["text"]
+    _panel_ask(send, sent, decision, review=start.get("review"), local=True)
+    if onset == "shown":
+        assert sent[-1]["text"] == "Deleted the note."
+        assert host.actions.focus is None
+    else:
+        assert "No pending action" in sent[-1]["text"]
+        assert host.lib.read_memory(ref)["body"].strip() == "Keep this"
+    assert not host.actions.pending
+    generate.assert_not_called()
+
+
+@pytest.mark.parametrize("ack", ["missing", "stale", "wrong_epoch", "wrong_session"])
+def test_study_unacknowledged_review_cannot_grant_a_decision(lesson, ack):
+    host, send, sent, generate = lesson
+    ref = _delete_prompt(host, send, sent)
+    previous = sent[-1]["review"]
+    _panel_ask(send, sent, "Forget that note", display=False)
+    current = sent[-1]["review"]
+    if ack == "stale":
+        send("review_shown", epoch=0, review=previous)
+    elif ack == "wrong_epoch":
+        send("review_shown", epoch=1, review=current)
+    elif ack == "wrong_session":
+        host.dispatch(
+            {"op": "review_shown", "session": "other", "epoch": 0, "review": current}
+        )
+    # An older panel can echo the latest token even for speech that began earlier.
+    _panel_ask(send, sent, "Yes", review=current, local=True)
+    assert host.lib.read_memory(ref)["body"].strip() == "Keep this"
+    assert not host.actions.pending
     generate.assert_not_called()
 
 
@@ -216,7 +285,9 @@ def _delete_prompt(host, send, sent):
     return ref
 
 
-def _panel_ask(send, sent, text, *, review=None, local=False, mode="follow"):
+def _panel_ask(
+    send, sent, text, *, review=None, local=False, mode="follow", display=True
+):
     serial = max((m["id"] for m in sent if type(m.get("id")) is int), default=0) + 1
     fields = {"id": serial, "epoch": 0, "mode": mode, "review": review}
     send("coordinate", action="interpret", query=text, **fields)
@@ -226,6 +297,8 @@ def _panel_ask(send, sent, text, *, review=None, local=False, mode="follow"):
     send("cancel", replace=True, id=serial)
     send("ask", question=text, **fields)
     assert sent[-1]["id"] == serial
+    if display and sent[-1].get("review"):
+        send("review_shown", epoch=0, review=sent[-1]["review"])
 
 
 def _review_reply(send, sent, text):
@@ -311,18 +384,21 @@ def test_study_late_confirmation_cannot_approve_a_new_review(lesson):
 def test_study_replaced_decision_cannot_leave_deletion_live(lesson, first, coordinated):
     host, send, sent, generate = lesson
     ref = _delete_prompt(host, send, sent)
+    review = sent[-1]["review"]
     send(
         "coordinate",
         action="interpret",
         epoch=0,
         query=first,
         id=2,
-        review=sent[-1]["review"],
+        review=review,
     )
+    # A duplicate receipt cannot restore a token already claimed by the first reply.
+    send("review_shown", epoch=0, review=review)
     # A second submission arrives before the first local reply is handled.
     # The panel drops the first ordinary event because its id is stale.
     if coordinated:
-        _review_reply(send, sent, "Yes")
+        _panel_ask(send, sent, "Yes", review=review, local=True)
     else:
         send("cancel", replace=True)
         send("ask", epoch=0, question="Yes")
@@ -382,6 +458,7 @@ def test_study_unseen_or_unmatched_preview_can_never_authorize_deletion(lesson, 
         elif delay == "missing":
             send("ask", epoch=0, question="Yes")
         else:
+            send("review_shown", epoch=0, review=review)
             send(
                 "coordinate",
                 action="interpret",
