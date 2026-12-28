@@ -8,17 +8,19 @@ import struct
 import sys
 import time
 from contextlib import ExitStack
+from dataclasses import dataclass
 from pathlib import Path
 from queue import Empty, Queue
 from threading import Event, Lock, Thread
+from uuid import uuid4
 
 from . import coordinator, detour, experiments, handoff, research
 from .activity import Activity, seconds
-from .capabilities import review_reply
 from .client_actions import new_dispatcher
 from .conversation import Conversation
 from .course_audio import Transcriber
 from .desktop import local_runtime
+from .intents import help_request, isolated_control, review_reply
 from .live_session import LOCAL_TEXT_MODEL, LOCAL_VISION_MODEL, LocalChat, VoiceWarmup
 from .memory import MemoryService
 from .playback import playback_command
@@ -99,6 +101,17 @@ def write_message(event):
     sys.stdout.buffer.flush()
 
 
+@dataclass(frozen=True)
+class Submission:
+    """One panel interpretation awaiting its matching question or local decision."""
+
+    id: int
+    epoch: int
+    mode: str
+    question: str
+    review: str | None
+
+
 class Host:
     def __init__(self, library, send=write_message, *, cloud=None):
         self.lib = library
@@ -108,8 +121,11 @@ class Host:
         )
         self.conversation = Conversation(library)
         self.actions = new_dispatcher(library, "study", session=self)
-        self.review_turn = None
-        self.review_submission = None
+        self.last_submission_id = 0
+        self.submission = None
+        self.review_id = None
+        self.answer_id = None
+        self.selected_mode = None
         self.last_user = ""
         self.last_rewind = None
         self.revisited = False
@@ -155,6 +171,7 @@ class Host:
 
     def cancel(self, *, keep_mic=False, replace=False):
         self.developing = False
+        self.answer_id = None
         if replace:
             self.next_context = (
                 self.coordinator.context(self.speaker) or self.next_context
@@ -170,6 +187,76 @@ class Host:
         self.stopped.set()
         self.stopped = Event()
         self.waiting = None
+
+    def retire_submission(self):
+        self.submission = self.review_id = None
+        self.actions.cancel_pending()
+
+    def send_reply(self, message):
+        if self.answer_id is not None:
+            message["id"] = self.answer_id
+        self.send(message)
+
+    def coordinate(self, event):
+        action, query = event.get("action"), event.get("query", "").strip()
+        if event.get("epoch") != self.activity.epoch:
+            self.retire_submission()
+            return
+        if action == "interpret":
+            serial = event.get("id")
+            if type(serial) is not int or serial <= self.last_submission_id:
+                self.retire_submission()
+                return
+            self.last_submission_id = serial
+            # Only the very next submission can claim a displayed preview.
+            # Consume it here, before interpretation or evidence can be delayed.
+            review = self.review_id
+            if not (review and event.get("review") == review and review_reply(query)):
+                self.retire_submission()
+                review = None
+            self.review_id = None
+            local = isolated_control(query) or bool(help_request(query))
+            request = (
+                None
+                if review
+                else self.coordinator.interpret(query, self.speaker, self.read_aloud)
+            )
+            if not request:
+                self.submission = Submission(
+                    serial, event["epoch"], event.get("mode", "follow"), query, review
+                )
+                self.send({"op": "ordinary", "id": serial, "local": local})
+                return
+            self.send({"op": "interpreted", "id": serial})
+            action, query = request
+        else:
+            self.retire_submission()
+        try:
+            if isolated_control(query) or help_request(query):
+                raise ValueError("Action cancelled. Ask a new question.")
+            self.task(action, query)
+        except ValueError as exc:
+            self.send({"op": "task_error", "text": str(exc)})
+
+    def claim_submission(self, event):
+        if "id" not in event:
+            # Older clients may ask questions, but can't identify a preview.
+            self.retire_submission()
+            return True
+        turn = self.submission
+        if not turn or type(event["id"]) is not int or event["id"] != turn.id:
+            return False
+        self.submission = None
+        if (
+            event.get("epoch") != turn.epoch
+            or event.get("mode", "follow") != turn.mode
+            or event.get("question", "") != turn.question
+        ):
+            self.retire_submission()
+            return False
+        if not turn.review or event.get("review") != turn.review:
+            self.actions.cancel_pending()
+        return True
 
     def ensure_runtime(self):
         with self.load_lock:
@@ -446,63 +533,79 @@ class Host:
             self.send({"op": "read_aloud", "enabled": self.read_aloud})
         return result.text
 
+    def lesson_plan(self, conversation, question, mode, image):
+        nearby = (
+            self.last_rewind is not None
+            and abs(self.activity.position - self.last_rewind) <= 45
+        )
+        return conversation.plan(
+            question, mode=mode, revisited=self.revisited and nearby, image=image
+        )
+
     def ask(self, event, *, retry=False):
         a = self.activity
+        if not retry:
+            if not self.claim_submission(event):
+                return
+            if command := playback_command(event.get("question", "")):
+                self.actions.cancel_pending()
+                self.coordinator.cancel_side()
+                self.coordinator.listening = False
+                self.send(
+                    {
+                        "op": "playback",
+                        "text": self.speaker.replay(command),
+                        "asked": True,
+                    }
+                )
+                return
+            self.cancel(replace=True)
+            self.answer_id = event.get("id")
         if event.get("epoch") != a.epoch:
-            self.actions.cancel_pending()
+            self.retire_submission()
             raise ValueError("The source changed. Please ask again.")
         question = event.get("question", "").strip()[:1600]
         if not question:
-            self.actions.cancel_pending()
+            self.retire_submission()
             raise ValueError("Ask a question first.")
         if not retry:
-            decision = review_reply(question)
-            # A late reply can only answer the review that was on screen.
-            # Also keep follow-up decisions local after a cancellation.
-            reviewing = "review" in event or (self.review_turn is not None and decision)
-            if reviewing and (
-                not decision
-                or not self.actions.pending
-                or event.get("review", self.review_turn) != self.review_turn
-            ):
-                self.actions.cancel_pending()
-                answer = "No pending action. Ask again for a new review."
+            mode = event.get("mode", "follow")
+            if isolated_control(question) and not self.actions.pending:
+                answer = (
+                    "Cancelled."
+                    if review_reply(question) in ("cancel", "decline", "skip")
+                    else "No pending action. Ask again for a new review."
+                )
             else:
-                answer = self.local_action(question)
+                self.selected_mode = mode
+                try:
+                    answer = self.local_action(question)
+                finally:
+                    self.selected_mode = None
             if answer is not None:
-                if self.actions.pending:
-                    self.review_turn = self.turn
                 self.next_context = ""
                 a.touch()
-                self.send(
-                    {
-                        "op": "answer",
-                        "text": answer,
-                        "preference": True,
-                        "instant": True,
-                    }
-                )
+                reply = {
+                    "op": "answer",
+                    "text": answer,
+                    "preference": True,
+                    "instant": True,
+                }
+                if self.actions.pending and self.answer_id is not None:
+                    self.review_id = reply["review"] = uuid4().hex
+                self.send_reply(reply)
                 if self.read_aloud:
                     self.speaker.feed(answer, True)
                 return
             self.actions.drop_discussion()
             self.last_user = question
-            mode = event.get("mode", "follow")
-            nearby = (
-                self.last_rewind is not None
-                and abs(a.position - self.last_rewind) <= 45
-            )
-            self.plan = self.conversation.plan(
-                question,
-                mode=mode,
-                revisited=self.revisited and nearby,
-                image=bool(event.get("useFrame")),
+            self.plan = self.lesson_plan(
+                self.conversation, question, mode, bool(event.get("useFrame"))
             )
             if self.plan.reply:
-                self.review_turn = None
                 self.next_context = ""
                 a.touch()
-                self.send(
+                self.send_reply(
                     {
                         "op": "answer",
                         "text": self.plan.reply,
@@ -591,7 +694,7 @@ class Host:
             self.coordinator.start_turn()
             self.begin_speech("Experiment draft" if self.developing else self.question)
         model = LOCAL_VISION_MODEL if image else LOCAL_TEXT_MODEL
-        self.send({"op": "context", "text": label})
+        self.send_reply({"op": "context", "text": label})
         chat = self.cloud
         if (
             chat
@@ -672,7 +775,7 @@ class Host:
                     if self.preload:
                         self.warmup.start(self.task_provider(), enabled=True)
                 if key in ("failed", "empty"):
-                    self.actions.cancel_pending()
+                    self.retire_submission()
                     self.coordinator.empty(self.speaker, self.read_aloud)
                 if key == "failed" or (key == "voice" and self.mic_mode == "once"):
                     self.listener.cancel()
@@ -726,7 +829,6 @@ class Host:
             if op == "_error":
                 self.speaker.cancel()
             if op == "_answer":
-                self.review_turn = None
                 if self.read_aloud:
                     self.speaker.feed("", True)
                     if self.speaker.reply and self.speaker.reply.held:
@@ -759,7 +861,7 @@ class Host:
                     ),
                 )
                 self.show_point()
-            self.send({"op": op[1:], "text": event["text"]})
+            self.send_reply({"op": op[1:], "text": event["text"]})
             if (
                 op == "_answer"
                 and a.mode == "collaborate"
@@ -770,20 +872,18 @@ class Host:
             return
         if event.get("session") != a.session:
             return
-        # A new user action replaces the prompt even if it fails or never
-        # reaches ask() (for example a panel recap or unavailable frame).
-        # Passive source updates and arming the mic for a reply don't.
-        if op in ("ask", "coordinate"):
-            # The panel may replace an in-flight decision before it receives
-            # the ordinary reply. Only the matching ask can finish that turn.
-            expected, self.review_submission = self.review_submission, None
-            if expected is not None and (
-                op != "ask" or event.get("question") != expected
-            ):
-                self.actions.cancel_pending()
-        elif op not in ("sample", "audio", "mic_mode", "dictate", "cancel"):
-            self.review_submission = None
-            self.actions.cancel_pending()
+        # Passive samples and arming the mic can accompany a reply. All
+        # other controls replace the preview, even if they fail.
+        if op not in (
+            "ask",
+            "coordinate",
+            "sample",
+            "audio",
+            "mic_mode",
+            "dictate",
+            "cancel",
+        ):
+            self.retire_submission()
         if op == "sample":
             if (
                 self.mic_mode == "conversation"
@@ -798,7 +898,7 @@ class Host:
                 self.speaker.reply = None
                 self.last_discussion = None
                 self.actions.drop_discussion()
-                self.actions.cancel_pending()
+                self.retire_submission()
                 self.backlog.clear()
                 self.send({"op": "reset"})
             old_epoch, before = a.epoch, a.position
@@ -903,50 +1003,16 @@ class Host:
         elif op == "bookmark":
             self.bookmark(event.get("label", ""))
         elif op == "cancel":
-            # A replacement can precede a typed or spoken confirmation.
-            # Interpret retires the review before any other submission.
-            if event.get("replace") is not True:
-                self.review_submission = None
-                self.actions.cancel_pending()
-            self.cancel(replace=event.get("replace") is True)
+            replace = event.get("replace") is True
+            if not (
+                replace and self.submission and event.get("id") == self.submission.id
+            ):
+                self.retire_submission()
+            self.cancel(replace=replace)
             if event.get("tasks") is True:
                 self.coordinator.cancel_work()
         elif op == "coordinate":
-            action, query = event.get("action"), event.get("query", "")
-            if event.get("epoch") != a.epoch:
-                self.actions.cancel_pending()
-                return
-            if self.review_turn is not None and review_reply(query):
-                if action != "interpret":
-                    self.actions.cancel_pending()
-                    self.send(
-                        {
-                            "op": "task_error",
-                            "text": "Action cancelled. Ask a new question.",
-                        }
-                    )
-                    return
-                # The panel still checks that this submitted turn is current.
-                # Only ask() can execute it, with no frame or lesson evidence.
-                self.review_submission = query
-                self.send(
-                    {"op": "ordinary", "id": event["id"], "review": self.review_turn}
-                )
-                return
-            self.actions.cancel_pending()
-            if action == "interpret":
-                request = self.coordinator.interpret(
-                    query, self.speaker, self.read_aloud
-                )
-                if not request:
-                    self.send({"op": "ordinary", "id": event["id"]})
-                    return
-                self.send({"op": "interpreted", "id": event["id"]})
-                action, query = request
-            try:
-                self.task(action, query)
-            except ValueError as exc:
-                self.send({"op": "task_error", "text": str(exc)})
+            self.coordinate(event)
         elif op == "playback":
             command = playback_command(event.get("text", "")[:250])
             if command:
@@ -1019,19 +1085,6 @@ class Host:
             self.mic_mode = "once"
             self.listener.start("once")
         elif op == "ask":
-            if command := playback_command(event.get("question", "")):
-                self.actions.cancel_pending()
-                self.coordinator.cancel_side()
-                self.coordinator.listening = False
-                self.send(
-                    {
-                        "op": "playback",
-                        "text": self.speaker.replay(command),
-                        "asked": True,
-                    }
-                )
-                return
-            self.cancel(replace=True)
             self.ask(event)
         elif op == "study":
             # An explicit learner choice is required. Never grade an answer here.
@@ -1089,8 +1142,11 @@ class Host:
                 try:
                     self.dispatch(event)
                 except (KeyError, ValueError, OSError) as exc:
-                    self.actions.cancel_pending()
-                    self.send({"op": "error", "text": str(exc)[:180]})
+                    self.retire_submission()
+                    error = {"op": "error", "text": str(exc)[:180]}
+                    if event["op"] == "ask" and "id" in event:
+                        error["id"] = event["id"]
+                    self.send(error)
                     if event["op"] in ("sample", "open", "stop", "forget"):
                         break
                 if self.activity and not self.activity.active:

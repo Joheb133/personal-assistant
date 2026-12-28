@@ -8,6 +8,7 @@ import pytest
 from brain.course_host import Host
 from brain.handoff import return_study_answer
 from brain.memory import MemoryService
+from brain.provider_budget import BudgetError
 
 SOURCE = {
     "kind": "video",
@@ -98,7 +99,8 @@ def test_study_stop_abandons_a_pending_deletion(lesson, stop):
 def test_study_spoken_yes_can_still_confirm_the_current_review(lesson, review_speech):
     host, send, sent, generate = lesson
     send("ask", epoch=0, question="Save a note: Delete this")
-    send("ask", epoch=0, question="Forget that note")
+    _panel_ask(send, sent, "Forget that note")
+    review = sent[-1]["review"]
     assert host.actions.pending
     host.listener.stop = Event()
     host.mic_mode = "chat"
@@ -110,28 +112,35 @@ def test_study_spoken_yes_can_still_confirm_the_current_review(lesson, review_sp
         # Pausing input while editing a draft is not an explicit stop.
         with patch.object(host.listener, "start"):
             send("mic_mode", mode="off")
-    send("cancel", replace=True)
-    send("ask", epoch=0, question="Yes")
+    _panel_ask(send, sent, "Yes", review=review, local=True)
     assert sent[-1]["text"] == "Deleted the note."
     assert host.actions.focus is None and not host.actions.pending
     generate.assert_not_called()
 
 
-def _delete_prompt(host, send):
+def _delete_prompt(host, send, sent):
     send("ask", epoch=0, question="Save a note: Keep this")
     ref = host.actions.focus["ref"]
-    send("ask", epoch=0, question="Forget that note")
+    _panel_ask(send, sent, "Forget that note")
     assert host.actions.pending
     return ref
 
 
-def _review_reply(send, sent, text):
-    send("coordinate", action="interpret", epoch=0, query=text, id=7)
+def _panel_ask(send, sent, text, *, review=None, local=False, mode="follow"):
+    serial = max((m["id"] for m in sent if type(m.get("id")) is int), default=0) + 1
+    fields = {"id": serial, "epoch": 0, "mode": mode, "review": review}
+    send("coordinate", action="interpret", query=text, **fields)
     reply = sent[-1]
-    assert reply["op"] == "ordinary" and reply["id"] == 7
-    # A decision must never wait for the page to supply a frame.
-    send("cancel", replace=True)
-    send("ask", epoch=0, question=text, review=reply["review"])
+    assert reply["op"] == "ordinary" and reply["id"] == serial
+    assert reply.get("local", False) is local and "review" not in reply
+    send("cancel", replace=True, id=serial)
+    send("ask", question=text, **fields)
+    assert sent[-1]["id"] == serial
+
+
+def _review_reply(send, sent, text):
+    preview = sent[-1]
+    _panel_ask(send, sent, text, review=preview.get("review"), local=True)
 
 
 @pytest.mark.parametrize(
@@ -141,7 +150,7 @@ def _review_reply(send, sent, text):
 def test_study_replacement_before_evidence_retires_deletion(lesson, replacement):
     host, send, sent, generate = lesson
     host.activity.record_question("Why rates?", "A product.")
-    ref = _delete_prompt(host, send)
+    ref = _delete_prompt(host, send, sent)
     with patch.object(host, "task"):
         send("coordinate", action="interpret", epoch=0, query=replacement, id=4)
     if sent[-1]["op"] == "ordinary":
@@ -149,7 +158,7 @@ def test_study_replacement_before_evidence_retires_deletion(lesson, replacement)
     send("ask", epoch=0, question="Yes")
     assert host.lib.read_memory(ref)["body"].strip() == "Keep this"
     assert not host.actions.pending and "pending" in sent[-1]["text"]
-    send("ask", epoch=0, question="Forget that note")
+    _panel_ask(send, sent, "Forget that note")
     _review_reply(send, sent, "Yes")
     assert sent[-1]["text"] == "Deleted the note."
     generate.assert_not_called()
@@ -160,12 +169,12 @@ def test_study_replacement_before_evidence_retires_deletion(lesson, replacement)
 )
 def test_study_decisions_stay_local_across_cancellation(lesson, negative):
     host, send, sent, generate = lesson
-    ref = _delete_prompt(host, send)
+    ref = _delete_prompt(host, send, sent)
     _review_reply(send, sent, negative)
     assert not host.actions.pending
     _review_reply(send, sent, "Yes")
     assert host.lib.read_memory(ref)["body"].strip() == "Keep this"
-    send("ask", epoch=0, question="Forget that note")
+    _panel_ask(send, sent, "Forget that note")
     _review_reply(send, sent, "Yes, please!")
     assert sent[-1]["text"] == "Deleted the note."
     generate.assert_not_called()
@@ -176,7 +185,7 @@ def test_study_decisions_stay_local_across_cancellation(lesson, negative):
 )
 def test_study_interruption_or_failed_submission_retires_review(lesson, action):
     host, send, sent, generate = lesson
-    ref = _delete_prompt(host, send)
+    ref = _delete_prompt(host, send, sent)
     if action == "ask":
         with pytest.raises(ValueError, match="source changed"):
             send("ask", epoch=1, question="Yes")
@@ -195,11 +204,11 @@ def test_study_interruption_or_failed_submission_retires_review(lesson, action):
 
 def test_study_late_confirmation_cannot_approve_a_new_review(lesson):
     host, send, sent, generate = lesson
-    ref = _delete_prompt(host, send)
-    send("coordinate", action="interpret", epoch=0, query="Yes", id=7)
+    ref = _delete_prompt(host, send, sent)
     old = sent[-1]["review"]
-    send("ask", epoch=0, question="Forget that note")
-    send("ask", epoch=0, question="Yes", review=old)
+    _panel_ask(send, sent, "Forget that note")
+    assert old != sent[-1]["review"]
+    _panel_ask(send, sent, "Yes", review=old, local=True)
     assert host.lib.read_memory(ref)["body"].strip() == "Keep this"
     assert not host.actions.pending
     generate.assert_not_called()
@@ -210,8 +219,15 @@ def test_study_late_confirmation_cannot_approve_a_new_review(lesson):
 )
 def test_study_replaced_decision_cannot_leave_deletion_live(lesson, first, coordinated):
     host, send, sent, generate = lesson
-    ref = _delete_prompt(host, send)
-    send("coordinate", action="interpret", epoch=0, query=first, id=1)
+    ref = _delete_prompt(host, send, sent)
+    send(
+        "coordinate",
+        action="interpret",
+        epoch=0,
+        query=first,
+        id=2,
+        review=sent[-1]["review"],
+    )
     # A second submission arrives before the first local reply is handled.
     # The panel drops the first ordinary event because its id is stale.
     if coordinated:
@@ -221,21 +237,124 @@ def test_study_replaced_decision_cannot_leave_deletion_live(lesson, first, coord
         send("ask", epoch=0, question="Yes")
     assert host.lib.read_memory(ref)["body"].strip() == "Keep this"
     assert not host.actions.pending
-    send("ask", epoch=0, question="Forget that note")
+    _panel_ask(send, sent, "Forget that note")
     _review_reply(send, sent, "Yes")
     assert sent[-1]["text"] == "Deleted the note."
     generate.assert_not_called()
 
 
-def test_study_decisions_cannot_start_a_side_task(lesson):
+@pytest.mark.parametrize(
+    "action, words",
+    [
+        ("side", "Yes"),
+        ("think", "Jarvis, cancel please."),
+        ("pair", "No, thank you."),
+        ("review", "Please confirm."),
+        ("research", "Approve the search, please!"),
+        ("interpret", "Side question, cancel please."),
+        ("interpret", "Think about yes in the background"),
+    ],
+)
+def test_study_decisions_cannot_start_a_side_task(lesson, action, words):
     host, send, sent, generate = lesson
-    ref = _delete_prompt(host, send)
+    ref = _delete_prompt(host, send, sent)
     with patch.object(host, "task") as task:
-        send("coordinate", action="side", epoch=0, query="Yes")
+        for serial in (2, 3):  # Both a pending decision and a standalone one.
+            send("coordinate", action=action, epoch=0, query=words, id=serial)
+            assert sent[-1]["op"] == "task_error" and not host.actions.pending
         task.assert_not_called()
-    assert sent[-1]["op"] == "task_error" and not host.actions.pending
     assert host.lib.read_memory(ref)["body"].strip() == "Keep this"
     generate.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "delay", ["evidence", "preview", "missing", "confirmation", "different_text"]
+)
+def test_study_unseen_or_unmatched_preview_can_never_authorize_deletion(lesson, delay):
+    host, send, sent, generate = lesson
+    send("ask", epoch=0, question="Save a note: Keep this")
+    ref = host.actions.focus["ref"]
+    delete = "Forget that note"
+    send("coordinate", action="interpret", query=delete, epoch=0, id=1)
+    send("cancel", replace=True, id=1)
+    if delay == "evidence":
+        send("coordinate", action="interpret", query="Pause", epoch=0, id=2)
+        send("ask", epoch=0, question=delete, id=1)
+        assert not host.actions.pending
+    else:
+        send("ask", epoch=0, question=delete, id=1)
+        review = sent[-1]["review"]
+        if delay == "preview":
+            # The panel has submitted Pause without ever displaying the prompt.
+            send("coordinate", action="interpret", query="Pause", epoch=0, id=2)
+            send("cancel", replace=True, id=2)
+        elif delay == "missing":
+            send("ask", epoch=0, question="Yes")
+        else:
+            send(
+                "coordinate",
+                action="interpret",
+                query="Yes",
+                epoch=0,
+                id=2,
+                review=review,
+            )
+            assert sent[-1]["local"] and "review" not in sent[-1]
+            if delay == "confirmation":
+                send("ask", epoch=0, question="Yes", id=2)  # missing the proof
+            else:
+                send("ask", epoch=0, question="Do it", id=2, review=review)
+    _panel_ask(send, sent, "Yes", local=True)
+    assert not host.actions.pending
+    assert host.lib.read_memory(ref)["body"].strip() == "Keep this"
+    _panel_ask(send, sent, delete)
+    _review_reply(send, sent, "Yes, please.")
+    assert sent[-1]["text"] == "Deleted the note."
+    generate.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "words",
+    ["What can you do right now?", "Please list capabilities", "Jarvis, help please."],
+)
+def test_study_help_precedes_evidence_and_needs_no_provider(lesson, words):
+    host, send, sent, generate = lesson
+    host.models = []
+    with (
+        patch.object(host.activity, "prompt", side_effect=AssertionError),
+        patch.object(host, "ensure_runtime", side_effect=AssertionError),
+    ):
+        _panel_ask(send, sent, words, local=True)
+    assert sent[-1]["op"] == "answer" and "Bookmark" in sent[-1]["text"]
+    assert not host.activity.state["questions"]
+    generate.assert_not_called()
+
+
+def test_study_help_sizes_examples_in_selected_mode_without_starting_a_detour(
+    monkeypatch, request
+):
+    monkeypatch.setenv("AI_TEACHER_MAX_INPUT_BYTES", "2630")
+    host, send, sent, generate = request.getfixturevalue("lesson")
+    host.models = ["qwen3:8b"]
+    for mode in ("follow", "teach", "follow"):
+        _panel_ask(send, sent, "List capabilities", mode=mode, local=True)
+        assert ("How do tides work?" in sent[-1]["text"]) is (mode == "follow")
+        assert host.activity.mode == "follow"
+        assert not host.activity.state["questions"] and not host.activity.state.get(
+            "detour"
+        )
+    generate.assert_not_called()
+    # Check the corresponding real envelopes without starting a provider.
+    for mode in ("follow", "teach"):
+        send("ask", epoch=0, question="How do tides work?", mode=mode)
+        prompt, image, _, history = generate.call_args.args
+        chat = host.task_provider()
+        if mode == "follow":
+            chat.prepare_turn(prompt, history, image, host.plan)
+        else:
+            with pytest.raises(BudgetError, match="context limit"):
+                chat.prepare_turn(prompt, history, image, host.plan)
+    assert not host.budget.requests
 
 
 def test_mic_terms_and_optional_warmup_stay_local(lesson):
