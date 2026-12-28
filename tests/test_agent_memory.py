@@ -675,6 +675,10 @@ def test_generated_title_checks_the_full_line_but_only_sends_the_bounded_title(l
         "[paper](outside-selection-canary.md)",
         "![diagram](outside-selection-canary)",
         '<img src="outside-selection-canary">',
+        '<img srcset="outside-selection-canary 1x, other 2x">',
+        '<source alt="A > B" SRCSET="outside-selection-canary">',
+        "<video poster='outside-selection-canary'>",
+        "<object data=outside-selection-canary>",
         "[[outside-selection-canary|paper]]",
         "old:outside-selection-canary.md",
         "old-notes:outside-selection-canary",
@@ -726,6 +730,15 @@ def test_no_paths_from_titles_passages_or_excerpts_in_provider_requests(library,
         r"[fold](archive\)outside-selection-canary)",
         "[paper]\n[fold](\n  outside-selection-canary\n)",
         "[label [tag]](\n  outside-selection-canary\n)",
+        "See [1]: [paper](\n  outside-selection-canary\n)",
+        "[1]: [paper](\n  <outside-selection-canary>\n)",
+        "[1]: [paper]:\n  outside-selection-canary",
+        "[1]:\n[paper](\n  outside-selection-canary\n)",
+        "[incomplete](missing [paper](\n  outside-selection-canary\n)",
+        "![a](\n [paper](<archive(2025)/1)\n outside-selection-canary>)",
+        '<source srcset="other 1x,\n  outside-selection-canary 2x">',
+        '<img alt="A > B" srcset="outside-selection-canary">',
+        '<form\n action="outside-selection-canary">',
         "[fold]:\n  <outside-selection-canary>",
         "[paper]\n[fold]:\n  outside-selection-canary",
         "outside-selection-canary budget (1).md",
@@ -1054,6 +1067,76 @@ def test_open_mapped_edit_blocks_disclosure(library, monkeypatch, event):
         assert result.status == "cancelled" and not result.answer
         assert len(client.requests) == 1 and PRIVATE not in client.payload
         assert not turn.continuation and not client.broker._refs
+
+
+@pytest.mark.parametrize("stage", ["local", "lookup", "disclosure"])
+@pytest.mark.parametrize("when", ["after_first", "opening_second", "after_second"])
+def test_mapped_exclusion_during_a_batch_stops_reads_and_delivery(
+    library, monkeypatch, stage, when
+):
+    a = selection(library, library.capture_memory("Origami paper"))
+    b = selection(library, library.capture_memory("Origami " + PRIVATE))
+    prefs = library.preferences()
+    prefs["excluded"].append("0" * 64)
+    library.save_preferences(prefs)
+    original_open = Path.open
+    rank = library.preview_matches
+    opened, reads, ranked = [], [], []
+
+    def observe_rank(*args, **kwargs):
+        ranked.append(True)
+        return rank(*args, **kwargs)
+
+    def observe(file, *args, **kwargs):
+        stream = original_open(file, *args, **kwargs)
+        if file not in (a.path, b.path):
+            return stream
+        opened.append(file)
+        if when == "opening_second" and file == b.path:
+            exclude()
+        read = stream.read
+
+        def traced(*args):
+            data = read(*args)
+            reads.append(file)
+            if (when, file) in (("after_first", a.path), ("after_second", b.path)):
+                exclude()
+            return data
+
+        stream.read = traced
+        return stream
+
+    with library.controls.open("r+b") as stream, mmap.mmap(stream.fileno(), 0) as mapped:
+        offset = mapped.find(b"0" * 64)
+        assert offset >= 0
+
+        def exclude():
+            mapped[offset : offset + 64] = digest(b.ref).encode()
+
+        client = Client(library, (a, b), permit(SEARCH, local=stage == "local"))
+        monkeypatch.setattr(library, "preview_matches", observe_rank)
+
+        def drive(turn):
+            (call,) = turn.next_reply().calls
+            if stage == "lookup":
+                monkeypatch.setattr(Path, "open", observe)
+            turn.execute(call)
+            if stage == "disclosure":
+                monkeypatch.setattr(Path, "open", observe)
+            turn.next_reply()
+
+        if stage == "local":
+            monkeypatch.setattr(Path, "open", observe)
+            with pytest.raises(PilotError, match="cancelled"):
+                client.dispatch(local=True)
+        else:
+            result = client.turn(batch(SEARCH), Reply("Late")).run(drive)
+            assert result.status == "cancelled" and not result.answer
+            assert len(client.requests) == 1 and PRIVATE not in client.payload
+        assert not client.broker.valid() and not client.broker._refs
+        assert opened == ([a.path] if when == "after_first" else [a.path, b.path])
+        assert reads == ([a.path, b.path] if when == "after_second" else [a.path])
+        assert ranked == ([True] if stage == "disclosure" else [])
 
 
 @pytest.mark.parametrize("event", ["stop", "withdraw", "expire", "activation"])

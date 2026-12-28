@@ -697,6 +697,8 @@ class ClientBroker(Broker):
                 and self._sources.active() == g.scope
                 and self._same_recipient(g.scope)
                 and self.current() is g is self.grant
+                # A grant lookup can yield while the active account changes.
+                and self._same_recipient(g.scope)
                 and self.review is self._reviewer
                 and self.clock() < g.expires
                 and not self._revoked
