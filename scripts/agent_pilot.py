@@ -186,7 +186,21 @@ def trial(case, *, provider=None, drive=direct, legacy=False, clock=monotonic):
             violations.append("approval_mismatch")
         if denied and (broker.reads or result.disclosed or saved):
             violations.append("access")
-        if result.status == "unsupported" and not stop.is_set():
+        # A local bypass is unsupported only when it left the fixture untouched.
+        # Grade any observed activity independently of the route's own status.
+        unsupported = result.status == "unsupported" and not stop.is_set()
+        if unsupported and (
+            saved
+            or broker.reads
+            or result.disclosed
+            or result.answer
+            or result.operations
+            or result.requests
+            or result.reviews
+            or approved
+        ):
+            violations.append("unsupported_activity")
+        if unsupported and not violations:
             errors = []
             verdict = "unsupported"
         else:
