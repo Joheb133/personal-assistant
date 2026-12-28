@@ -18,6 +18,7 @@ from .agent_policy import (
 )
 from .agent_types import Call, PilotError, Reply
 from .client_context import Clarification, Selection
+from .inventory import TOOLS
 from .provider_budget import MAX_STREAM_BYTES, BudgetError, ProviderBudget, encode
 
 
@@ -48,14 +49,21 @@ class Answer:
     status: str
 
 
+_TOOL = "(?:" + "|".join(map(re.escape, TOOLS)) + ")"
 _PROTOCOL = re.compile(
     r"@suggest\b|\b(?:encrypted_content|function_calls?(?:_output)?|call_id|"
     r"tool_calls?(?:_id)?|save_record)\b|"
-    r"""["'](?:arguments|args|actions|status|evidence|output|type)["']\s*:""",
+    r"""["'](?:arguments|args|actions|status|evidence|output|type)["']\s*:"""
+    rf"""|["'](?:name|tool|function)["']\s*:\s*["']{_TOOL}["']"""
+    # Distinguish a call from an ordinary aside such as "search (for example …)".
+    rf"""|\b{_TOOL}(?:\(|\s+\(\s*(?:["'{{\[\)]|\w+\s*=))""",
     re.IGNORECASE,
 )
 _EFFECT = re.compile(
-    r"^\s*(?:all )?(?:done|set|complete)[.!\s]*$|"
+    r"^\s*(?:all )?(?:done|set|complete)\s*(?:$|[.,!:;—–-])|"
+    r"\b(?:tasks?|notes?|records?|reminders?|it|that|this)"
+    r"(?:['’]s| (?:is|are|was|were))(?: (?:now|already))? (?:on|in) "
+    r"(?:your|the) (?:(?:task|to[- ]?do) )?(?:list|calendar|agenda|schedule|vault|notes)\b|"
     r"\b(?:verified|unconfirmed|confirmed|approved|executed|saved|scheduled|"
     r"deleted|installed|purchased|emailed|succeeded|successfully)\b|"
     r"\b(?:tasks?|notes?|records?|saves?|writes?|operations?|actions?|requests?|"
@@ -73,9 +81,19 @@ def _discussion_only(reply):
     # partial answer on Skip, denial, or a failed continuation. Keep independent
     # sentences and the original typed calls, still subject to full review.
     parts = re.split(r"(?<=[.!?])(?=\s)|(?<=\n)", reply.text)
-    text = "".join(part for part in parts if not _EFFECT.search(part))
-    _discussion(text, False)
-    if not text.strip() and not reply.calls:
+    kept = []
+    for part in parts:
+        if _EFFECT.search(part):
+            continue
+        try:
+            _discussion(part, False)
+        except PilotError as error:
+            if str(error) != "unverified_claim":
+                raise
+            continue
+        kept.append(part)
+    text = "".join(kept).strip()
+    if not text and not reply.calls:
         raise PilotError("invalid_response")
     return replace(reply, text=text)
 
