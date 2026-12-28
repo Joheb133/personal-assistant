@@ -18,8 +18,9 @@ let info,
   saved,
   playing,
   closed = false,
-  busy = false,
   serial = 0,
+  commandId = 0,
+  playerRequest = null,
   submission = null,
   visibleReview = null,
   answerId = null,
@@ -39,17 +40,22 @@ function renderExperiment(value, expand = true) {
   $("experimentSources").textContent =
     offer?.sources.map((s) => s.title + " — " + s.excerpt).join("\n") || "";
 }
+function generateFromCard(event, card) {
+  cancel();
+  answerId = ++serial;
+  if (info.kind === "video") control("pause");
+  $("answer").textContent = "";
+  $(card).open = false;
+  post({ ...event, request: answerId, epoch });
+}
 function experimentAction(action) {
   if (!offer) return show("Find an experiment first.");
+  const event = { op: "experiment_action", id: offer.suggestion_id, action };
   if (action === "develop") {
-    cancel();
-    busy = true;
-    if (info.kind === "video") control("pause");
-    $("answer").textContent = "";
-    $("experimentCard").open = false;
     show("Developing a draft…");
+    return generateFromCard(event, "experimentCard");
   }
-  post({ op: "experiment_action", id: offer.suggestion_id, action });
+  post(event);
 }
 $("experiment").onclick = () => post({ op: "experiment" });
 $("develop").onclick = () => experimentAction("develop");
@@ -107,26 +113,15 @@ function renderPoint(value, expand = false) {
 }
 function questionAction(action) {
   if (!point) return show("No question to revisit.");
-  if (action === "practice") {
-    cancel();
-    busy = true;
-    if (info.kind === "video") control("pause");
-    $("answer").textContent = "";
-    $("point").open = false;
-  }
-  post({ op: "question_action", action, id: point.id });
+  const event = { op: "question_action", action, id: point.id };
+  if (action === "practice") return generateFromCard(event, "point");
+  post(event);
 }
 function revisit() {
   if (!point || $("revisit").hidden)
     return show("No matching position available.");
   cancel();
-  source.postMessage({
-    op: "control",
-    action: "revisit",
-    at: Math.max(0, point.at - 5),
-    anchor: point.anchor,
-    id: point.id,
-  });
+  control("revisit", Math.max(0, point.at - 5), point.anchor, { id: point.id });
 }
 $("revisit").onclick = revisit;
 $("pin").onclick = () => questionAction("open");
@@ -148,7 +143,6 @@ function takeFrame() {
   return choice;
 }
 function retireSubmission() {
-  if (submission?.phase === "evidence") busy = false;
   submission = visibleReview = null;
 }
 function post(event) {
@@ -156,16 +150,19 @@ function post(event) {
     // Supersede queued recognition immediately, including an onset that
     // hasn't reached this panel yet. Passive source updates can run alongside it.
     if (event.op !== "sample" && event.op !== "audio") {
+      // A seek caused by a return to the lesson cancels the answer while
+      // the matching player command is still waiting for its destination.
+      if (event.op !== "cancel") playerRequest = null;
       recordingMoment = null;
       if (reviewMoment) clearHeard();
-      event = { ...event, micEpoch: ++micEpoch };
-    }
-    // Passive samples and arming the microphone can accompany an answer to
-    // a prompt. A separate panel command replaces it, even on failure.
-    if (!["sample", "audio", "mic_mode", "dictate", "ask", "cancel"].includes(event.op)
-        && !(event.op === "coordinate" && event.action === "interpret")) {
-      retireSubmission();
-      takeFrame();
+      event = { ...event, commandId: ++commandId };
+      // Arming the microphone can accompany an answer to a prompt. A
+      // separate panel command replaces the prompt, even on failure.
+      if (!["mic_mode", "dictate", "ask", "cancel"].includes(event.op) &&
+          !(event.op === "coordinate" && event.action === "interpret")) {
+        retireSubmission();
+        takeFrame();
+      }
     }
     try {
       host.postMessage({ ...event, session });
@@ -206,15 +203,15 @@ function cancel({ replace = false, tasks = false, id } = {}) {
   clearSide();
   if (tasks) clearTasks();
   answerId = null;
-  busy = false;
   post({ op: "cancel", replace, tasks, id });
 }
 function dismissReview() {
   // Panel-only actions need to retire the prompt without stopping playback.
   post({ op: "dismiss_review" });
 }
-function control(action, at, anchor) {
-  source.postMessage({ op: "control", action, at, anchor });
+function control(action, at, anchor, fields = {}) {
+  playerRequest = ++serial;
+  source.postMessage({ op: "control", action, at, anchor, ...fields, controlId: playerRequest });
 }
 function listMarks() {
   const marks = saved.bookmarks;
@@ -225,6 +222,7 @@ function listMarks() {
   if (marks.length) $("bookmarks").selectedIndex = marks.length - 1;
 }
 function setMic(mode) {
+  if (recordingMoment) takeFrame();
   micMode = mode;
   lastUtterance = 0;
   if (mode === "off") $("micInput").hidden = true;
@@ -363,7 +361,6 @@ $("clearTerms").onclick = () => {
 let reviewMoment = null,
   recordingMoment = null,
   micMode = "off",
-  micEpoch = 0,
   lastUtterance = 0,
   heardTimer;
 function clearHeard() {
@@ -564,7 +561,6 @@ function ask(spoken, origin = null, preview = visibleReview) {
   ordinary(submission);
 }
 function sendQuestion(turn, details) {
-  busy = true;
   answerId = turn.id;
   submission = { ...turn, phase: "answer", origin: null };
   post({
@@ -574,7 +570,10 @@ function sendQuestion(turn, details) {
 }
 function ordinary(turn, local = false) {
   const { id, submitted, isVoice, phrase, frame } = turn;
-  if (!isVoice && $("question").value.trim() !== submitted) return dismissReview();
+  if (!isVoice && $("question").value.trim() !== submitted) {
+    answerId = null;
+    return dismissReview();
+  }
   question = submitted;
   cancel({ replace: true, id });
   if (local) return sendQuestion(turn, { review: turn.review });
@@ -667,7 +666,6 @@ function ordinary(turn, local = false) {
         seek[1].split(":").reduce((n, t) => n * 60 + Number(t), 0),
       );
   }
-  busy = true;
   submission = { ...turn, phase: "evidence", teaching };
   show("Checking the current moment…");
   source.postMessage({
@@ -689,6 +687,10 @@ function listen() {
 }
 source.onMessage.addListener((msg) => {
   if (closed) return;
+  if (msg.op === "control" || (msg.op === "error" && msg.request == null)) {
+    if (playerRequest === null || msg.controlId !== playerRequest) return;
+    playerRequest = null;
+  }
   switch (msg.op) {
     case "source":
       info = msg.source;
@@ -777,14 +779,13 @@ source.onMessage.addListener((msg) => {
         $("point").open = false;
         return;
       }
-      if (!busy && !$("status").textContent.startsWith("Microphone"))
+      if (!submission && answerId === null && !$("status").textContent.startsWith("Microphone"))
         show(msg.text);
       break;
     case "error":
       if (msg.request != null &&
           (submission?.phase !== "evidence" || msg.request !== submission.id)) break;
-      dismissReview();
-      busy = false;
+      if (msg.request != null || recordingMoment) dismissReview();
       show(msg.text);
       break;
     case "evidence": {
@@ -797,7 +798,6 @@ source.onMessage.addListener((msg) => {
       }
       if (["current", "previous"].includes(frame) && !msg.image) {
         dismissReview();
-        busy = false;
         show(
           frame === "previous"
             ? "No preceding frame. Scrub back and ask again."
@@ -841,7 +841,7 @@ $("follow").onclick = () => {
           : "Local session ended",
       );
   });
-  host.onMessage.addListener((msg) => {
+  host.onMessage.addListener(function receive(msg) {
     if (msg.op === "ended") {
       session = null;
       if (!closed) finish(msg.text);
@@ -852,22 +852,38 @@ $("follow").onclick = () => {
       if (msg.op === "error") show(msg.text);
       return;
     }
-    globalThis.studyHandoff?.receive(msg);
     if (msg.op === "ordinary" || msg.op === "interpreted") {
       if (submission?.phase !== "interpret" || msg.id !== submission.id) return;
+      const deferred = submission.deferred || [];
+      delete submission.deferred;
       if (msg.op === "ordinary") return ordinary(submission, msg.local === true);
       if (!submission.isVoice && $("question").value.trim() === submission.submitted)
         $("question").value = "";
       retireSubmission();
+      for (const reply of deferred) receive(reply);
       return;
     }
-    if (["answer", "token", "context", "error"].includes(msg.op) &&
-        msg.id != null && msg.id !== answerId) return;
+    if (msg.op === "error" && submission?.phase === "interpret" && msg.id === submission.id) {
+      retireSubmission();
+      return show(msg.text);
+    }
+    if (msg.id != null || ["answer", "token", "context"].includes(msg.op) || msg.asked) {
+      if (answerId === null || msg.id !== answerId) return;
+      // The new words may be a side question. Hold primary output until we
+      // know whether to keep that stream or discard it for a replacement.
+      if (submission?.phase === "interpret") {
+        (submission.deferred ??= []).push(msg);
+        return;
+      }
+    } else if (msg.commandId != null) {
+      if (msg.commandId !== commandId) return;
+    } else if (session && commandId && ["status", "error", "dropped", "audio_saved"].includes(msg.op)) return;
+    globalThis.studyHandoff?.receive(msg);
     if (msg.op === "task") renderTask(msg);
     if (msg.op === "review_lookup") reviewLookup(msg.query);
     if (msg.op === "task_error") show(msg.text);
     if (msg.op === "dropped") {
-      busy = false;
+      answerId = null;
       clearSide();
       show("Answer stopped.");
     }
@@ -895,7 +911,7 @@ $("follow").onclick = () => {
     if (msg.op === "audio_saved") {
       micMode = "off";
       retireSubmission();
-      busy = false;
+      answerId = null;
       $("listening").value = "off";
       $("micInput").hidden = true;
       $("micState").textContent = "Microphone off";
@@ -955,14 +971,7 @@ $("follow").onclick = () => {
     }
     if (msg.op === "return_plan") {
       const pin = msg.pin;
-      source.postMessage({
-        op: "control",
-        action: "detour",
-        id: pin.id,
-        at: pin.replay_at,
-        rate: pin.rate,
-        anchor: pin.anchor,
-      });
+      control("detour", pin.replay_at, pin.anchor, { id: pin.id, rate: pin.rate });
     }
     if (msg.op === "other_lesson") {
       const other = msg.lesson;
@@ -985,21 +994,20 @@ $("follow").onclick = () => {
       if (msg.action === "ignore") $("point").hidden = true;
       if (msg.text) show(msg.text);
     }
-    if (msg.op === "token" && busy) {
+    if (msg.op === "token") {
       $("answer").textContent += msg.text;
       $("answer").scrollTop = $("answer").scrollHeight;
     }
-    if (msg.op === "context" && busy) {
+    if (msg.op === "context") {
       $("answer").textContent = "";
       $("speechStatus").textContent = "";
       $("context").textContent = msg.text;
     }
     if (msg.op === "read_aloud") $("speak").checked = msg.enabled === true;
-    if (msg.op === "answer" && busy) {
+    if (msg.op === "answer") {
       const current = submission?.phase === "answer" && submission.id === msg.id;
-      if (msg.review && !current) return;
-      busy = false;
       answerId = null;
+      if (msg.review && !current) return;
       $("answer").textContent = msg.text;
       // Only a preview actually displayed for this submission can supply a
       // decision token. Interpretation never supplies or changes that token.
@@ -1017,7 +1025,7 @@ $("follow").onclick = () => {
       );
     }
     if (msg.op === "mic" && !reviewMoment) {
-      if (micMode === "off" || msg.micEpoch !== micEpoch ||
+      if (micMode === "off" || msg.commandId !== commandId ||
           !Number.isSafeInteger(msg.utterance)) return;
       if (msg.key === "onset" && msg.utterance <= lastUtterance) return;
       if (["voice", "decoding", "empty"].includes(msg.key) &&
@@ -1041,7 +1049,8 @@ $("follow").onclick = () => {
       const idle = {
         off: "Microphone off",
         wake: "Mic on - waiting for Hey Jarvis",
-        conversation: msg.text === "follow" ? "Mic on · follow-ups (30s)" : "Waiting for Hey Jarvis",
+        conversation: msg.key === "voice" || msg.text === "follow"
+          ? "Mic on · follow-ups (30s)" : "Waiting for Hey Jarvis",
         chat: "Mic on - hands-free",
         once: "Mic on - speak once",
       };
@@ -1049,6 +1058,7 @@ $("follow").onclick = () => {
       if (msg.mode === "off") $("listening").value = "off";
       if (msg.key === "onset") {
         clearHeard();
+        if (recordingMoment) takeFrame();
         lastUtterance = msg.utterance;
         recordingMoment = { epoch, chapter, preview: visibleReview, utterance: msg.utterance };
         if (submission && submission.phase !== "answer") retireSubmission();
@@ -1071,7 +1081,8 @@ $("follow").onclick = () => {
     if (msg.op === "sound_error" || msg.op === "playback") {
       $("speechStatus").textContent = msg.text;
       if (msg.asked) {
-        busy = false;
+        answerId = null;
+        retireSubmission();
         if ($("question").value.trim() === question) $("question").value = "";
         show(msg.text);
       }
@@ -1087,13 +1098,10 @@ $("follow").onclick = () => {
     if (msg.op === "status" || msg.op === "error") {
       show(msg.text);
       if (msg.op === "error") {
-        // A primary stream can finish while a possible aside is interpreted.
-        // Its failure must not discard the new submission.
-        busy = false;
-        answerId = null;
-        if (submission?.phase === "interpret" && msg.id != null) return;
-        retireSubmission();
-        takeFrame();
+        if (msg.id != null) {
+          answerId = null;
+          retireSubmission();
+        } else dismissReview();
       }
     }
   });

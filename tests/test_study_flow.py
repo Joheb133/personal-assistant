@@ -71,17 +71,17 @@ def test_study_microphone_packets_belong_to_one_listen_and_utterance(
         return host.queue.get(timeout=1)
 
     with patch.object(listener, "start", side_effect=start):
-        send("mic_mode", mode="chat", micEpoch=1)
+        send("mic_mode", mode="chat", commandId=1)
         host.dispatch(packet("onset"))
         first = sent[-1]
-        assert first["micEpoch"] == 1
+        assert first["commandId"] == 1
         delayed = packet("voice", "Save a note: before cancel")
         if replacement == "restart":
-            send("cancel", tasks=True, micEpoch=2)
-            send("mic_mode", mode="off", micEpoch=3)
-            send("mic_mode", mode="chat", micEpoch=4)
+            send("cancel", tasks=True, commandId=2)
+            send("mic_mode", mode="off", commandId=3)
+            send("mic_mode", mode="chat", commandId=4)
         elif replacement == "once":
-            send("dictate", micEpoch=4)
+            send("dictate", commandId=4)
         elif replacement == "ask":
             send(
                 "coordinate",
@@ -89,26 +89,27 @@ def test_study_microphone_packets_belong_to_one_listen_and_utterance(
                 query="List capabilities",
                 epoch=0,
                 id=1,
-                micEpoch=4,
+                commandId=4,
             )
         elif replacement == "bookmark":
-            send("bookmark", label="New choice", micEpoch=4)
+            send("bookmark", label="New choice", commandId=4)
         else:
-            send("cancel", tasks=True, micEpoch=4)
+            send("cancel", tasks=True, commandId=4)
             send("sample", seq=2, epoch=1, at=240, rate=1)
         before = len(sent)
         host.dispatch(delayed)
         assert len(sent) == before
         host.dispatch(packet("onset"))
         current = sent[-1]
-        assert current["micEpoch"] == 4 and current["utterance"] != first["utterance"]
+        assert current["commandId"] == 4 and current["utterance"] != first["utterance"]
+        send("cancel", tasks=True, commandId=2)  # A late control from the old listener.
         host.dispatch(packet("decoding"))
         assert sent[-1]["utterance"] == current["utterance"]
         answer = packet("voice", "Explain this.")
         host.dispatch(answer)
         assert sent[-1]["text"] == "Explain this."
         assert (
-            sent[-1]["micEpoch"] == 4 and sent[-1]["utterance"] == current["utterance"]
+            sent[-1]["commandId"] == 4 and sent[-1]["utterance"] == current["utterance"]
         )
         assert sent[-1]["mode"] == ("off" if replacement == "once" else "chat")
         after = len(sent)
@@ -123,18 +124,23 @@ def test_study_queued_speech_cannot_cross_onsets_in_one_listener(lesson):
     host.preload = False
     listener.stop = Event()
     with patch.object(listener, "start"):
-        send("mic_mode", mode="chat", micEpoch=1)
+        send("mic_mode", mode="chat", commandId=1)
     for key in ("onset", "voice", "onset", "voice"):
         listener.emit(listener.stop, key, key)
     first, late, next_onset, current = [host.queue.get(timeout=1) for _ in range(4)]
     host.dispatch(first)
     host.dispatch(next_onset)
     second = sent[-1]
+    host.dispatch(first)  # Delayed onset as well as a delayed completion.
     host.dispatch(late)
     assert sent[-1] == second
     host.dispatch(current)
     assert sent[-1]["key"] == "voice"
     assert sent[-1]["utterance"] == second["utterance"]
+    after = len(sent)
+    host.dispatch(next_onset)
+    host.dispatch(current)
+    assert len(sent) == after
 
 
 def test_shared_lesson_conversation_actions_are_local(lesson):
@@ -484,6 +490,90 @@ def test_interrupted_question_and_practice_use_original_location(lesson):
     send("question_action", action="resolve", id=point["id"])
     assert not h.activity.return_point()
     assert not h.lib.get_briefing()["study"]
+
+
+@pytest.mark.parametrize("action", ["practice", "develop"])
+@pytest.mark.parametrize("terminal", ["answer", "error"])
+def test_study_card_replies_keep_the_request_id_and_close_once(
+    lesson, action, terminal
+):
+    host, send, sent, generate = lesson
+    host.activity.record_question("Why rates?", "A product.")
+    if action == "practice":
+        op = "question_action"
+        target = host.activity.return_point()["id"]
+    else:
+        op = "experiment_action"
+        target = "proposal"
+        host.offer = {
+            "suggestion_id": target,
+            "experiment": "A test",
+            "why": "Try it",
+            "sources": [],
+        }
+    with patch("brain.course_host.experiments.current", return_value=True):
+        send(op, action=action, id=target, request=1, epoch=0)
+        first = host.turn
+        send(op, action=action, id=target, request=2, epoch=0)
+        second = host.turn
+        send(op, action=action, id=target, request=1, epoch=0)
+    assert generate.call_count == 2 and first != second == host.turn
+    # Exercise the real prompt/status path with an inert worker.
+    with patch("brain.course_host.Thread") as thread:
+        Host.generate(host, "Fixture", None, "Current", ())
+        thread.return_value.start.assert_called_once()
+    assert [(event["op"], event["id"]) for event in sent[-2:]] == [
+        ("context", 2),
+        ("status", 2),
+    ]
+    for kind in ("_token", "_answer", "_error"):
+        send(kind, turn=first, text="stale")
+    assert sent[-1]["op"] == "status"
+    send("_token", turn=second, text="Current")
+    assert sent[-1] == {"op": "token", "text": "Current", "id": 2}
+    send("_" + terminal, turn=second, text="Done")
+    assert sent[-1]["op"] == terminal and sent[-1]["id"] == 2
+    assert bool(sent[-1].get("draft")) == (action == "develop" and terminal == "answer")
+    size = len(sent)
+    send("_answer", turn=second, text="Duplicate")
+    assert len(sent) == size
+
+
+def test_study_help_replaces_practice_before_the_panel_receives_interpretation(lesson):
+    host, send, sent, _ = lesson
+    host.activity.record_question("Why rates?", "A product.")
+    point = host.activity.return_point()
+    send("question_action", action="practice", id=point["id"], request=1, epoch=0)
+    old = host.turn
+    send("coordinate", action="interpret", id=2, epoch=0, query="List capabilities")
+    for kind in ("_token", "_answer", "_error"):
+        send(kind, turn=old, text="Superseded")
+    assert sent[-1] == {"op": "ordinary", "id": 2, "local": True}
+    assert "Superseded" not in str(host.activity.state)
+    send("cancel", replace=True, id=2)
+    send("ask", id=2, epoch=0, question="List capabilities")
+    assert sent[-1]["id"] == 2 and "Bookmark" in sent[-1]["text"]
+
+
+@pytest.mark.parametrize(
+    "op, action", [("question_action", "practice"), ("experiment_action", "develop")]
+)
+def test_study_rejected_card_request_reports_its_own_identity(lesson, op, action):
+    host, _, sent, generate = lesson
+    host.queue.put(
+        {
+            "op": op,
+            "action": action,
+            "id": "stale",
+            "request": 42,
+            "epoch": 0,
+            "session": host.activity.session,
+        }
+    )
+    host.queue.put({"op": "disconnect"})
+    host.run()
+    assert sent[-1]["op"] == "error" and sent[-1]["id"] == 42
+    generate.assert_not_called()
 
 
 def test_handoff_is_bounded_and_attached_only_to_original_turn(lesson):
