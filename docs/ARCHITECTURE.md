@@ -58,7 +58,7 @@ The model chooses the sequence for each goal. The same operations can recover an
 
 **“Find a project idea that would help me practise what I got wrong yesterday.”** With the right grants, the model can request recent learning evidence, inspect a specific correction, search projects, compare candidate notes and propose a small experiment. The user sees the supporting sources. Weak evidence calls for uncertainty. Nothing gets graded, scheduled or saved simply because a plan sounds helpful.
 
-**“What is using memory, and could I start one of my games?”** The same loop can combine a scoped memory snapshot with an installed-title list. If only local viewing is permitted, show those figures locally and offer a small excerpt for analysis. A single sample says little about a leak. Installed titles say little about performance or session length. Launch requires a separate supported operation, explicit intent and a current target.
+**"What is using memory right now?"** A scoped snapshot can show available memory and the largest observed working sets. If only local viewing is permitted, keep the figures on the device. Explain missing rows and shared pages. A single sample cannot establish a leak or authorise closing an application.
 
 ## Reuse and replacement
 

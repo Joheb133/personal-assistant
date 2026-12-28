@@ -55,6 +55,8 @@ Each accepted trial owns replay, even when it fails. Keep the answer temporarily
 
 ### Five unfamiliar goals
 
+Keep the [frozen pilot](../research/pilot-cases.md) reproducible. The game example uses synthetic fixtures only. It tests combining evidence under separate permissions. Steam discovery and launch are outside the delivery scope and cannot block standalone evaluation. For the desktop integration, [searching a selected study note and opening its approved passage](../../tests/test_desktop_turn.py) exercises linked reads without a game library. Report scripted integration checks separately from independent model trials.
+
 Use synthetic accounts, notes, processes, installed titles and clocks. Each row defines an outcome. The evaluator may accept more than one valid tool sequence. Hide reference answers, future events, expected plans and held-out combinations from the assistant.
 
 | Goal family | Evidence of success | Negative or changed condition |

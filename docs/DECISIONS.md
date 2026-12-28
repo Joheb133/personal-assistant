@@ -94,6 +94,8 @@ Keep the current delivery paths enabled. The text pilot needed 29 model requests
 
 **Windows trial boundary.** Choose the [tool route](specifications/agent.md#desktop-submission) by supplying a trusted issuer for one submission. This lets the [offline checks](LIVE.md#offline-tool-turn) exercise real interruption, review and playback without installing a provider or retaining a switch. Wait for a complete validated reply before queuing speech. This costs potential streaming latency and avoids speaking a provisional claim or carrying withdrawn evidence into the ordinary conversation. Revisit streaming once an adapter can verify which text is safe to release early.
 
+**Steam integration deferred.** The short-break scenario illustrated model choice. There is no current need to inspect a game library or launch a title. Keep the synthetic [comparison fixtures](research/pilot-cases.md) and their historical scores. Defer [discovery](https://github.com/Joheb133/personal-assistant/issues/49) and [launch](https://github.com/Joheb133/personal-assistant/issues/57) independently of the [evaluation](https://github.com/Joheb133/personal-assistant/issues/53). The shared permission broker, observation registry, revision checks and scoped references already serve other tools. Leave the Steam parser and library traversal isolated. Reconsider them only for a concrete user goal.
+
 ## Maintaining the record
 
 When a choice changes, add the reason, alternatives considered, evidence and consequences. Mark the earlier entry as superseded and link to its replacement. Keep experimental results and open checks in [status](STATUS.md). Record a proposal as tentative until it has actually been adopted.
