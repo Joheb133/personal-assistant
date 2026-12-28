@@ -288,6 +288,26 @@ def test_study_choice_preserves_zero_reviews_and_requires_current_target(service
     assert BrainService(service.root, service.db_path).reindex_vault()["reviews"] == 0
 
 
+@pytest.mark.parametrize("reason", ["unavailable", "cancelled"])
+def test_blocked_dispatch_consumes_the_approval(service, reason):
+    allowed = True
+    d = Dispatcher(service, available={"capture_memory": lambda: allowed})
+    proposal = '{"name":"capture_memory","args":{"body":"test"}}'
+    assert d.propose(proposal, "test").status == "pending"
+    grant = d.prepare("yes")
+    stop = Event()
+    if reason == "unavailable":
+        allowed = False
+    else:
+        stop.set()
+    assert d.execute(*grant, stopped=stop).status == reason
+    allowed = True
+    assert d.execute(*grant).status == "cancelled"
+    assert not service.catalog.exists()
+    assert d.propose(proposal, "test").status == "pending"
+    assert d.dispatch("yes").status == "done"
+
+
 def test_deferred_briefing_and_single_use_approval(service, monkeypatch):
     from datetime import timedelta
 

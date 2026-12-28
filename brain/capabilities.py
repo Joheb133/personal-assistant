@@ -386,6 +386,10 @@ class Dispatcher:
         return result
 
     def _execute_request(self, name, args, confirmed, event_id, stopped):
+        grant = self._grant
+        if confirmed:
+            # An interrupted or unavailable attempt also spends its approval.
+            self._grant = None
         if isinstance(name, str) and name in CAPABILITIES:
             reason = self.unavailable_reason(name)
             muting = (
@@ -401,16 +405,12 @@ class Dispatcher:
             return Result(name, "cancelled", "Cancelled.")
         try:
             spec = CAPABILITIES[name]
-            if confirmed:
-                grant, self._grant = self._grant, None
-                if (
-                    confirmed is not grant
-                    or monotonic() > grant[0]
-                    or (name, json.dumps(args, sort_keys=True)) != grant[1:3]
-                ):
-                    return Result(
-                        name, "cancelled", "That approval is no longer valid."
-                    )
+            if confirmed and (
+                confirmed is not grant
+                or monotonic() > grant[0]
+                or (name, json.dumps(args, sort_keys=True)) != grant[1:3]
+            ):
+                return Result(name, "cancelled", "That approval is no longer valid.")
             if confirmed and name in ("link_project", "revise_memory"):
                 # Only a one-shot confirmation produced by prepare can bind IDs.
                 return self._revise(name, args, stopped)
