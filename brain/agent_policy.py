@@ -1,8 +1,10 @@
 """Turn-local authority for the pilot and opt-in standalone adapters."""
 
 import json
+from asyncio import CancelledError as AsyncCancelledError
 from collections import deque
 from collections.abc import Callable
+from concurrent.futures import CancelledError as FutureCancelledError
 from copy import deepcopy
 from dataclasses import InitVar, dataclass, field
 from datetime import date
@@ -461,7 +463,7 @@ def _call_item(call):
 def _current_grant(current):
     try:
         return current()
-    except Exception:  # noqa: BLE001 - never expose local grant diagnostics
+    except (Exception, AsyncCancelledError):  # noqa: BLE001 - withhold grant diagnostics
         return None
 
 
@@ -524,23 +526,27 @@ class ClientBroker(Broker):
         if clear:
             clear()
 
+    def _same_recipient(self, scope):
+        return self._provider is None or self._provider.recipient == scope.recipient
+
     def valid(self):
         if self._revoked:
             return False
         g = self.grant
         try:
+            # The account and source checks can take time. A withdrawal or
+            # account switch during a lookup must invalidate this same poll.
             valid = (
                 self.current() is g is self._issued
-                and self.review is self._reviewer
+                and self._same_recipient(g.scope)
                 and self._sources.active() == g.scope
-                and (
-                    self._provider is None
-                    or self._provider.recipient == g.scope.recipient
-                )
+                and self._same_recipient(g.scope)
+                and self.current() is g is self.grant
+                and self.review is self._reviewer
                 and self.clock() < g.expires
                 and not self._revoked
             )
-        except Exception:  # noqa: BLE001 - never expose source or account diagnostics
+        except (Exception, AsyncCancelledError):  # noqa: BLE001 - withhold diagnostics
             valid = False
         if not valid:
             self.revoke()
@@ -641,8 +647,8 @@ class ClientBroker(Broker):
 
     def _interrupted(self, stopped, *, deadline=None):
         if (
-            stopped()
-            or not self.valid()
+            not self.valid()
+            or stopped()
             or (deadline is not None and self.clock() >= deadline)
         ):
             self.revoke()
@@ -693,7 +699,7 @@ class ClientBroker(Broker):
             ):
                 raise PilotError("turn_order")
             outcome, permission = self._dispatch(call, stopped, local)
-            if outcome.status == "verified" and (stopped() or not self.valid()):
+            if outcome.status == "verified" and (not self.valid() or stopped()):
                 outcome = Outcome("unknown", {})
             if outcome.status == "unknown":
                 # This terminal status contains no evidence. Report it even if
@@ -749,7 +755,7 @@ class ClientBroker(Broker):
         if tool.review:
             try:
                 preview = self._approve(args, stopped, scope=scope, operation=action.id)
-            except Exception:  # noqa: BLE001 - fail closed on review interruption
+            except (Exception, AsyncCancelledError):  # noqa: BLE001 - abort review
                 raise PilotError("cancelled") from None
             if not preview:
                 return denied
@@ -789,13 +795,15 @@ class ClientBroker(Broker):
             # A returned receipt can follow persistence. Once the turn has
             # stopped we cannot use it, or assume the write never happened.
             if tool.review:
-                if stopped() or not self.valid():
+                if not self.valid() or stopped():
                     return Outcome("unknown", {}), p
             else:
                 self._check(stopped)
             result = self._project(tool, args, data, fields, local)
-        except Exception as error:  # noqa: BLE001 - never disclose adapter diagnostics
-            if isinstance(error, PilotError) and str(error) in ("cancelled", "revoked"):
+        except (Exception, AsyncCancelledError) as error:  # noqa: BLE001 - no adapter diagnostics
+            if isinstance(error, (AsyncCancelledError, FutureCancelledError)) or (
+                isinstance(error, PilotError) and str(error) in ("cancelled", "revoked")
+            ):
                 if not tool.review:
                     raise PilotError("cancelled") from None
                 # Once the adapter has the approved write, cancellation alone
@@ -836,7 +844,8 @@ class ClientBroker(Broker):
             or set(prompt) != {"role", "content"}
             or prompt["role"] != "user"
             or _digest(prompt["content"]) != self.grant.prompt_digest
-            or request.tools != self.catalogue()
+            # Equality on Python dictionaries treats True as 1 and False as 0.
+            or compact(request.tools) != compact(self.catalogue())
         ):
             raise PilotError("revoked")
         # This adapter contract permits only the native call pairs. Never echo

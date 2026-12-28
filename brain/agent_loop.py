@@ -1,7 +1,9 @@
 """Opt-in, single-turn orchestration. No automatic provider, capture or fallback."""
 
 import re
+from asyncio import CancelledError as AsyncCancelledError
 from collections import deque
+from concurrent.futures import CancelledError as FutureCancelledError
 from dataclasses import dataclass, field, replace
 from time import monotonic
 
@@ -39,7 +41,18 @@ def direct(turn):
             turn.execute(call)
 
 
-def _discussion(text, verified):
+_RECEIPT = re.compile(
+    r"\b(?:saved|scheduled|verified|confirmed|approved)(?=$|[.,:;!?])|"
+    r"(?:^|[.,:;!?]\s*|\b(?:I|we)(?:'ve| have)? |"
+    r"\b(?:it|tasks?|notes?|records?|reminders?|saves?|is|are|was|were|been) )"
+    r"(?:(?:now|just|already|successfully|also) ){0,3}"
+    r"(?:saved|scheduled|verified|approved|confirmed|created|"
+    r"added|sent|launched|deleted|emailed|updated|recorded|logged)\b",
+    re.IGNORECASE,
+)
+
+
+def _discussion(text, verified, *, standalone=False):
     # This route never interprets text as instructions. Keep synthetic protocol
     # snippets and unverified first-person completion language out of playback.
     if re.search(r'@suggest\s*\{|"(?:function_call|call_id)"\s*[:,]', text):
@@ -47,6 +60,12 @@ def _discussion(text, verified):
     claims = re.sub(
         r"\bnothing (?:was|has been) saved\b", "", text, flags=re.IGNORECASE
     )
+    if standalone:
+        # A local receipt is the only status report. Also check shorthand
+        # and passive claims such as "Task saved" and "Both were saved".
+        claims = " ".join(re.sub(r"[*_~`]", "", claims).split()).replace("’", "'")
+        if _RECEIPT.search(claims):
+            raise PilotError("unverified_claim")
     # A verified task write cannot establish an external action. Check each
     # claim, including a second clause after a successful save.
     verbs = r"sent|launched|deleted|installed|purchased|emailed|opened|closed"
@@ -60,6 +79,27 @@ def _discussion(text, verified):
     ):
         raise PilotError("unverified_claim")
     return text.strip()
+
+
+def _check_client_reply(reply):
+    # Keep a malformed continuation from losing already verified outcomes.
+    if (
+        type(reply) is not Reply
+        or type(reply.text) is not str
+        or type(reply.calls) is not tuple
+        or type(reply.replay) is not tuple
+        or any(
+            type(c) is not Call
+            or type(c.call_id) is not str
+            or type(c.name) is not str
+            or type(c.arguments) is not dict
+            for c in reply.calls
+        )
+        or any(type(item) is not dict for item in reply.replay)
+    ):
+        raise PilotError("invalid_response")
+    if len(reply.replay) != len(reply.calls):
+        raise PilotError("replay")
 
 
 class Turn:
@@ -110,22 +150,34 @@ class Turn:
             self.prompt = self.answer = self.instructions = ""
             self.tools = ()
 
-    def stopped(self):
+    def _stop_reason(self):
         if self.cancelled():
             self.broker.revoke()
-            return True
-        return self.clock() - self.start - self.broker.review_seconds >= 30
+            return "cancelled"
+        if self.clock() - self.start - self.broker.review_seconds >= 30:
+            return "timeout"
+
+    def stopped(self):
+        return self._stop_reason() is not None
 
     def _provider_stopped(self):
-        return self.stopped() or not self.broker.valid_for(self.provider)
+        try:
+            self.check()
+        except PilotError:
+            return True
+        return False
 
     def check(self):
-        if self.cancelled():
-            raise PilotError("cancelled")
-        if self.stopped():
-            raise PilotError("timeout")
-        if not self.broker.valid_for(self.provider):
+        if reason := self._stop_reason():
+            raise PilotError(reason)
+        provider = self.provider
+        if not self.broker.valid_for(provider) or self.provider is not provider:
+            self.broker.revoke()
             raise PilotError("revoked")
+        # Time can run out or a stop can arrive during an account or scope
+        # lookup. Include it in this poll, even at the last possible write.
+        if not self.broker.pilot and (reason := self._stop_reason()):
+            raise PilotError(reason)
 
     def next_reply(self) -> Reply:
         self.check()
@@ -161,27 +213,38 @@ class Turn:
         # even if the user's microphone and other local controls stay active.
         try:
             reply = self.provider.complete(request, self._provider_stopped)
+        except (AsyncCancelledError, FutureCancelledError):
+            if self.broker.pilot:
+                raise
+            raise PilotError("cancelled") from None
         except Exception as error:
             if self.broker.pilot or (
-                isinstance(error, PilotError) and str(error) in ("cancelled", "timeout")
+                isinstance(error, PilotError)
+                and str(error) in ("cancelled", "revoked", "timeout")
             ):
                 raise
             raise PilotError("provider_failure") from None
         self.check()
-        if len(reply.text.encode()) > 32768:
-            raise PilotError("response_limit")
+        standalone = not self.broker.pilot
+        if standalone:
+            _check_client_reply(reply)
+        try:
+            if len(reply.text.encode()) > 32768:
+                raise PilotError("response_limit")
+        except UnicodeEncodeError:
+            raise PilotError("invalid_response") from None
         # Only the frozen pilot accepts save narration after a verified write.
         # Standalone clients report each outcome from its own local receipt.
         verified = self.broker.pilot and self.broker.writes
         if not reply.calls:
             if not reply.text.strip():
                 raise PilotError("empty_response")
-            self.answer = _discussion(reply.text, verified)
+            self.answer = _discussion(reply.text, verified, standalone=standalone)
             self.finished = True
             return reply
         if reply.text.strip():
             try:
-                self.partial = _discussion(reply.text, verified)
+                self.partial = _discussion(reply.text, verified, standalone=standalone)
             except PilotError as error:
                 if self.broker.pilot or str(error) != "unverified_claim":
                     raise
