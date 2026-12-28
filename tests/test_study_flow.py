@@ -524,6 +524,25 @@ def test_study_buffered_audio_requires_display_before_capture(lesson, captured_y
     generate.assert_not_called()
 
 
+def test_study_lost_correction_cannot_authorise_deletion(
+    lesson, interrupted_confirmation
+):
+    host, send, sent, generate = lesson
+    host.mic_mode = "chat"
+    host.preload = False
+    ref = _delete_prompt(host, send, sent)
+    events = interrupted_confirmation(host.listener)
+    while not host.queue.empty():
+        host.dispatch(host.queue.get_nowait())
+    assert "voice" not in events and "empty" in events
+    mic = [m for m in sent if m.get("op") == "mic" and m["key"] != "level"]
+    assert not any(m["key"] == "voice" for m in mic)
+    assert mic[-1]["key"] == "ready" and mic[-1]["mode"] == "chat"
+    assert not host.actions.pending
+    assert host.lib.read_memory(ref)["body"].strip() == "Keep this"
+    generate.assert_not_called()
+
+
 @pytest.mark.parametrize("ack", ["missing", "stale", "wrong_epoch", "wrong_session"])
 def test_study_unacknowledged_review_cannot_grant_a_decision(lesson, ack):
     host, send, sent, generate = lesson
