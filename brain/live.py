@@ -1575,7 +1575,13 @@ class Client:
             interrupted = self.native_onset is tag
             self.native_onset = None
             review, self.recording_review = self.recording_review, None
-            if (self.mode.current() or interrupted) and self.immediate_control(
+            dictating = self.mode.current() == 0
+            if dictating:
+                # One-shot recognition has no subsequent ready event, even
+                # when the utterance is consumed as a local control.
+                self.change_mode()
+                self.coordinator.listening = False
+            if (not dictating or interrupted) and self.immediate_control(
                 control_phrase(text)
             ):
                 return
@@ -1584,9 +1590,7 @@ class Client:
             if interrupted and _desktop_decision(text, review, self.current_review()):
                 self.stale_decision(text, review)
                 return
-            if self.mode.current() == 0:
-                self.change_mode()
-                self.coordinator.listening = False
+            if dictating:
                 self.editor.insert(
                     "end", (" " if self.editor.get("1.0", "end").strip() else "") + text
                 )

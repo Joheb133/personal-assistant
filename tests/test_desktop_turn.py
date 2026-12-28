@@ -585,26 +585,64 @@ def test_selected_trial_cannot_receive_an_existing_or_replaced_player_choice(
     assert not fixture.sent and not ui.chat.sent and not ui.chat.budget.requests
 
 
-@pytest.mark.parametrize("route", ["side", "think", "review", "pair", "research"])
-def test_task_button_cannot_forward_a_player_draft_after_native_replacement(
-    ui, monkeypatch, route
+@pytest.mark.parametrize(
+    "route", ["side", "think", "review", "pair", "research", "send", "reviewed"]
+)
+@pytest.mark.parametrize("early", [False])
+def test_player_draft_stays_local_after_native_replacement(
+    ui, monkeypatch, route, early
 ):
+    ui.send(spoken="Explain buoyancy.")
+    wait(ui, lambda: ui.status.get() == "Ready")
+    history = tuple(ui.session.history)
+    assert history and len(ui.chat.sent) == 1
     ui.actions.players = PlayerChoice(time.monotonic() + 30, "pause", ("Second",))
     ui.display_review()
-    ui.root.update_idletasks()
+    if not early:
+        ui.root.update_idletasks()
+    ui.review.set(route == "reviewed")
+    ui.mode.current(2 if route == "reviewed" else 0)
     tag = ui.listener.stop = Event()
     ui.listener.emit(tag, "onset", "")
+    ui.root.update_idletasks()
+    ui.listener.emit(tag, "decoding", "")
     ui.listener.emit(tag, "voice", "Second.")
     ui.tick()
-    assert ui.dictated == "Second." and ui.dictated_review is ui.actions.players
+    assert (ui.heard.get() if route == "reviewed" else ui.dictated) == "Second."
+    captured = ui.heard_review if route == "reviewed" else ui.dictated_review
+    assert (captured is ui.actions.players) == (not early)
     fixture = native_preview(ui)
     old = ui.native
-    monkeypatch.setattr(ui.coordinator, "begin", pytest.fail)
+
+    def unexpected_task(*args, **kwargs):
+        pytest.fail("A player choice reached an independent task")
+
+    monkeypatch.setattr(ui.coordinator, "begin", unexpected_task)
     monkeypatch.setattr(ui, "review_lookup", pytest.fail)
-    ui.task(route)
+    if route == "reviewed":
+        ui.submit_heard()
+    elif route == "send":
+        ui.submit_text()
+    else:
+        ui.task(route)
     assert old.turn.stopped.is_set() and not ui.native and not ui.current_review()
-    assert not ui.chat.sent and not ui.session.history and not fixture.invoked
-    assert ui.chat.budget.requests == len(fixture.sent) == 1
+    assert len(ui.chat.sent) == 1 and tuple(ui.session.history) == history
+    assert (
+        not fixture.invoked and len(fixture.sent) == 1 and ui.chat.budget.requests == 2
+    )
+
+
+@pytest.mark.parametrize("words", ["Save once.", "Could you cancel background task?"])
+def test_one_shot_dictation_releases_mic_when_a_control_ends_native_review(ui, words):
+    fixture = native_preview(ui)
+    ui.mode.current(0)
+    tag = ui.listener.stop = Event()
+    for key in ("onset", "decoding", "voice"):
+        ui.listener.emit(tag, key, words if key == "voice" else "")
+    ui.tick()
+    assert ui.mic_label.get() == "Microphone off" and tag.is_set()
+    assert not ui.native and not ui.current_review() and not ui.dictated
+    assert not ui.chat.sent and not fixture.invoked and len(fixture.sent) == 1
 
 
 @pytest.mark.parametrize(
