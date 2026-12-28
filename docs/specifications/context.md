@@ -37,6 +37,18 @@ An interruption, question, new topic and explicit cancellation are distinct. Kee
 
 Consolidate only eligible shared material through [local jobs](runtime.md#27-background-work). A user correction or forgetting request invalidates linked observations, cached answers, summaries, indexes, prompts under construction and queued jobs. Recompute from remaining permitted sources or abstain. A tombstone may prevent regeneration without retaining forgotten text. Explain which disclosures already happened and cannot be recalled.
 
+### Standalone selection contract
+
+The opt-in [selector](../../brain/client_context.py) operates on [disposable client projections](../../tests/test_agent_client_context.py). The trusted client supplies a submitted prompt, fresh candidate scopes, a time with a UTC offset and a purpose. A direct request, including a greeting or a new subject, leaves the candidate iterator unopened. An explicit recall uses a stable source reference or lexical matches within the current task. A follow-up can use the current goal, applicable preferences, corrections and recent exchanges. The client owns the cue and the authorised local lookup. There is no model pass for routing.
+
+Each passage belongs to one client, owner, recipient, task, object and revision. Give temporary material the conversation activation. An exchange requires that activation and expires after 900 seconds by default. Give spoken replies the number of characters actually played. Supply the current ceiling for a timed source and the last position required by each excerpt. A missing position, an obsolete revision or a point beyond the ceiling disqualifies that evidence.
+
+Use provider-safe source labels and revision identifiers. Use the same key on a claim, its correction and dependent copies. Include every upstream reference and revision on derived material, including prior answers. A summary without dependencies is ineligible. A follow-up aimed at one source can use the passages linked to it.
+
+Resolve a return before issuing the [standalone grant](permissions.md#standalone-adapter-contract). A missing or ambiguous checkpoint yields a local clarification. A unique match selects the latest compatible return point for that task and source. A restart can use retained projections with fresh authority. The selector has no recorder, observation controls, approval flow or provider thread to restore.
+
+The issuer passes the selection's permission to `ClientGrant` and the transient selection to `Turn`. Each item carries its date, origin, revision, speaker, type and match reason as untrusted evidence. Up to six items can qualify, including at most three retrieved excerpts. The complete attributed messages and all tool outputs share the evidence allowance. When the request grows, remove whole items from the lowest priority end. Recheck the approved order and the full submitted message before every send. The builder reserves 512 bytes for the envelope. A provider adapter must enforce the ceiling on its actual wire format. The client retains its own draft for a narrower submission if required material cannot fit.
+
 ## 6.10 Context acceptance tests
 
 - Compare greeting, direct question and explicit recall. Inspect the outbound payloads. Ordinary requests need no vault sweep, unrelated note, prior topic or extra model pass. Separate index startup cost from per-turn retrieval.
