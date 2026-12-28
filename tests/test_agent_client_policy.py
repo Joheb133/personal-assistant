@@ -452,7 +452,7 @@ def test_untrusted_text_and_nested_result_fields_never_supply_authority():
     assert PRIVATE not in compact(f.requests[-1].items)
 
 
-@pytest.mark.parametrize("corrupt", ["output", "call", "extra"])
+@pytest.mark.parametrize("corrupt", ["output", "call", "extra", "order"])
 def test_no_extra_or_changed_data_can_be_forwarded_in_replay(corrupt):
     f = Fixture(permission())
     turn = f.turn(batch(SEARCH), Reply(PRIVATE))
@@ -462,6 +462,8 @@ def test_no_extra_or_changed_data_can_be_forwarded_in_replay(corrupt):
         turn.execute(reply.calls[0])
         if corrupt == "extra":
             turn.continuation.append({"role": "user", "content": PRIVATE})
+        elif corrupt == "order":
+            turn.continuation.reverse()
         elif corrupt == "output":
             turn.continuation[-1]["output"] = PRIVATE
         else:
@@ -635,7 +637,37 @@ def test_revoke_never_waits_behind_a_pending_approval():
             assert opened.wait(2)
             workers.submit(turn.broker.revoke).result(timeout=2)
             assert not waiting.done() and not turn.broker.valid()
+            assert not turn.continuation and not turn.prompt and not turn.ids
         finally:
             release.set()
         assert waiting.result(timeout=2).status == "cancelled"
     assert not f.effects and len(f.requests) == 1 and not turn.pending
+
+
+def test_provider_substitution_during_approval_blocks_execution():
+    f = Fixture(permission(SAVE))
+
+    def review(p):
+        turn.provider = Fixture()
+        return Decision(p.token, "yes")
+
+    turn = f.turn(batch(SAVE), review=review)
+    assert turn.run().status == "cancelled"
+    assert not f.effects and not turn.provider.requests
+
+
+def test_queued_arguments_cannot_be_substituted_even_for_another_granted_input():
+    original = replace(SEARCH, arguments=SEARCH.arguments.copy())
+    other = replace(SEARCH, arguments={"query": "hull"})
+    f = Fixture(permission(original), permission(other))
+    turn = f.turn(batch(original), Reply("Unreachable."))
+
+    def run(turn):
+        reply = turn.next_reply()
+        reply.calls[0].arguments.update(other.arguments)
+        reply.replay[0]["arguments"] = compact(other.arguments)
+        turn.execute(reply.calls[0])
+
+    result = turn.run(run)
+    assert not f.effects and len(f.requests) == 1
+    assert not result.answer and not turn.pending

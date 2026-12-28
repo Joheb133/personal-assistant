@@ -1,6 +1,7 @@
 """Turn-local authority for the pilot and opt-in standalone adapters."""
 
 import json
+from collections import deque
 from collections.abc import Callable
 from dataclasses import InitVar, dataclass, field
 from datetime import date
@@ -457,7 +458,10 @@ class ClientBroker(Broker):
         self._provider = provider
         self._reviewer = review
         self._busy = Lock()
+        self._clear_turn = None
         self._refs = {}
+        self._pending = deque()
+        self._replay = []
         self._outputs = []
         self._delivered = -1
         self._sent_once = False
@@ -467,10 +471,24 @@ class ClientBroker(Broker):
         else:
             self.valid()
 
+    def attach(self, clear_turn: Callable[[], None]):
+        """One consumer. Drop queued data even while a provider or review blocks."""
+        if self._clear_turn is not None:
+            raise PilotError("used_turn")
+        if self._revoked:
+            clear_turn()
+        else:
+            self._clear_turn = clear_turn
+
     def revoke(self):
         super().revoke()
+        self._pending.clear()
+        self._replay.clear()
         self._outputs.clear()
         self._seen.clear()
+        clear, self._clear_turn = self._clear_turn, None
+        if clear:
+            clear()
 
     def valid(self):
         if self._revoked:
@@ -598,11 +616,21 @@ class ClientBroker(Broker):
         # Refuse a hidden name or mismatched replay before any effect in a batch.
         if self._sent_once:
             raise PilotError("disclosure_limit")
+        if self._pending or self._delivered != len(self._outputs):
+            raise PilotError("turn_order")
         offered = {t["name"] for t in self.catalogue()}
         if any(type(c.name) is not str or c.name not in offered for c in reply.calls):
             raise PilotError("denied")
-        if reply.replay != tuple(_call_item(c) for c in reply.calls):
+        try:
+            expected = tuple(_call_item(c) for c in reply.calls)
+            digests = tuple(_digest(item) for item in expected)
+        except (ValueError, TypeError, RecursionError):
+            raise PilotError("invalid_calls") from None
+        if reply.replay != expected:
             raise PilotError("replay")
+        # Call.arguments and replay dictionaries are mutable even on a frozen Reply.
+        self._pending.extend(digests)
+        self._replay.extend(digests)
 
     def dispatch(self, call: Call, stopped, *, local=False):
         # No waiting behind a pending review or a slow adapter. Stop stays local.
@@ -613,8 +641,11 @@ class ClientBroker(Broker):
                 return Outcome("denied", {})
             self._check(stopped)
             replay = not local and self._delivered >= 0
-            if replay:
-                original_call = _digest(_call_item(call))
+            if replay and (
+                not self._pending
+                or self._pending.popleft() != _digest(_call_item(call))
+            ):
+                raise PilotError("turn_order")
             outcome, permission = self._dispatch(call, stopped, local)
             self._check(stopped)
             if replay:
@@ -623,7 +654,8 @@ class ClientBroker(Broker):
                     "call_id": call.call_id,
                     "output": outcome.output(),
                 }
-                self._outputs.append((original_call, _digest(output), permission))
+                self._replay.append(_digest(output))
+                self._outputs.append(permission)
             return outcome
         except PilotError:
             self.revoke()
@@ -713,7 +745,7 @@ class ClientBroker(Broker):
     def _reserve_send(self, provider, request):
         if not self.valid_for(provider):
             raise PilotError("revoked")
-        if len(self._outputs) <= self._delivered:
+        if self._pending or len(self._outputs) <= self._delivered:
             raise PilotError("turn_order")
         prompt, *replay = request.items
         if (
@@ -725,19 +757,11 @@ class ClientBroker(Broker):
             raise PilotError("revoked")
         # This adapter contract permits only the native call pairs. Never echo
         # extra messages, opaque history or a changed result from another route.
-        calls = [_digest(x) for x in replay if x.get("type") == "function_call"]
-        outputs = [
-            _digest(x) for x in replay if x.get("type") == "function_call_output"
-        ]
-        if (
-            len(replay) != 2 * len(self._outputs)
-            or calls != [entry[0] for entry in self._outputs]
-            or outputs != [entry[1] for entry in self._outputs]
-        ):
+        if [_digest(item) for item in replay] != self._replay:
             raise PilotError("replay")
         if self._sent_once:
             raise PilotError("disclosure_limit")
-        for _, _, p in self._outputs:
+        for p in self._outputs:
             if p is None:
                 # Required replay would resend unapproved arguments.
                 raise PilotError("denied")

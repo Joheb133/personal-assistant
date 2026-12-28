@@ -103,12 +103,25 @@ class Turn:
         self.partial = ""
         self.finished = False
         self.used = False
+        if not broker.pilot:
+            broker.attach(self._clear)
+
+    def _clear(self):
+        self.continuation.clear()
+        self.pending.clear()
+        self.ids.clear()
+        self.partial = ""
+        if not self.broker.pilot:
+            self.prompt = self.answer = ""
 
     def stopped(self):
         if self.cancelled():
             self.broker.revoke()
             return True
         return self.clock() - self.start - self.broker.review_seconds >= 30
+
+    def _provider_stopped(self):
+        return self.stopped() or not self.broker.valid_for(self.provider)
 
     def check(self):
         if self.cancelled():
@@ -153,10 +166,7 @@ class Turn:
         # A revocation while the provider is streaming must cancel that stream
         # even if the user's microphone and other local controls stay active.
         try:
-            reply = self.provider.complete(
-                request,
-                lambda: self.stopped() or not self.broker.valid_for(self.provider),
-            )
+            reply = self.provider.complete(request, self._provider_stopped)
         except Exception as error:
             if self.broker.pilot or (
                 isinstance(error, PilotError) and str(error) in ("cancelled", "timeout")
@@ -199,7 +209,8 @@ class Turn:
         self.check()
         if not self.pending or call != self.pending.popleft():
             raise PilotError("turn_order")
-        outcome = self.broker.dispatch(call, self.stopped)
+        stopped = self.stopped if self.broker.pilot else self._provider_stopped
+        outcome = self.broker.dispatch(call, stopped)
         self.check()
         self.outcomes.append(outcome.status)
         if outcome.status == "unknown":
@@ -217,13 +228,8 @@ class Turn:
         try:
             return self._run(drive)
         finally:
-            self.continuation.clear()
-            self.pending.clear()
-            self.ids.clear()
-            self.partial = ""
             self.broker.revoke()
-            if not self.broker.pilot:
-                self.prompt = self.answer = ""
+            self._clear()
 
     def _run(self, drive):
         status, reason = "answered", ""
