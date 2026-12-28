@@ -18,6 +18,13 @@ from brain.inventory import TOOLS
         "Created a task.",
         "I just added the task.",
         "Task save verified.",
+        "**Created a task.**",
+        "**Done**, the **task** is on your list.",
+        "`Created a task.`",
+        "### **Created** a task.",
+        "I [created](https://example.invalid/tasks) a task.",
+        "The **task** is\non your list.",
+        "The task is\r\nnow on your list.",
     ],
 )
 def test_discard_claims_without_losing_typed_proposals_or_independent_answers(claim):
@@ -53,6 +60,11 @@ def test_tool_syntax_cannot_become_display_or_playback_text(name):
         f"Try {name} (ref='private').",
         f'{{"name":"{name}"}}',
         f"See {{'name': '{name}'}}.",
+        f'`{name}`({{"query":"boat"}})',
+        f'**{name}**({{"query":"boat"}})',
+        f'{{"name":"`{name}`"}}',
+        f'[{name}](https://example.invalid/tool)({{"query":"boat"}})',
+        f'{name}\nTask saved.\n({{"query":"boat"}})',
     ):
         with pytest.raises(PilotError, match="protocol_text"):
             _discussion_only(Reply(text))
@@ -66,7 +78,18 @@ def test_tool_syntax_cannot_become_display_or_playback_text(name):
         "Set the sail at an angle.",
         "The mast is 1.5 metres tall.",
         "Which task should we discuss?",
+        "A **keel** improves stability. Use `boat` as a variable.",
+        "[Keels](https://example.invalid/boats) help a boat stay upright.",
     ],
 )
 def test_ordinary_discussion_remains_available(text):
     assert _discussion_only(Reply(text)).text == text
+
+
+def test_unterminated_markup_does_not_hide_a_later_link_or_call():
+    prefix = "[" * 32_000
+    with pytest.raises(PilotError, match="protocol_text"):
+        _discussion_only(
+            Reply(prefix + ' [search](https://example.invalid/tool)({"query":"boat"})')
+        )
+    assert _discussion_only(Reply(prefix + " A keel.")).text == prefix + " A keel."

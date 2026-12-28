@@ -125,7 +125,9 @@ _DECORATION = re.compile(
 
 def spoken_text(piece):
     """Keep punctuation and math, omit visual decorations from the audio only."""
-    piece = re.sub(r"\[([^\]]+)\]\(https?://[^)]+\)", r"\1", piece)
+    # A new opening bracket starts a fresh candidate. Don't scan the entire
+    # remaining answer for every unmatched bracket in a malformed link.
+    piece = re.sub(r"\[([^\[\]]+)\]\(https?://[^)\[]+\)", r"\1", piece)
     piece = re.sub(r"https?://\S+", "link", piece)
     piece = _DECORATION.sub(" ", piece).replace("**", "").replace("`", "")
     return " ".join(piece.lstrip(" #*").split())

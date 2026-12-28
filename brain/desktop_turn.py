@@ -20,6 +20,7 @@ from .agent_types import Call, PilotError, Reply
 from .client_context import Clarification, Selection
 from .inventory import TOOLS
 from .provider_budget import MAX_STREAM_BYTES, BudgetError, ProviderBudget, encode
+from .voice import spoken_text
 
 
 @dataclass(frozen=True, repr=False)
@@ -55,6 +56,8 @@ _PROTOCOL = re.compile(
     r"tool_calls?(?:_id)?|save_record)\b|"
     r"""["'](?:arguments|args|actions|status|evidence|output|type)["']\s*:"""
     rf"""|["'](?:name|tool|function)["']\s*:\s*["']{_TOOL}["']"""
+    # A rejected claim may also remove the tool name (e.g. "installed").
+    r"""|^\s*\(\s*\{\s*["']\w+["']\s*:"""
     # Distinguish a call from an ordinary aside such as "search (for example …)".
     rf"""|\b{_TOOL}(?:\(|\s+\(\s*(?:["'{{\[\)]|\w+\s*=))""",
     re.IGNORECASE,
@@ -73,26 +76,49 @@ _EFFECT = re.compile(
 )
 
 
+def _reject_protocol(text):
+    # A formatted name and its arguments can become a call when the speaker
+    # removes markup. Check both versions before making any text replayable.
+    if _PROTOCOL.search(text) or _PROTOCOL.search(spoken_text(text)):
+        raise PilotError("protocol_text")
+
+
+def _claims_effect(text):
+    if _EFFECT.search(text):
+        return True
+    try:
+        _discussion(text, False)
+    except PilotError as error:
+        if str(error) != "unverified_claim":
+            raise
+        return True
+    return False
+
+
 def _discussion_only(reply):
     """Keep protocol out of prose and reserve effect reports for local receipts."""
-    if _PROTOCOL.search(reply.text):
-        raise PilotError("protocol_text")
+    _reject_protocol(reply.text)
     # A speculative completion alongside a typed call must never become Turn's
     # partial answer on Skip, denial, or a failed continuation. Keep independent
     # sentences and the original typed calls, still subject to full review.
-    parts = re.split(r"(?<=[.!?])(?=\s)|(?<=\n)", reply.text)
+    parts = re.split(r"(?:(?<=[.!?])|(?<=[.!?]\*\*)|(?<=[.!?]`))(?=\s)", reply.text)
     kept = []
     for part in parts:
-        if _EFFECT.search(part):
+        lines = []
+        for line in part.splitlines(keepends=True):
+            spoken = spoken_text(line.strip())
+            if _claims_effect(line) or (spoken != line and _claims_effect(spoken)):
+                continue
+            lines.append(line)
+        # A soft line break can split a single claim across two phrases.
+        sentence = "".join(lines)
+        if len(lines) > 1 and _claims_effect(spoken_text(sentence.strip())):
             continue
-        try:
-            _discussion(part, False)
-        except PilotError as error:
-            if str(error) != "unverified_claim":
-                raise
-            continue
-        kept.append(part)
+        kept.append(sentence)
     text = "".join(kept).strip()
+    if text != reply.text:
+        # Removing a claim may have brought a tool name next to its arguments.
+        _reject_protocol(text)
     if not text and not reply.calls:
         raise PilotError("invalid_response")
     return replace(reply, text=text)
