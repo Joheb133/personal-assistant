@@ -67,6 +67,8 @@ class Capability(Operation):
     brief: bool = False
     manual: bool = False
     proposal: str = ""  # Only the existing desktop text review protocol.
+    study_example: str = ""
+    disclose_effect: bool = False
 
 
 def action(
@@ -84,6 +86,7 @@ def action(
     approval="direct request",
     cancel="before execution",
     proposal="",
+    disclose_effect=False,
     **inputs,
 ):
     """Only these strict schemas can be called via Dispatcher.execute."""
@@ -107,11 +110,12 @@ def action(
         scope=scope,
         effect=effect,
         verify=verify,
-        approval=approval,
-        cancel=cancel,
+        approval=approval + (", confirm model proposals" if proposal else ""),
+        cancel=cancel + (" or decline the preview" if proposal else ""),
         needs=needs,
         brief=brief,
         proposal=proposal,
+        disclose_effect=disclose_effect,
     )
 
 
@@ -128,6 +132,8 @@ def control(
     needs=(),
     brief=False,
     manual=False,
+    study_example="",
+    disclose_effect=False,
     approval="direct request",
     cancel="before execution",
     **inputs,
@@ -156,6 +162,8 @@ def control(
         needs=needs,
         brief=brief,
         manual=manual,
+        study_example=study_example,
+        disclose_effect=disclose_effect,
     )
 
 
@@ -169,20 +177,21 @@ class Service(Operation):
     def bind(self, teaching, memory):
         if self.owner == "handoff":
             return self.function
-        return self.function.__get__(
-            {"teaching": teaching, "memory": memory}[self.owner]
-        )
+        return getattr({"teaching": teaching, "memory": memory}[self.owner], self.name)
 
 
 def service(
-    function, category, scope, effect, fields, verify, *, approval="MCP client request"
+    owner: Literal["teaching", "memory", "handoff"],
+    function,
+    category,
+    scope,
+    effect,
+    fields,
+    verify,
+    *,
+    approval="MCP client request",
 ):
     """Read the real method signature. FastMCP still registers the method itself."""
-    owner = {
-        "BrainService": "teaching",
-        "MemoryService": "memory",
-        "return_study_answer": "handoff",
-    }[function.__qualname__.split(".")[0]]
     sig = signature(function)
     inputs = {
         key: (p.annotation, ... if p.default is Parameter.empty else p.default)
@@ -198,7 +207,7 @@ def service(
     return Service(
         owner=owner,
         name=function.__name__,
-        clients=("mcp",),
+        clients=("mcp", "handoff") if owner == "handoff" else ("mcp",),
         function=function,
         category=category,
         purpose=getdoc(function),

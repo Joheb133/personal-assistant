@@ -245,7 +245,7 @@ def test_host_interrupt_rejects_late_answers_and_microphone_events(tmp_path):
     service = MemoryService(tmp_path / "vault", tmp_path / "test.db", {})
     sent = []
     host = Host(service, sent.append)
-    host.speaker = Mock()
+    host.speaker = Mock(closed=Event())
     host.listener.start = Mock()
     host.listener.stop = Event()
     host.dispatch(

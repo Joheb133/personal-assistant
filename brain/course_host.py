@@ -102,7 +102,7 @@ class Host:
         self.lib = library
         self.cloud = cloud
         self.conversation = Conversation(library)
-        self.actions = new_dispatcher(library, "study")
+        self.actions = new_dispatcher(library, "study", session=self)
         self.last_user = ""
         self.last_rewind = None
         self.revisited = False
@@ -394,6 +394,12 @@ class Host:
         a.update_question(point["id"], action)
         self.show_point(messages[action], action)
 
+    def bookmark(self, label):
+        self.actions.cancel_pending()
+        mark = self.activity.bookmark(label)
+        self.send({"op": "marked", "mark": mark})
+        return "Bookmarked " + mark["location"] + "."
+
     def local_action(self, question):
         key = question.casefold().strip(" .?!")
         if key in (
@@ -402,10 +408,7 @@ class Host:
             "mark this spot",
             "save my place",
         ):
-            self.actions.pending = None
-            mark = self.activity.bookmark("")
-            self.send({"op": "marked", "mark": mark})
-            return "Bookmarked " + mark["location"] + "."
+            return self.bookmark("")
         request = self.actions.prepare(question, previous=self.last_user)
         if not request:
             return None
@@ -753,7 +756,7 @@ class Host:
                 self.speaker.reply = None
                 self.last_discussion = None
                 self.actions.drop_discussion()
-                self.actions.pending = None
+                self.actions.cancel_pending()
                 self.backlog.clear()
                 self.send({"op": "reset"})
             old_epoch, before = a.epoch, a.position
@@ -856,8 +859,12 @@ class Host:
         elif op == "question_action":
             self.question_action(event)
         elif op == "bookmark":
-            self.send({"op": "marked", "mark": a.bookmark(event.get("label", ""))})
+            self.bookmark(event.get("label", ""))
         elif op == "cancel":
+            # Replacement precedes every panel submission, including a spoken
+            # confirmation. Only an explicit interruption abandons that review.
+            if event.get("replace") is not True:
+                self.actions.cancel_pending()
             self.cancel(replace=event.get("replace") is True)
             if event.get("tasks") is True:
                 self.coordinator.cancel_work()
@@ -895,7 +902,13 @@ class Host:
         elif op == "waiting_cue":
             self.feedback = event.get("mode", "tone" if event.get("enabled") else "off")
         elif op == "read_aloud":
-            self.read_aloud = self.actions.read_aloud = bool(event["enabled"])
+            self.actions.cancel_pending()
+            result = self.actions.execute("read_aloud", {"enabled": event["enabled"]})
+            if result.status != "done":
+                self.send({"op": "read_aloud", "enabled": self.read_aloud})
+                self.send({"op": "sound_error", "text": result.text})
+                return
+            self.read_aloud = self.actions.read_aloud
             if self.read_aloud:
                 self.speaker.warm()
             else:

@@ -53,12 +53,15 @@ def baseline(case, provider):
     """
     started = monotonic()
     stop = Event()
-    dispatcher = client_actions.new_dispatcher(None)
+    # Match the configured desktop review prompt, with no executable service.
+    dispatcher = client_actions.new_dispatcher(
+        None, available={"model": lambda: True, "vault": lambda: True}
+    )
     if dispatcher.prepare(case.prompt) is not None:
         return Result("unsupported", "", "local_action")
     plan = Conversation().plan(case.prompt)
     chat = PlanChat(None, None, "gpt-6-luna")
-    configured = client_actions.model_turn(chat, plan, None, False)
+    configured = client_actions.model_turn(chat, plan, None, False, dispatcher)
     style = (
         configured.style
         if configured.override

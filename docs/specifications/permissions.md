@@ -50,6 +50,10 @@ Preserve the [nine teaching operations](learning.md#5-existing-teaching-tool-con
 | Maintenance | `reindex_vault`, `reindex_memories` | Local maintenance workflow only. |
 | Reviewed handoff | `return_study_answer` | Only the supplied code and reviewed text. That handoff cannot perform recall, saves, exploration or other calls. |
 
+The [inventory](../../brain/inventory.py) registers the original methods with FastMCP and records effects separately from their wire descriptions. `suggest_connections` can record which items were shown. `suggest_experiment` can also create a linked note. A briefing can do either or consume a weekly offer. Even evidence lookups can perform service housekeeping such as recovering a teaching review, reconciling an index or removing a stale generated experiment. Listing options and previewing a suggestion must leave delivery history untouched.
+
+The [fixture broker](../../brain/agent_policy.py) uses the same client and grant checks for help and provider schemas. Only explicit disposable projections qualify. A registration confers no permission to invoke a service. Dispatch checks remain with the broker and the existing client and service boundaries.
+
 ### Execution boundaries
 
 - **First-party services** may run in the trusted application. A Python wrapper alone cannot contain third-party code. MCP is a transport. Before using a new local server, pin its identity, launch configuration and schema, review its privileges and project only allowed fields. Ignore server-supplied instructions, reject changes and treat an error result as failure. Never pass through provider credentials.

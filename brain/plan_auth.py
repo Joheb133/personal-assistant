@@ -209,11 +209,11 @@ class Accounts:
         ) / "accounts.bin"
 
     @contextmanager
-    def locked(self, write=False):
+    def locked(self, write=False, *, timeout=35):
         import win32crypt
 
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with FileLock(str(self.path) + ".lock", timeout=35):
+        with FileLock(str(self.path) + ".lock", timeout=timeout):
             raw = None
             if self.path.exists():
                 raw = win32crypt.CryptUnprotectData(
@@ -231,6 +231,20 @@ class Accounts:
                 temp = self.path.with_suffix(".tmp")
                 temp.write_bytes(blob)
                 temp.replace(self.path)
+
+    def selected_models(self, client):
+        """Local discovery only. Never refresh a token or wait for a request."""
+        if not self.path.is_file():
+            return None, None
+        with self.locked(timeout=0) as data:
+            active = data.get("active")
+            if (
+                active
+                and active[0] == client
+                and data["accounts"][client].get("refresh_token")
+            ):
+                return active[1], data.get("quick")
+            return None, None
 
     def signin(self, client=None):
         with self.locked(write=True) as data:
