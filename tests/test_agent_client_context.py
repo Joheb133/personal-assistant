@@ -3,6 +3,7 @@
 import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta, tzinfo
+from itertools import permutations
 
 import pytest
 
@@ -176,6 +177,48 @@ def test_direct_turn_never_opens_recall_and_explicit_recall_ranks_after_filterin
     assert not f.send("Recall a helicopter", candidates(), purpose="recall")
 
 
+def test_recall_requires_subject_overlap_before_spending_the_excerpt_budget():
+    f = Client()
+    evidence = passage("The keel needs a bolt")
+    questions = [
+        passage(f"What did I say about the {topic}?", "question", age=60)
+        for topic in ("invoice", "cabin", "crew")
+    ]
+    for entries in permutations([evidence, *questions]):
+        got = f.send("What did I say about the keel?", entries, purpose="recall")
+        assert [r["text"] for r in got] == [evidence.text]
+    assert not f.send("What did I say about the rudder?", questions, purpose="recall")
+
+
+@pytest.mark.parametrize(
+    "prompt", ["What did I say about it?", "Do you remember?", "What was that?"]
+)
+def test_recall_without_a_subject_does_not_send_an_unrelated_question(prompt):
+    f = Client()
+    opened = []
+
+    def entries():
+        opened.append("local query")
+        yield passage(f"{prompt} {SECRET}", "question")
+
+    assert not f.send(prompt, entries(), purpose="recall")
+    assert not opened
+    assert SECRET.encode() not in f.sent[0]
+
+
+def test_recall_distinguishes_short_subjects_from_common_request_words():
+    f = Client()
+    got = f.send(
+        "Can you find my notes about AI?",
+        [
+            passage("Can you find my notes about music?", "question"),
+            passage("AI inference requires memory."),
+        ],
+        purpose="recall",
+    )
+    assert [r["text"] for r in got] == ["AI inference requires memory."]
+
+
 def test_follow_up_only_projects_current_goal_correction_and_played_exchange():
     f = Client()
     spoken = "Measure displacement."
@@ -216,21 +259,45 @@ def test_follow_up_only_projects_current_goal_correction_and_played_exchange():
 def test_targeted_follow_up_uses_only_bound_material_even_within_one_task():
     f = Client()
     exchange = passage("Draw the curve", "exchange", CHAT, activation=SCOPE.activation)
+    spoken = "Plot lift."
     entries = [
         replace(exchange, text=SECRET, dependencies=(ARTICLE,)),
         replace(
             exchange, text=SECRET, dependencies=(replace(COURSE, through_seconds=39),)
         ),
         replace(exchange, dependencies=(COURSE,)),
+        replace(
+            exchange,
+            text=spoken + SECRET,
+            speaker="assistant",
+            played_chars=len(spoken),
+            dependencies=(COURSE,),
+        ),
+        replace(exchange, text=SECRET, speaker="source", dependencies=(COURSE,)),
         passage("Use diagrams", "preference", COURSE),
         passage(SECRET, "preference", ARTICLE),
     ]
     got = f.send(
         "Could you explain that?", entries, purpose="follow_up", source_ref=COURSE.ref
     )
-    assert {r["text"] for r in got} == {"Draw the curve", "Use diagrams"}
+    assert {r["text"] for r in got} == {"Draw the curve", spoken, "Use diagrams"}
     assert SECRET.encode() not in f.sent[0]
     assert not f.send("Why?", entries, purpose="follow_up", source_ref="other")
+
+
+@pytest.mark.parametrize("purpose", ["follow_up", "resume"])
+@pytest.mark.parametrize("kind", ["goal", "preference", "correction"])
+def test_dependency_cannot_import_another_sources_task_state(purpose, kind):
+    f = Client()
+    entries = [
+        passage("Return to the hull", "checkpoint", COURSE),
+        passage("Fit the keel", "goal", COURSE, age=20),
+        passage(SECRET, kind, ARTICLE, dependencies=(COURSE,)),
+    ]
+    got = f.send("Continue", entries, purpose=purpose, source_ref=COURSE.ref)
+    assert [r["text"] for r in got if r["kind"] == "goal"] == ["Fit the keel"]
+    assert all(r["source"] == COURSE.ref for r in got)
+    assert SECRET.encode() not in f.sent[0]
 
 
 def test_source_reference_equal_to_the_task_never_expands_a_follow_up():

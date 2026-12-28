@@ -167,7 +167,9 @@ def _eligible(scope, records, now, idle_seconds):
 
 
 def _recall(eligible, prompt, source_ref):
-    terms = set(_terms(prompt))
+    terms = set(_terms(prompt, subject_only=True))
+    if source_ref is None and not terms:
+        return []
     hits = []
     for entry in eligible:
         if entry.kind not in ("evidence", "summary", "correction", "question"):
@@ -182,6 +184,18 @@ def _recall(eligible, prompt, source_ref):
         reverse=True,
     )
     return [(r, "reference" if source_ref else "matching words") for _, r in hits]
+
+
+def _matches_source(entry, source_ref):
+    if source_ref is None or entry.source.ref == source_ref:
+        return True
+    # A reply about the selected source can live in the conversation. Goals,
+    # preferences and corrections remain specific to their own source.
+    return (
+        entry.kind == "exchange"
+        and entry.speaker in ("user", "assistant")
+        and any(s.ref == source_ref for s in entry.dependencies)
+    )
 
 
 def _checkpoints(scope, alternatives, records, task_ref, source_ref, now, idle_seconds):
@@ -258,17 +272,16 @@ def select_context(
     elif task_ref is not None and task_ref != scope.task:
         return Selection(scope, digest, ())
     else:
-        eligible = list(_eligible(scope, records, now, idle_seconds))
+        eligible = _eligible(scope, records, now, idle_seconds)
     if purpose == "recall":
         ranked = _recall(eligible, prompt, source_ref)
     else:
+        eligible = list(eligible)
         for kind in ("correction", "goal", "exchange", "preference"):
             for entry in eligible:
                 if entry.kind != kind or (purpose == "resume" and entry.activation):
                     continue
-                if source_ref is not None and not any(
-                    s.ref == source_ref for s in (entry.source, *entry.dependencies)
-                ):
+                if not _matches_source(entry, source_ref):
                     continue
                 ranked.append((entry, "current task"))
                 if kind == "goal":
