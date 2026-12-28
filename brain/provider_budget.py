@@ -123,9 +123,12 @@ class ProviderBudget:
     @property
     def remaining(self):
         with self._lock:
-            if self._error or not self._context:
-                return 0
-            return self._limit - self._requests - len(self._pending)
+            return self._remaining()
+
+    def _remaining(self):
+        if self._error or not self._context:
+            return 0
+        return self._limit - self._requests - len(self._pending)
 
     @property
     def input_bytes(self):
@@ -139,7 +142,7 @@ class ProviderBudget:
             raise BudgetError(self._error)
         if not self._context:
             raise BudgetError("context_limit")
-        if self._requests + len(self._pending) + count > self._limit:
+        if count > self._remaining():
             raise BudgetError("pair_limit" if count == 2 else "request_limit")
 
     def check_available(self, count=1):
@@ -148,6 +151,15 @@ class ProviderBudget:
 
     def reserve(self):
         return self.reserve_many(1)[0]
+
+    def reserve_preload(self):
+        """Speculative local loads must leave room for a foreground answer."""
+        with self._lock:
+            if self.plan or self._remaining() < 2:
+                return None
+            slot = Reservation(self)
+            self._pending.add(slot)
+            return slot
 
     def reserve_many(self, count):
         with self._lock:

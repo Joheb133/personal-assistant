@@ -643,11 +643,7 @@ class Host:
                     ):
                         self.speaker.wake_cue()
                     if self.preload:
-                        self.warmup.start(
-                            LocalChat("qwen3:8b", budget=self.budget),
-                            prepare=self.ensure_runtime,
-                            enabled=True,
-                        )
+                        self.warmup.start(self.task_provider(), enabled=True)
                 if key in ("failed", "empty"):
                     self.coordinator.empty(self.speaker, self.read_aloud)
                 if key == "failed" or (key == "voice" and self.mic_mode == "once"):

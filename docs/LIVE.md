@@ -15,7 +15,9 @@ To run live checks, use `python -m scripts.plan_benchmark --compare gpt-6-luna -
 
 ### Request limits
 
-Each desktop session and each Study Along invitation has its own allowance of **100 model requests**. All discussion branches share it, including quick replies, side questions, explicitly requested background work, research summaries and optional local preloads. A paired answer needs two available requests before either starts. A reviewed Wikipedia lookup reserves one for the summary before sending the topic. Cancelling before model dispatch returns the reservation. Interrupted or failed dispatches still count. Local save, recall and playback controls remain available at the limit.
+Each desktop session and each Study Along invitation has its own allowance of **100 model requests**. All discussion branches share it, including quick replies, side questions, explicitly requested background work, research summaries and optional local preloads. A preload on speech leaves at least one request for the answer. Each Assistant Models window has a separate allowance of 100 requests shared across model changes, tests and retries.
+
+A paired answer or a test of two distinct models needs room for both requests before either starts. A reviewed Wikipedia lookup reserves one request and checks that a summary with at least one excerpt could fit before sending the topic. The full excerpts are checked again before inference. Cancelling before model dispatch returns the reservation. Interrupted or failed dispatches still count. Local save, recall and playback controls remain available at the limit.
 
 The app checks up to **32 KiB of UTF-8 JSON** per request, including instructions, history and evidence. It drops older optional history first. A selected frame has a separate limit of 1,500,000 bytes before encoding. A refusal leaves the provider selection unchanged. Try a narrower question or less evidence.
 

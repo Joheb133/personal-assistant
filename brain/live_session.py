@@ -312,7 +312,7 @@ class LocalChat(Chat):
         finally:
             conn.close()
 
-    def preload(self, stopped):
+    def preload(self, stopped, *, speculative=False):
         """One empty local request. The runtime expires this load automatically."""
         if stopped.is_set():
             return
@@ -322,7 +322,10 @@ class LocalChat(Chat):
             "stream": False,
             "keep_alive": "30s",
         }
-        with self.budget.reserve() as slot:
+        slot = self.budget.reserve_preload() if speculative else self.budget.reserve()
+        if slot is None:
+            return
+        with slot:
             self.budget.check_context(encode(body))
             with self._request(body, None, stopped, slot) as (response, _):
                 if response is None:
@@ -405,6 +408,8 @@ class VoiceWarmup:
             enabled = os.getenv("AI_TEACHER_VOICE_WARMUP") == "1"
         if not enabled or not chat or monotonic() < self.next_load:
             return False
+        if isinstance(chat, LocalChat) and chat.budget.remaining < 2:
+            return False
         if self.worker and self.worker.is_alive():
             return False
         self.next_load = monotonic() + 15
@@ -423,7 +428,7 @@ class VoiceWarmup:
             if prepare and not stop.is_set():
                 prepare()
             if not stop.is_set():
-                chat.preload(stop)
+                chat.preload(stop, speculative=True)
         except Exception:  # noqa: BLE001 - foreground chat reports actionable errors
             return
 
