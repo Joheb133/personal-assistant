@@ -49,6 +49,8 @@ The [memory adapter](../../brain/agent_memory.py) requires a trusted [standalone
 
 Pin file identity at explicit selection. On Windows this requires a readable per-file update sequence number. If unavailable, decline the lookup and leave filesystem settings unchanged. Check exclusions before reading note contents. Verify the complete Markdown revision locally, with a 256 KiB limit per file. Withdraw the continuation when live authority, source identity or exclusions change.
 
+An open writable mapping can change content while file metadata stays unchanged. Before each disclosure, check exclusions, verify the content revision of each selected record used in the approved results and check exclusions again. Include earlier results in the replay and candidates that affected ranking. Keep discovery and streaming polls free of content reads. This is a point-in-time verification. A subsequent change cannot recall evidence already sent.
+
 Search only permitted titles and selected passages, returning at most three matches and 180 characters per excerpt. Recent lookup orders up to five selected checkpoints by their last update. The date field is the capture date. Keep paths, links, source URLs, discussion history, transcripts and derived notes out of the projection.
 
 For search and recent activity the [service](../../brain/memory.py) builds a temporary in-memory SQLite index over the permitted fields. Search uses lexical retrieval without embeddings. Ordinary library transactions can scan other roots, reconcile persistent indexes and remove obsolete experiments. Previews skip that maintenance and all suggestion, activity and grading updates. The [offline checks](../../tests/test_agent_memory.py) compare service and MCP facts on a disposable vault.

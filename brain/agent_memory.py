@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import get_args
 
-from .agent_policy import Scope, compact
+from .agent_policy import Permission, Scope, compact
 from .agent_records import _text, file_identity
 from .agent_types import PilotError
 from .inventory import CAPABILITIES, TOOLS
@@ -219,10 +219,14 @@ class MemoryAdapter:
             raise ValueError("Changed record")
         return data.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
 
-    def _record(self, source, fields, check):
+    def _checked_text(self, source, check):
         text = self._read(source.path, check, expected=source.stamp)
         if digest(text) != source.revision:
             raise ValueError("Stale selection")
+        return text
+
+    def _record(self, source, fields, check):
+        text = self._checked_text(source, check)
         meta, body = self._service.managed_parts(source.path, text)
         activity = source.kind == "activity"
         if (
@@ -265,12 +269,53 @@ class MemoryAdapter:
             row["body"] = _safe(body[start:end], 600)
         return row
 
-    def invoke(self, scope, action, projection, args, fields, stopped):
+    def _guard(self, scope, stopped):
         def check():
             if stopped() or self.active() != scope:
                 raise PilotError("cancelled")
 
         check()
+        return check
+
+    def _eligible(self, sources, check):
+        controls = self._read(self._root / "_assistant" / "preferences.md", check)
+        excluded = [] if controls is None else json.loads(controls)["excluded"]
+        if type(excluded) is not list or any(
+            digest(s.ref) in excluded for s in sources
+        ):
+            raise ValueError("Excluded selection")
+
+    def _targets(self, projection, matches):
+        if projection == TOOLS["read"].id:
+            return [
+                s
+                for s in self._selected.values()
+                if s.passage and matches({"ref": s.ref})
+            ]
+        if projection not in (TOOLS["search"].id, TOOLS["recent"].id):
+            raise ValueError("Unknown lookup")
+        recent = projection == TOOLS["recent"].id
+        return [s for s in self._selected.values() if (s.kind == "activity") == recent]
+
+    def validate_disclosure(self, scope: Scope, reads: tuple[Permission, ...], stopped):
+        """Verify dependencies once per send, including earlier results in a replay."""
+        check = self._guard(scope, stopped)
+        sources = {}
+        for permission in reads:
+            targets = self._targets(permission.projection, permission.matches)
+            if not targets:
+                return False
+            sources.update((s.ref, s) for s in targets)
+        # A writable mapping can change visible bytes without changing metadata.
+        # Never reopen an excluded source. Check policy again after the reads.
+        self._eligible(sources.values(), check)
+        for source in sources.values():
+            self._checked_text(source, check)
+        self._eligible(sources.values(), check)
+        return True
+
+    def invoke(self, scope, action, projection, args, fields, stopped):
+        check = self._guard(scope, stopped)
         name = projection.name
         if (
             name not in ("search", "recent", "read")
@@ -281,17 +326,14 @@ class MemoryAdapter:
         ):
             raise ValueError("Unavailable operation")
         args = projection.inputs.model_validate(args).model_dump()
+        sources = self._targets(projection.id, lambda candidate: candidate == args)
+        if not sources:
+            raise ValueError("No matching selection")
         if name == "read":
-            sources = [self._selected[args["ref"]]]
-            if not sources[0].passage or not fields.issubset(projection.result_fields):
+            if not fields.issubset(projection.result_fields):
                 raise ValueError("Unavailable passage")
             fields = fields | {"ref"}  # Broker verifies the target before projecting.
         else:
-            sources = [
-                s
-                for s in self._selected.values()
-                if (s.kind == "activity") == (name == "recent")
-            ]
             # Keep internal ordering and storage fields out of either summary.
             summary = {"ref", "kind", "title", "date", "origin"}
             summary.add("excerpt" if name == "search" else "position_seconds")
@@ -301,12 +343,7 @@ class MemoryAdapter:
             if name == "search" and not fields & {"title", "excerpt"}:
                 raise ValueError("No searchable text")
 
-        controls = self._read(self._root / "_assistant" / "preferences.md", check)
-        excluded = [] if controls is None else json.loads(controls)["excluded"]
-        if type(excluded) is not list or any(
-            digest(s.ref) in excluded for s in sources
-        ):
-            raise ValueError("Excluded selection")
+        self._eligible(sources, check)
         rows = {s.ref: self._record(s, fields, check) for s in sources}
         check()
         if name == "read":

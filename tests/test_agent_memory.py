@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import mmap
 import os
 import sys
 from copy import deepcopy
@@ -354,7 +355,8 @@ def test_scope_precedes_ranking_and_stable_refs_stay_inside_broker(
     assert outputs(client.requests[-1])["three"] == {"body": passage}
     assert INJECTION in client.payload and PRIVATE not in client.payload
     assert note["ref"] not in client.payload and not client.broker.writes
-    assert reads == [path, path]
+    # One read per lookup plus one per continuation, even on overlapping calls.
+    assert reads == [path] * 4
     assert not turn.continuation and not turn.broker._refs
 
 
@@ -680,3 +682,139 @@ def test_revalidation_between_lookup_and_delivery(library, event):
     assert result.status == "cancelled" and not result.answer
     assert len(client.requests) == 1 and PRIVATE not in client.payload
     assert not turn.continuation and not turn.broker._refs
+
+
+@pytest.mark.parametrize("event", ["note", "exclude"])
+def test_open_mapped_edit_blocks_disclosure(library, monkeypatch, event):
+    note = library.capture_memory("Origami " + PRIVATE, title="Origami")
+    note_path = Path(library.read_memory(note["ref"])["path"])
+    if event == "exclude":
+        prefs = library.preferences()
+        prefs["excluded"].append("0" * 64)
+        library.save_preferences(prefs)
+        path, old, new = library.controls, b"0" * 64, digest(note["ref"]).encode()
+    else:
+        path, old, new = note_path, PRIVATE.encode(), b"x" * len(PRIVATE)
+
+    # Keep the mapping open through delivery. The visible bytes can change
+    # without changing Windows file identity, mtime, length or USN.
+    with path.open("r+b") as stream, mmap.mmap(stream.fileno(), 0) as mapped:
+        client = Client(library, (selection(library, note),), permit(SEARCH))
+        turn = client.turn(batch(SEARCH), Reply("Late"))
+        original_open = Path.open
+
+        def watch(file, *args, **kwargs):
+            if event == "exclude" and file == note_path:
+                pytest.fail("reopened excluded content")
+            return original_open(file, *args, **kwargs)
+
+        def change(turn):
+            (call,) = turn.next_reply().calls
+            assert PRIVATE in turn.execute(call)
+            index = mapped.find(old)
+            assert index >= 0
+            mapped[index : index + len(old)] = new
+            monkeypatch.setattr(Path, "open", watch)
+            turn.next_reply()
+
+        result = turn.run(change)
+        assert result.status == "cancelled" and not result.answer
+        assert len(client.requests) == 1 and PRIVATE not in client.payload
+        assert not turn.continuation and not client.broker._refs
+
+
+@pytest.mark.parametrize("event", ["stop", "withdraw", "expire", "activation"])
+def test_disclosure_rechecks_authority_before_reading_bytes(
+    library, monkeypatch, event
+):
+    note = selection(library, library.capture_memory("Origami " + PRIVATE))
+    client = Client(library, (note,), permit(SEARCH))
+    turn = client.turn(batch(SEARCH), Reply("Late"))
+    original_open = Path.open
+    opened = []
+
+    def interrupt(file, *args, **kwargs):
+        stream = original_open(file, *args, **kwargs)
+        opened.append(file)
+        if event == "stop":
+            client.stop = True
+        elif event == "withdraw":
+            client.grant = None
+        elif event == "expire":
+            client.broker.clock = lambda: client.grant.expires
+        else:
+            client.scope = replace(client.scope, activation="new")
+        stream.read = lambda *a: pytest.fail("disclosure read after withdrawal")
+        return stream
+
+    def drive(turn):
+        (call,) = turn.next_reply().calls
+        assert PRIVATE in turn.execute(call)
+        monkeypatch.setattr(Path, "open", interrupt)
+        for _ in range(3):
+            assert turn.broker.catalogue() and turn.broker.help()
+            assert not turn._provider_stopped()
+        assert not opened
+        turn.next_reply()
+
+    result = turn.run(drive)
+    assert result.status == "cancelled" and opened == [note.path]
+    assert len(client.requests) == 1 and PRIVATE not in client.payload
+
+
+def test_replay_checks_earlier_search_dependencies_including_no_match(library):
+    a = selection(library, library.capture_memory("Origami"))
+    b = selection(library, library.capture_memory("Nothing related here"))
+    with b.path.open("r+b") as stream, mmap.mmap(stream.fileno(), 0) as mapped:
+        client = Client(
+            library, (a, b), permit(SEARCH, reuse="turn"), permit(read(a.ref), "body")
+        )
+
+        def follow(request):
+            return batch(read(outputs(request)["one"]["results"][0]["ref"]))
+
+        def drive(turn):
+            for _ in range(2):
+                (call,) = turn.next_reply().calls
+                turn.execute(call)
+            index = mapped.find(b"Nothing")
+            assert index >= 0
+            mapped[index : index + 7] = b"Origami"
+            turn.next_reply()
+
+        result = client.turn(batch(SEARCH), follow, Reply("Late")).run(drive)
+        assert result.status == "cancelled" and len(client.requests) == 2
+        assert result.outcomes == ("ok", "ok") and not result.answer
+        assert "Nothing related" not in client.payload
+
+
+def test_sends_never_reopen_local_or_failed_lookups(library, monkeypatch):
+    note = selection(library, library.capture_memory(PRIVATE))
+    lesson = Activity(
+        library,
+        {"kind": "video", "url": "https://example.invalid/lesson", "title": "Geometry"},
+    )
+    lesson.stop()
+    activity = selection(library, library.read_memory(lesson.ref), None)
+    failed = replace(SEARCH, call_id="failed", arguments={"query": "hidden"})
+    client = Client(
+        library,
+        (note, activity),
+        permit(SEARCH, local=True),
+        permit(failed, "ref"),
+        permit(RECENT, "title"),
+    )
+    assert client.dispatch(local=True).status == "ok"
+    original_open = Path.open
+    reads = []
+
+    def observe(file, *args, **kwargs):
+        reads.append(file)
+        return original_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", observe)
+    turn = client.turn(batch(RECENT, failed), Reply("Done"))
+    assert not reads
+    assert turn.run().outcomes == ("ok", "unavailable")
+    assert reads == [activity.path, activity.path]
+    assert PRIVATE not in client.payload

@@ -145,7 +145,9 @@ class Turn:
             instructions, self.prompt, self.tools, segments, tuple(self.continuation)
         )
         if not self.broker.pilot:
-            request = self.broker.before_send(self.provider, request)
+            request = self.broker.before_send(
+                self.provider, request, stopped=self._provider_stopped
+            )
         self.check()
         self.requests += 1
         self.input_bytes += len(
