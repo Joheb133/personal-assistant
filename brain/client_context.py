@@ -167,7 +167,9 @@ def _eligible(scope, records, now, idle_seconds):
 
 
 def _recall(eligible, prompt, source_ref):
-    terms = set(_terms(prompt))
+    terms = set(_terms(prompt, subject_only=True))
+    if source_ref is None and not terms:
+        return []
     hits = []
     for entry in eligible:
         if entry.kind not in ("evidence", "summary", "correction", "question"):
@@ -270,10 +272,11 @@ def select_context(
     elif task_ref is not None and task_ref != scope.task:
         return Selection(scope, digest, ())
     else:
-        eligible = list(_eligible(scope, records, now, idle_seconds))
+        eligible = _eligible(scope, records, now, idle_seconds)
     if purpose == "recall":
         ranked = _recall(eligible, prompt, source_ref)
     else:
+        eligible = list(eligible)
         for kind in ("correction", "goal", "exchange", "preference"):
             for entry in eligible:
                 if entry.kind != kind or (purpose == "resume" and entry.activation):

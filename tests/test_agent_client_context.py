@@ -3,6 +3,7 @@
 import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta, tzinfo
+from itertools import permutations
 
 import pytest
 
@@ -174,6 +175,48 @@ def test_direct_turn_never_opens_recall_and_explicit_recall_ranks_after_filterin
         for value in (SCOPE.owner, SCOPE.object_id, SECRET)
     )
     assert not f.send("Recall a helicopter", candidates(), purpose="recall")
+
+
+def test_recall_requires_subject_overlap_before_spending_the_excerpt_budget():
+    f = Client()
+    evidence = passage("The keel needs a bolt")
+    questions = [
+        passage(f"What did I say about the {topic}?", "question", age=60)
+        for topic in ("invoice", "cabin", "crew")
+    ]
+    for entries in permutations([evidence, *questions]):
+        got = f.send("What did I say about the keel?", entries, purpose="recall")
+        assert [r["text"] for r in got] == [evidence.text]
+    assert not f.send("What did I say about the rudder?", questions, purpose="recall")
+
+
+@pytest.mark.parametrize(
+    "prompt", ["What did I say about it?", "Do you remember?", "What was that?"]
+)
+def test_recall_without_a_subject_does_not_send_an_unrelated_question(prompt):
+    f = Client()
+    opened = []
+
+    def entries():
+        opened.append("local query")
+        yield passage(f"{prompt} {SECRET}", "question")
+
+    assert not f.send(prompt, entries(), purpose="recall")
+    assert not opened
+    assert SECRET.encode() not in f.sent[0]
+
+
+def test_recall_distinguishes_short_subjects_from_common_request_words():
+    f = Client()
+    got = f.send(
+        "Can you find my notes about AI?",
+        [
+            passage("Can you find my notes about music?", "question"),
+            passage("AI inference requires memory."),
+        ],
+        purpose="recall",
+    )
+    assert [r["text"] for r in got] == ["AI inference requires memory."]
 
 
 def test_follow_up_only_projects_current_goal_correction_and_played_exchange():
