@@ -55,6 +55,11 @@ def _task(ui, chat, spec, history):
     chat.prepare_turn(prompt, history if side else (), None, plan)
 
 
+def lesson_mode(host):
+    """Use the mode selected for this question without changing the saved lesson."""
+    return host.selected_mode or host.activity.mode
+
+
 def _lesson(host, chat, spec):
     activity = host.activity
     settings = _settings(host)
@@ -71,7 +76,7 @@ def _lesson(host, chat, spec):
     if visual and not host.cloud:
         chat = LocalChat(LOCAL_VISION_MODEL, budget=host.budget)
     question = DISCUSSION.example if spec.manual else spec.example
-    mode = host.selected_mode or activity.mode
+    mode = lesson_mode(host)
     plan = host.lesson_plan(settings, question, mode, visual)
     if spec.name == "detour":
         mode = "teach"

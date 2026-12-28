@@ -14,6 +14,7 @@ import pytest
 from brain import client_actions, coordinator, desktop_turn, voice
 from brain.agent_policy import ClientGrant, ContextSource, Permission, Scope, compact
 from brain.agent_types import Call, Reply
+from brain.capabilities import PlayerChoice
 from brain.client_context import Clarification, Origin, Passage, select_context
 from brain.desktop_turn import Binding
 from brain.inventory import CAPABILITIES, TOOLS
@@ -338,6 +339,77 @@ def test_interrupted_native_decision_cannot_approve_a_later_legacy_prompt(ui):
     wait(ui, lambda: ui.status.get() == "Ready")
     assert ui.speaker.speed == 0.9 and not fixture.invoked and not ui.chat.sent
     assert ui.chat.budget.requests == 1
+
+
+@pytest.mark.parametrize("queued", [False, True])
+@pytest.mark.parametrize(
+    "words", ["Explain buoyancy.", "Yes, please.", "Cancel, please."]
+)
+def test_native_onset_keeps_the_replacement_utterance_and_consumes_decisions(
+    ui, queued, words
+):
+    fixture = native_preview(ui)
+    old, dialog, epoch = ui.native, ui.native_dialog, ui.voice_epoch
+    ui.mode.current(2)
+    tag = ui.listener.stop = Event()
+    ui.listener.emit(tag, "onset", "")
+    if not queued:
+        ui.tick()
+        assert old.turn.stopped.is_set() and ui.recording_review is dialog
+        assert ui.voice_epoch is ui.recording_epoch is epoch
+    ui.listener.emit(tag, "decoding", "")
+    ui.listener.emit(tag, "voice", words)
+    ui.tick()
+    assert old.turn.stopped.is_set() and not ui.native and not ui.native_dialog
+    assert not fixture.invoked and ui.mode.current() == 2 and not tag.is_set()
+    if words == "Explain buoyancy.":
+        wait(ui, lambda: ui.status.get() == "Ready")
+        assert ui.reply == "Ordinary answer."
+        assert len(ui.chat.sent) == 1 and ui.chat.sent[0][:2] == (words, ())
+    else:
+        assert not ui.chat.sent and ui.chat.budget.requests == 1
+
+
+@pytest.mark.parametrize("during", [False, True])
+def test_manual_interrupt_retires_queued_speech_even_during_a_native_onset(ui, during):
+    fixture = native_preview(ui)
+    old = ui.native
+    ui.mode.current(2)
+    tag = ui.listener.stop = Event()
+    ui.listener.emit(tag, "onset", "")
+    if during:
+        ui.tick()
+    ui.listener.emit(tag, "voice", SECRET)
+    ui.cancel_request()
+    ui.listener.emit(tag, "voice", "Also stale.")
+    ui.tick()
+    assert not ui.native and old.turn.stopped.is_set() and not ui.native_onset
+    assert not ui.current_review() and not ui.recording_review
+    assert not ui.chat.sent and not fixture.invoked and ui.status.get() == "Interrupted"
+    assert ui.mode.current() == 2 and not tag.is_set()
+    ui.listener.emit(tag, "onset", "")
+    ui.listener.emit(tag, "voice", "Explain the keel.")
+    wait(ui, lambda: ui.status.get() == "Ready")
+    assert len(ui.chat.sent) == 1 and ui.chat.sent[0][0] == "Explain the keel."
+    assert SECRET not in transcript(ui) and "Also stale" not in transcript(ui)
+
+
+@pytest.mark.parametrize("dictated", [False, True])
+def test_selected_trial_cannot_receive_an_existing_or_replaced_player_choice(
+    ui, dictated
+):
+    ui.actions.players = PlayerChoice(time.monotonic() + 30, "pause", ("Second",))
+    if dictated:
+        tag = ui.listener.stop = Event()
+        ui.voice_event(tag, "onset", "")
+        ui.voice_event(tag, "voice", "Second.")
+        ui.actions.players = PlayerChoice(time.monotonic() + 30, "skip", ("Other",))
+    else:
+        ui.editor.insert("end", "Second.")
+    fixture = Fixture(Reply(SECRET))
+    ui.send(native=fixture.prepare)
+    assert not ui.native and not ui.actions.players
+    assert not fixture.sent and not ui.chat.sent and not ui.chat.budget.requests
 
 
 @pytest.mark.parametrize(

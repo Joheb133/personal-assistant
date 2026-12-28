@@ -5,7 +5,7 @@ from .inventory import ACTIONS, INVENTORY, choices
 from .live_session import LOCAL_TEXT_MODEL, LOCAL_VISION_MODEL
 from .operations import Capability
 from .provider_budget import ProviderBudget
-from .request_examples import DISCUSSION, prepare_example
+from .request_examples import DISCUSSION, lesson_mode, prepare_example
 
 # Give one useful next step. A failed check must not expose adapter diagnostics.
 STEPS = {
@@ -45,6 +45,7 @@ STEPS = {
     "video": "open Study Along on a video",
     "pin": "start a teaching detour on this source first",
     "current_detour": "the lesson changed. Choose End here to clear the old detour first",
+    "lesson_question": "choose Follow or use End here to clear the old detour",
     "returnable_detour": "return to the article heading manually, then choose End here",
     "point": "open a question on this source first",
     "unchanged": "ask a question on the current revision first",
@@ -99,6 +100,9 @@ def session_checks(ui, client):
             marks=lambda: bool(ui.activity.jump_targets()),
             pin=lambda: bool(ui.activity.state.get("detour")),
             current_detour=lambda: detour.can_begin(ui.activity),
+            lesson_question=lambda: (
+                lesson_mode(ui) != "teach" or detour.can_begin(ui.activity)
+            ),
             returnable_detour=lambda: bool(
                 (detour.info(ui.activity) or {}).get("available")
             ),
@@ -190,6 +194,8 @@ class Availability:
             return bool(d.weekly)
         if key in d.available:
             return d.available[key]()
+        if key == "lesson_question":
+            return d.client == "desktop"
         if key == "vault":
             return d.service is not None
         if key == "discussion_input":

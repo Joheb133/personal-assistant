@@ -12,6 +12,7 @@ from threading import Event, Thread
 
 from . import client_actions, coordinator, research
 from . import windows as win
+from .capabilities import PlayerChoice
 from .conversation import Conversation, Plan
 from .desktop_context import DesktopContext
 from .intents import (
@@ -35,7 +36,7 @@ from .playback import playback_command
 from .voice import Listener, Speaker, audio_options, save_audio
 
 
-def _desktop_decision(text):
+def _desktop_decision(text, *prompts):
     """Keep button labels local without turning them into verbal approvals."""
     key = control_phrase(text)
     if key in ("interrupt", "stop answering"):
@@ -44,6 +45,11 @@ def _desktop_decision(text):
         return "button"
     if isolated_control(text):
         return review_reply(text) or "local"
+    if any(
+        isinstance(prompt, PlayerChoice) and prompt.match(text) is not None
+        for prompt in prompts
+    ):
+        return "player"
 
 
 def _desktop_playback(text):
@@ -171,11 +177,14 @@ class Client:
         self.work_window = None
         self.lookup_window = None
         self.voice_events = queue.Queue()
+        self.voice_epoch = self.recording_epoch = object()
         self.speaker = Speaker(
             lambda err: self.voice_events.put((self.speaker.stop, "sound_error", err))
         )
         self.listener = Listener(
-            lambda tag, key, text: self.voice_events.put((tag, key, text))
+            lambda tag, key, text: self.voice_events.put(
+                (tag, key, text, self.voice_epoch)
+            )
         )
         self.listener.playing = self.speaker.speaking
         self.draft = None
@@ -531,7 +540,7 @@ class Client:
             command=lambda: None if self.preload.get() else self.warmup.cancel(),
         ).pack(side="left")
         self.review = tk.BooleanVar()
-        self.heard_review = self.recording_review = None
+        self.dictated_review = self.heard_review = self.recording_review = None
         ttk.Checkbutton(bar, text="Review speech", variable=self.review).pack(
             side="left"
         )
@@ -719,6 +728,7 @@ class Client:
     def submit_text(self, event=None):
         if self.editor.get("1.0", "end").strip():
             self.send()
+            self.dictated, self.dictated_review = "", None
             self.editor.delete("1.0", "end")
             self.editor.focus_set()
         else:
@@ -764,8 +774,9 @@ class Client:
         import tkinter as tk
         from tkinter import ttk
 
+        review = self.current_review()
         self.discard_proposals()
-        if _desktop_decision(query):
+        if _desktop_decision(query, review):
             self.status.set("Cancelled. Enter a public search topic.")
             return
         if not research.available():
@@ -873,6 +884,7 @@ class Client:
     def task(self, action, query=None, *, aloud=False):
         # A task is a different submission even if validation fails. It can
         # neither answer a preview nor turn a local decision into a new topic.
+        review = self.current_review()
         self.discard_proposals()
         coord = self.coordinator
         coord.listening = False
@@ -881,7 +893,7 @@ class Client:
         if query is None:
             query = self.editor.get("1.0", "end").strip()
         if action in ("side", "think", "research", "pair", "review"):
-            if _desktop_decision(query):
+            if _desktop_decision(query, review):
                 self.status.set("Cancelled. Enter a question to start a task.")
                 return
             if help_request(query):
@@ -1074,7 +1086,8 @@ class Client:
         return self.context.dialog or self.actions.pending or self.actions.players
 
     def stale_decision(self, text, review):
-        if not _desktop_decision(text) or review is self.current_review():
+        current = self.current_review()
+        if review is current or not _desktop_decision(text, review, current):
             return False
         self.discard_review()
         self.status.set("The review changed. Ask again for a new prompt.")
@@ -1284,6 +1297,13 @@ class Client:
             self.status.set("Use headphones · Ctrl+Shift+M to stop the mic")
 
     def cancel_request(self):
+        # Leave the chosen microphone mode alone, but retire both queued
+        # events and a recognition still in progress at the time of Interrupt.
+        self.voice_epoch = object()
+        self.native_onset = self.recording_review = None
+        self._cancel_turn()
+
+    def _cancel_turn(self):
         effects = self.interrupt()
         self.discard_proposals()
         self.status.set("Interrupted" + (" · " + effects if effects else ""))
@@ -1387,6 +1407,7 @@ class Client:
         self.add_memories.set(False)
         self.kind.current(0)
         self.dictated, self.reply, self.draft = "", "", None
+        self.dictated_review = None
         self.action_text = ""
         self.editor.delete("1.0", "end")
         self.status.set("Stopped")
@@ -1432,13 +1453,20 @@ class Client:
         self.status.set("Dictating into draft")
         self.listener.start("once")
 
-    def voice_event(self, tag, key, text):
+    def voice_event(self, tag, key, text, epoch=None):
         if key == "sound_error":
             if tag is self.speaker.stop:
                 self.playback_status.set(text)
             return
         if tag is not self.listener.stop or tag.is_set():
             return
+        if key in ("onset", "decoding", "voice", "empty"):
+            if epoch is not None and epoch is not self.voice_epoch:
+                return
+            if key == "onset":
+                self.recording_epoch = self.voice_epoch
+            elif self.recording_epoch is not self.voice_epoch:
+                return
         if key == "device":
             self.mic_name.set(text)
         elif key == "level":
@@ -1460,8 +1488,10 @@ class Client:
             self.mic_activity = time.monotonic()
             self.native_onset = None
             if self.native and not self.native.delivered:
+                # This onset belongs to the replacement utterance. Keep its
+                # epoch and the identity of the prompt visible at onset.
                 self.native_onset = tag
-                self.cancel_request()
+                self._cancel_turn()
             elif self.native or self.coordinator.discussing or self.coordinator.side:
                 self.coordinator.interrupt(self.speaker)
             else:
@@ -1503,7 +1533,7 @@ class Client:
                 return
             # Onset already revoked the worker. Never send its stop or review
             # response to the ordinary discussion provider after transcription.
-            if interrupted and _desktop_decision(text):
+            if interrupted and _desktop_decision(text, review, self.current_review()):
                 self.stale_decision(text, review)
                 return
             if self.mode.current() == 0:
@@ -1513,6 +1543,7 @@ class Client:
                     "end", (" " if self.editor.get("1.0", "end").strip() else "") + text
                 )
                 self.dictated = self.editor.get("1.0", "end").strip()
+                self.dictated_review = review
                 self.status.set("Draft ready")
             elif self.review.get():
                 self.mode.current(0)
@@ -1551,9 +1582,15 @@ class Client:
             self.discard_proposals()
             self.status.set("Enter or dictate some text first.")
             return
+        if (
+            not spoken
+            and self.dictated
+            and self.stale_decision(text, self.dictated_review)
+        ):
+            return
         trial = self.native is not None or native is not None
         key = control_phrase(text)
-        decision = _desktop_decision(text)
+        decision = _desktop_decision(text, self.current_review())
         if action != "Discuss":
             self.discard_proposals()
             if decision:

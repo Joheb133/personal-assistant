@@ -285,6 +285,90 @@ def test_voice_to_verified_player_without_inspecting_game(app, monkeypatch):
     assert not spy.called and not app.frames and not app.calls
 
 
+@pytest.mark.parametrize("route", ["direct", "review", "draft"])
+@pytest.mark.parametrize("replacement", ["none", "skip", "discard"])
+def test_spoken_player_choice_belongs_to_original_command(app, route, replacement):
+    ui = app.ui
+    assert app.ask("Pause the music") == "Which player?"
+    tag = ui.listener.stop = Event()
+    ui.review.set(route == "review")
+    ui.mode.current(0 if route == "draft" else 2)
+    ui.voice_event(tag, "onset", "")
+    if route != "direct":
+        ui.voice_event(tag, "voice", "Second.")
+    if replacement == "skip":
+        assert app.ask("Skip this song") == "Which player?"
+    elif replacement == "discard":
+        ui.discard_proposals()
+    if route == "direct":
+        ui.voice_event(tag, "voice", "Second.")
+    elif route == "review":
+        ui.submit_heard()
+    else:
+        ui.submit_text()
+    if replacement == "none":
+        app.wait(lambda: ui.status.get() == "Ready")
+        assert app.commands == [("pause", "music"), ("pause", "Second")]
+    else:
+        assert "review changed" in ui.status.get()
+        assert all(target == "music" for _, target in app.commands)
+    assert not app.calls and not ui.actions.players
+
+
+def test_expired_player_choice_is_not_a_new_model_question(app, monkeypatch):
+    assert app.ask("Skip this song") == "Which player?"
+    monkeypatch.setattr("brain.capabilities.monotonic", lambda: float("inf"))
+    assert "expired" in app.ask("Second")
+    assert app.commands == [("skip", "music")] and not app.calls
+
+
+@pytest.mark.parametrize(
+    "when", ["before onset delivery", "during recognition", "queued result"]
+)
+def test_desktop_interrupt_retires_recognition_but_keeps_listening(app, when):
+    ui = app.ui
+    tag = ui.listener.stop = Event()
+    ui.mode.current(2)
+    ui.listener.emit(tag, "onset", "")
+    if when != "before onset delivery":
+        ui.tick()
+    if when == "queued result":
+        ui.listener.emit(tag, "voice", "Save a note: before cancel")
+    ui.cancel_request()
+    if when != "queued result":
+        ui.listener.emit(tag, "voice", "Save a note: before cancel")
+    ui.tick()
+    assert ui.status.get() == "Interrupted"
+    assert ui.mode.current() == 2 and not tag.is_set()
+    assert not app.calls and not ui.service.recall()["results"]
+    ui.listener.emit(tag, "onset", "")
+    ui.listener.emit(tag, "voice", "Save a note: after cancel")
+    app.wait(lambda: ui.status.get() == "Ready")
+    assert (
+        ui.service.read_memory(ui.actions.focus["ref"])["body"].strip()
+        == "after cancel"
+    )
+    assert len(ui.service.recall()["results"]) == 1 and not app.calls
+
+
+@pytest.mark.parametrize("action", ["Save", "Find", "side", "review"])
+def test_player_answers_cannot_be_submitted_as_independent_tasks(
+    app, monkeypatch, action
+):
+    ui = app.ui
+    assert app.ask("Pause the music") == "Which player?"
+    begin = Mock(side_effect=AssertionError)
+    monkeypatch.setattr(ui.coordinator, "begin", begin)
+    _edit(ui, "Second")
+    if action in ("Save", "Find"):
+        ui.send(action)
+    else:
+        ui.task(action)
+    assert not ui.actions.players and not begin.called and not app.calls
+    assert not ui.service.recall()["results"] and not ui.lookup_window
+    assert app.commands == [("pause", "music")]
+
+
 def test_speech_toggle_and_only_reviewed_lookup_can_be_approved(app, monkeypatch):
     ui = app.ui
     monkeypatch.setattr(ui.speaker, "feed", Mock())

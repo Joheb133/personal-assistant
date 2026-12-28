@@ -6,7 +6,7 @@ instead and never has access to execute(), device handlers or IDs.
 
 import json
 import re
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from time import monotonic
 from uuid import uuid4
@@ -25,6 +25,7 @@ __all__ = [
     "Capability",
     "Dispatcher",
     "Kind",
+    "PlayerChoice",
     "Result",
     "Status",
 ]
@@ -40,6 +41,19 @@ def _offer_text(item):
     return " ".join(
         str(item.get(k, "")) for k in ("title", "why", "next_step", "experiment")
     ).strip()
+
+
+@dataclass(frozen=True, eq=False)
+class PlayerChoice:
+    """The command and player names offered in one displayed prompt."""
+
+    expires: float
+    command: str
+    options: tuple[str, ...]
+
+    def match(self, text):
+        key = text.strip(" .?!").casefold()
+        return next((name for name in self.options if name.casefold() == key), None)
 
 
 class Dispatcher:
@@ -171,17 +185,20 @@ class Dispatcher:
         self._grant = None
         players, self.players = self.players, None
         if players:
-            until, command, options = players
-            key = text.strip(" .?!").casefold()
             if review_reply(text) in ("cancel", "decline"):
                 return Result("media_control", "cancelled", "Playback left alone.")
-            for target in options:
-                if key == target.casefold() and monotonic() <= until:
-                    return (
+            if target := players.match(text):
+                if monotonic() > players.expires:
+                    return Result(
                         "media_control",
-                        {"command": command, "target": target},
-                        False,
+                        "cancelled",
+                        "That player choice expired. Ask again.",
                     )
+                return (
+                    "media_control",
+                    {"command": players.command, "target": target},
+                    False,
+                )
         pending, self.pending = self.pending, None
         if pending:
             until, name, args, remaining = pending
@@ -418,10 +435,10 @@ class Dispatcher:
                     and result.status == "pending"
                     and result.data.get("choices")
                 ):
-                    self.players = (
+                    self.players = PlayerChoice(
                         monotonic() + 30,
                         args["command"],
-                        result.data["choices"],
+                        tuple(result.data["choices"]),
                     )
                 return result
             return self._execute(name, args, confirmed, event_id, stopped)

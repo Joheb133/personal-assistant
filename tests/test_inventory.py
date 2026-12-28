@@ -284,6 +284,53 @@ def test_stale_article_pin_requires_end_here_before_a_new_detour(library, study)
     assert detour.plan_return(article)["id"] == pin["id"]
 
 
+@pytest.mark.parametrize("kind", ["article", "video"])
+def test_teach_help_checks_current_revision_before_offering_questions(
+    library, study, kind
+):
+    host, open_source, sent = study
+    host.models = ["qwen3:8b", "qwen3-vl:2b"]
+    old = Activity(
+        library,
+        {
+            "kind": kind,
+            "title": "Geometry",
+            "url": "https://example.test/lesson",
+            "revision": "old",
+        },
+    )
+    detour.begin(old, "Why?")
+    old.stop()
+    current = open_source(kind, revision="new")
+    for mode in ("teach", "follow", "teach"):
+        for words in ("What can you do right now?", "List capabilities"):
+            host.dispatch(
+                {
+                    "op": "ask",
+                    "session": current.session,
+                    "question": words,
+                    "mode": mode,
+                    "epoch": current.epoch,
+                }
+            )
+            reply = sent[-1]
+            assert reply["op"] == "answer"
+            assert ("How do tides work?" in reply["text"]) == (mode == "follow")
+            if words == "List capabilities":
+                assert "End here" in reply["text"]
+                if kind == "video":
+                    for choice in (
+                        "Text only",
+                        "Current frame or Previous frame once",
+                        "Choose automatically",
+                    ):
+                        assert (choice in reply["text"]) == (mode == "follow")
+            assert not host.selected_mode and not detour.can_begin(current)
+            assert not host.budget.requests
+    host.dispatch({"op": "discard_detour", "session": current.session})
+    assert _options(host.actions)["discuss"]["available"]
+
+
 def test_article_without_anchor_can_continue_but_not_jump(study):
     host, open_source, _ = study
     article = open_source("article")
