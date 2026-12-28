@@ -202,6 +202,26 @@ def test_follow_up_only_projects_current_goal_correction_and_played_exchange():
     assert len(f.sent) == 2
 
 
+def test_targeted_follow_up_uses_only_bound_material_even_within_one_task():
+    f = Client()
+    exchange = passage("Draw the curve", "exchange", CHAT, activation=SCOPE.activation)
+    entries = [
+        replace(exchange, text=SECRET, dependencies=(ARTICLE,)),
+        replace(
+            exchange, text=SECRET, dependencies=(replace(COURSE, through_seconds=39),)
+        ),
+        replace(exchange, dependencies=(COURSE,)),
+        passage("Use diagrams", "preference", COURSE),
+        passage(SECRET, "preference", ARTICLE),
+    ]
+    got = f.send(
+        "Could you explain that?", entries, purpose="follow_up", reference=COURSE.ref
+    )
+    assert {r["text"] for r in got} == {"Draw the curve", "Use diagrams"}
+    assert SECRET.encode() not in f.sent[0]
+    assert not f.send("Why?", entries, purpose="follow_up", reference="other")
+
+
 def test_detour_restart_and_return_only_use_freshly_authorised_checkpoints():
     lesson = passage("Fold the hull", "checkpoint", COURSE, age=4 * 3600)
     aside = replace(
@@ -440,6 +460,34 @@ def test_live_dependency_check_drops_late_replies_and_partial_answers(change, ca
     assert SECRET not in repr((vars(t), vars(t.broker), result, caplog.text))
 
 
+@pytest.mark.parametrize("event", ["withdraw", "switch"])
+def test_withdrawal_inside_the_read_blocks_its_output_even_after_scope_returns(event):
+    f = Client(SEARCH_SCOPE)
+    polls = []
+
+    def interrupted(scope, action, projection, args, fields, stopped):
+        if event == "switch":
+            f.recipient = "provider/other"
+        else:
+            f.scope = replace(scope, context_sources=(CHAT, COURSE))
+        polls.append(stopped())
+        f.recipient, f.scope = scope.recipient, scope
+        return {"results": [{"title": "late result"}]}
+
+    f.invoke = interrupted
+    t = f.turn(
+        PROMPT,
+        recall(),
+        ask("keel", text=SECRET),
+        Reply("Late"),
+        permissions=allow("keel"),
+        reuse="turn",
+    )
+    result = t.run()
+    assert polls == [True] and result.status == "cancelled" and not result.answer
+    assert len(f.sent) == 1 and not t.context and not t.continuation
+
+
 def test_once_is_the_default_and_opaque_continuations_never_authorise_a_read():
     opaque = {"type": "reasoning", "summary": [], "encrypted_content": "opaque-canary"}
     call = ask("keel", text="Some partial work.")
@@ -501,10 +549,17 @@ def test_all_rounds_keep_exact_request_safety_constraints_and_ordered_native_pai
             assert json.loads(output["output"])["evidence"]["results"] == f.rows
 
 
-def test_projection_and_total_evidence_limits_trim_optional_items_but_never_cut_quotes():
+@pytest.mark.parametrize("activation", ["", SCOPE.activation])
+def test_projection_and_total_evidence_limits_trim_optional_items_but_never_cut_quotes(
+    activation,
+):
     f = Client(SEARCH_SCOPE)
-    entries = [passage(f"hull {i}" + "船" * 594, age=i) for i in range(5)]
+    entries = [
+        passage(f"hull {i}" + "船" * 594, age=i, activation=activation)
+        for i in range(5)
+    ]
     entries.insert(0, passage("hull " + "x" * 596))
+    entries.append(passage("hull secret quotation", played_chars=4))
     context = select_context(f.scope, PROMPT, entries, purpose="recall", now=NOW)
     assert isinstance(context, Selection) and len(context.contents) == 3
     assert all(entries[i + 1].text in v for i, v in enumerate(context.contents))

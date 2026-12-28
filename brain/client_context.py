@@ -146,12 +146,13 @@ def _eligible(scope, records, now, idle_seconds):
             continue
         if not all(_permitted(s, current) for s in (r.source, *r.dependencies)):
             continue
-        if r.played_chars is not None or (
-            r.speaker == "assistant" and r.kind == "exchange"
-        ):
+        if r.speaker == "assistant" and r.kind == "exchange":
             if type(r.played_chars) is not int or not 0 < r.played_chars <= len(r.text):
                 continue
             r = replace(r, text=r.text[: r.played_chars])
+        elif r.played_chars is not None:
+            # Only a spoken reply has a permitted partial-text boundary.
+            continue
         if r.text.strip() and len(r.text) <= 600:
             yield r
 
@@ -240,6 +241,14 @@ def select_context(
             for entry in eligible:
                 if entry.kind != kind or (purpose == "resume" and entry.activation):
                     continue
+                if (
+                    reference
+                    and reference != scope.task
+                    and not any(
+                        s.ref == reference for s in (entry.source, *entry.dependencies)
+                    )
+                ):
+                    continue
                 ranked.append((entry, "current task"))
                 if kind == "goal":
                     break
@@ -251,7 +260,12 @@ def select_context(
         key = " ".join(entry.text.casefold().split())
         if key in seen:
             continue
-        if not entry.activation or entry.dependencies:
+        working = (
+            entry.kind in ("exchange", "goal", "preference")
+            and entry.activation
+            and not entry.dependencies
+        )
+        if not working:
             if excerpts >= 3:
                 continue
             excerpts += 1
