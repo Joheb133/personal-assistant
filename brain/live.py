@@ -497,7 +497,7 @@ class Client:
             command=lambda: None if self.preload.get() else self.warmup.cancel(),
         ).pack(side="left")
         self.review = tk.BooleanVar()
-        self.heard_review = None
+        self.heard_review = self.recording_review = None
         ttk.Checkbutton(bar, text="Review speech", variable=self.review).pack(
             side="left"
         )
@@ -746,8 +746,15 @@ class Client:
             text=f"Only this topic goes to English Wikipedia. The topic and up to three article introductions go to {provider}. No notes, frames or history are attached.",
             wraplength=450,
         ).pack(anchor="w")
-        entry = ttk.Entry(box, width=68)
-        entry.insert(0, " ".join(query.split()))
+
+        # A spoken approval belongs to the topic that was visible at onset.
+        def changed(*_):
+            self.lookup_review = object()
+
+        topic = tk.StringVar(box)
+        topic.trace_add("write", changed)
+        topic.set(" ".join(query.split()))
+        entry = ttk.Entry(box, width=68, textvariable=topic)
         entry.pack(fill="x", pady=12)
         entry.focus_set()
         warning = ttk.Label(
@@ -757,7 +764,9 @@ class Client:
         warning.pack(anchor="w")
 
         def submit():
-            value = entry.get().strip()
+            if self.lookup_window is not dialog or not dialog.winfo_exists():
+                return
+            value = topic.get().strip()
             if not 0 < len(value) <= research.QUERY_LIMIT:
                 warning.configure(text="Enter a shorter, nonempty topic.")
                 return
@@ -1015,11 +1024,21 @@ class Client:
         self.discard_heard()
         self.coordinator.empty(self.speaker, self.speak.get())
 
+    def current_review(self):
+        if self.lookup_window and self.lookup_window.winfo_exists():
+            return self.lookup_review
+        return self.context.dialog or self.actions.pending or self.actions.players
+
+    def stale_decision(self, text, review):
+        if not isolated_control(text) or review is self.current_review():
+            return False
+        self.discard_review()
+        self.status.set("The review changed. Ask again for a new prompt.")
+        return True
+
     def submit_heard(self):
         text = self.heard.get().strip()
-        if isolated_control(text) and self.heard_review is not self.actions.pending:
-            self.discard_review()
-            self.status.set("The review changed. Ask again for a new prompt.")
+        if self.stale_decision(text, self.heard_review):
             return
         if text:
             self.discard_heard()
@@ -1201,6 +1220,7 @@ class Client:
             self.speaker.replay("pause")
 
     def change_mode(self, event=None):
+        self.recording_review = None
         self.mic_activity = time.monotonic()
         mode = ("off", "wake", "chat", "conversation")[self.mode.current()]
         self.mic_mode = mode
@@ -1351,6 +1371,8 @@ class Client:
                 }[text]
             )
         elif key == "onset":
+            # A preview can change while recognition is still running.
+            self.recording_review = self.current_review()
             self.context.voice_start = time.monotonic()
             self.mic_activity = time.monotonic()
             if self.coordinator.discussing or self.coordinator.side:
@@ -1368,6 +1390,7 @@ class Client:
                 self.warmup.start(chat, enabled=True)
             self.mic_label.set("Listening...")
         elif key == "empty":
+            self.recording_review = None
             self.discard_proposals()
             self.coordinator.empty(self.speaker, self.speak.get())
         elif key == "decoding":
@@ -1378,6 +1401,7 @@ class Client:
             self.discard_review()
             self.status.set(text)
         elif key == "voice":
+            review, self.recording_review = self.recording_review, None
             if self.mode.current() and control_phrase(text) in MIC_STOPS:
                 self.stop_and_cancel()
                 return
@@ -1392,12 +1416,12 @@ class Client:
             elif self.review.get():
                 self.mode.current(0)
                 self.change_mode()
-                self.heard_review = self.actions.pending
+                self.heard_review = review
                 self.heard.insert(0, text)
                 self.review_bar.grid()
                 self.heard.focus_set()
                 self.status.set("Mic off · edit or discard before discussing")
-            else:
+            elif not self.stale_decision(text, review):
                 self.send("Discuss", spoken=text)
 
     def manual_action(self, name, **args):
@@ -1451,7 +1475,7 @@ class Client:
             and self.lookup_window
             and self.lookup_window.winfo_exists()
         ):
-            if key in SEARCH_APPROVALS:
+            if text.casefold().strip(".!? ") in SEARCH_APPROVALS:
                 self.submit_lookup()
                 return
             self.lookup_window.destroy()

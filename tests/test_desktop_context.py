@@ -169,6 +169,7 @@ def test_desktop_draft_and_controls_retire_reviews_but_voice_can_approve(
         assert "Delete" in app.ask("Forget that note")
     tag = ui.listener.stop = Event()
     ui.mode.current(2)
+    ui.voice_event(tag, "onset", "")
     ui.voice_event(tag, "voice", "Yes, please.")
     app.wait(lambda: ui.status.get() == "Ready")
     assert "Deleted" in ui.reply and not app.calls
@@ -182,6 +183,7 @@ def test_desktop_reviewed_voice_reply_belongs_to_the_displayed_prompt(app):
     def dictate_yes():
         ui.mode.current(2)
         tag = ui.listener.stop = Event()
+        ui.voice_event(tag, "onset", "")
         ui.voice_event(tag, "voice", "Yes, please.")
 
     dictate_yes()
@@ -196,6 +198,58 @@ def test_desktop_reviewed_voice_reply_belongs_to_the_displayed_prompt(app):
     assert "Deleted" in ui.reply and not app.calls
 
 
+@pytest.mark.parametrize("onset", [False, True])
+def test_desktop_unmatched_speech_cannot_confirm_a_later_preview(app, onset):
+    ui = app.ui
+    ref = _deletion(app)
+    tag = ui.listener.stop = Event()
+    ui.mode.current(2)
+    if onset:
+        ui.voice_event(tag, "onset", "")
+        assert "Delete" in app.ask("Forget that note")
+    ui.voice_event(tag, "voice", "Yes.")
+    assert "review changed" in ui.status.get() and not ui.actions.pending
+    assert ui.service.read_memory(ref)["body"].strip() == "Keep this"
+    assert not app.calls
+
+
+@pytest.mark.parametrize("change", ["replace", "edit", "same"])
+def test_desktop_search_draft_only_approves_the_reviewed_topic(
+    app, monkeypatch, change
+):
+    ui = app.ui
+    monkeypatch.setattr(live.research, "available", lambda: True)
+    task = Mock()
+    monkeypatch.setattr(ui, "task", task)
+    ui.review_lookup("First topic")
+    submit_first = ui.submit_lookup
+    ui.mode.current(2)
+    ui.review.set(True)
+    tag = ui.listener.stop = Event()
+    ui.voice_event(tag, "onset", "")
+    ui.voice_event(tag, "voice", "Approve this search")
+    if change == "replace":
+        ui.review_lookup("Different topic")
+    elif change == "edit":
+        _lookup_entry(ui).insert("end", " with an edit")
+    ui.submit_heard()
+    submit_first()  # A delayed button event cannot reuse the closed preview.
+    assert not ui.lookup_window.winfo_exists()
+    if change == "same":
+        task.assert_called_once_with("research", "First topic")
+    else:
+        assert "review changed" in ui.status.get()
+        task.assert_not_called()
+
+
+def _lookup_entry(ui):
+    return next(
+        child
+        for child in ui.lookup_window.winfo_children()[0].winfo_children()
+        if child.winfo_class() == "TEntry"
+    )
+
+
 def test_desktop_menu_search_and_unavailable_tasks_do_not_reuse_approval(
     app, monkeypatch
 ):
@@ -207,11 +261,7 @@ def test_desktop_menu_search_and_unavailable_tasks_do_not_reuse_approval(
     ui.review_lookup("synthetic topic")
     assert not ui.actions.pending
     # A decision entered in the reviewed search box must stay local too.
-    entry = next(
-        child
-        for child in ui.lookup_window.winfo_children()[0].winfo_children()
-        if child.winfo_class() == "TEntry"
-    )
+    entry = _lookup_entry(ui)
     entry.delete(0, "end")
     entry.insert(0, "Please, cancel.")
     ui.submit_lookup()
