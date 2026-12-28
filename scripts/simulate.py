@@ -49,8 +49,15 @@ def evaluate(results):
     }
     tasks = Counter()
     friction = Counter()
+    request_counts = []
     for trial in results:
         label = trial["name"]
+        # A killed local worker may already have sent requests. Its missing
+        # report cannot establish zero usage. Offline scenarios send none.
+        unknown = label == "local" and trial["status"] == "failed"
+        request_counts.append(
+            trial.get("metrics", {}).get("provider_requests", None if unknown else 0)
+        )
         for name, contract in trial.get("contracts", {}).items():
             if contract["invalid_arguments"] in ("failed", "unavailable"):
                 coverage[name]["negative"] = ["contracts"]
@@ -98,9 +105,7 @@ def evaluate(results):
         else None,
         "registry": coverage,
         "missing_positive_or_negative": gaps,
-        "provider_requests": sum(
-            c.get("metrics", {}).get("provider_requests", 0) for c in results
-        ),
+        "provider_requests": None if None in request_counts else sum(request_counts),
         "paid_spend": 0,
         "unverified": [
             "physical audio and headset",

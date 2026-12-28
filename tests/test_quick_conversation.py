@@ -1,6 +1,7 @@
 """Model routing and simultaneous speech turns without network access."""
 
 import asyncio
+import json
 from threading import Event, Thread
 from unittest.mock import Mock, call
 
@@ -89,8 +90,9 @@ def test_aside_can_finish_while_main_is_running(monkeypatch):
     chat = PlanChat(Mock(), "account", "main", quick="quick")
     output = []
 
-    async def events(self, token, body):
-        if body["model"] == "main":
+    async def events(self, token, wire, before_send):
+        await before_send(None)
+        if json.loads(wire)["model"] == "main":
             started.set()
             while not release.is_set():
                 await asyncio.sleep(0.01)

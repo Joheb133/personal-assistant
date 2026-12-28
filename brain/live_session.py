@@ -5,6 +5,7 @@ import json
 import os
 import re
 from collections import deque
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from http.client import HTTPConnection
@@ -14,6 +15,14 @@ from typing import Literal
 from uuid import uuid4
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+
+from .provider_budget import (
+    MAX_FRAME_BYTES,
+    MAX_STREAM_BYTES,
+    BudgetError,
+    ProviderBudget,
+    encode,
+)
 
 LOCAL_TEXT_MODEL = "qwen3:8b"
 LOCAL_VISION_MODEL = "qwen3-vl:2b"
@@ -219,7 +228,7 @@ class Chat:
     def style(self, request):
         return response_style(request)
 
-    def stream(self, question, history, image, stopped, *, plan=None):
+    def stream(self, question, history, image, stopped, *, plan=None, reservation=None):
         style = self.style(plan.request if plan else question)
         if plan:
             style = plan.style if plan.override else style + " " + plan.style
@@ -234,7 +243,8 @@ class Chat:
                 )
             if plan.checks and len(history) >= 4 and plan.goal:
                 style += " If several steps have accumulated, briefly connect them before moving on. Avoid repeating a previous check."
-        chunks = self._stream(question, history, image, stopped, style)
+        options = {"reservation": reservation} if reservation is not None else {}
+        chunks = self._stream(question, history, image, stopped, style, **options)
         if plan:
             chunks = plan.filter(chunks)
         for chunk in chunks:
@@ -248,13 +258,17 @@ class LocalChat(Chat):
 
     thinking_limit = 2048
 
-    def __init__(self, model):
+    def __init__(self, model, *, budget=None, ensure_model=None):
         if "cloud" in model.casefold():
             raise ValueError("Select a local model.")
         self.model = model
         # Until the first normal request, only the bundled vision selection
         # is known to accept images. Discovery never probes Ollama.
         self.supports_images = model.casefold() == LOCAL_VISION_MODEL
+        self.ensure_model = ensure_model
+        self.budget = budget if budget is not None else ProviderBudget(plan=False)
+        if self.budget.plan:
+            raise BudgetError("invalid_limit")
 
     def _checked_connection(self, image=False):
         port = int(os.getenv("AI_TEACHER_OLLAMA_PORT", "11434"))
@@ -283,96 +297,115 @@ class LocalChat(Chat):
             conn.close()
             raise
 
-    def preload(self, stopped):
-        """One empty local request. The runtime expires this load automatically."""
+    @contextmanager
+    def _request(self, body, image, stopped, slot):
+        if self.ensure_model and not stopped.is_set():
+            self.ensure_model(self.model)
         if stopped.is_set():
-            return
-        conn, _ = self._checked_connection()
-        try:
-            if stopped.is_set():
-                return
-            conn.request(
-                "POST",
-                "/api/chat",
-                json.dumps(
-                    {
-                        "model": self.model,
-                        "messages": [],
-                        "stream": False,
-                        "keep_alive": "30s",
-                    }
-                ),
-            )
-            response = conn.getresponse()
-            if response.status != 200 or not json.load(response).get("done"):
-                raise ValueError("Local model could not start.")
-        finally:
-            conn.close()
-
-    def _stream(self, question, history, image, stopped, style):
-        messages = [
-            {
-                "role": "system",
-                "content": self.instructions + style,
-            }
-        ]
-        messages.extend(history)
-        user = {"role": "user", "content": question}
-        if image:
-            user["images"] = [base64.b64encode(image).decode("ascii")]
-        messages.append(user)
-        if stopped.is_set():
+            yield None, False
             return
         conn, thinking_only = self._checked_connection(bool(image))
         try:
+            # The installed 4B is Qwen3 Thinking. Forcing think=False would
+            # deliver its draft as speech. Keep that in message.thinking.
+            if thinking_only and body["stream"]:
+                body["think"] = True
+                body["options"]["num_predict"] = self.thinking_limit
+            wire = encode(body)
             if stopped.is_set():
+                yield None, False
                 return
-            # The installed 4B is Qwen3 Thinking. Forcing think=False makes
-            # Ollama deliver its draft as speech. Keep that in message.thinking
-            # and allow room for the actual answer before the generation limit.
-            conn.request(
-                "POST",
-                "/api/chat",
-                json.dumps(
-                    {
-                        "model": self.model,
-                        "messages": messages,
-                        "stream": True,
-                        "think": thinking_only,
-                        "keep_alive": "60s",
-                        "options": {
-                            "num_predict": self.thinking_limit if thinking_only else 512
-                        },
-                    }
-                ),
-            )
-            response = conn.getresponse()
-            if response.status != 200:
-                raise ValueError("Local model could not start.")
-            produced = False
-            for line in response:
-                if stopped.is_set():
-                    return
-                data = json.loads(line)
-                if "error" in data:
-                    raise ValueError("Local generation failed.")
-                part = data.get("message", {}).get("content", "")
-                if part:
-                    produced = produced or bool(part.strip())
-                    yield part
-                if data.get("done"):
-                    if thinking_only and data.get("done_reason") == "length":
-                        raise ValueError(
-                            "The local model ran out of space to answer. Try a shorter question."
-                        )
-                    if not produced:
-                        raise ValueError(
-                            "No answer from the local model. Try a shorter question."
-                        )
-                    return
-            raise ValueError("Local model stopped before finishing.")
+            self.budget.dispatch(slot, wire, image)
+            conn.request("POST", "/api/chat", wire)
+            yield conn.getresponse(), thinking_only
         finally:
             conn.close()
+
+    def preload(self, stopped, *, speculative=False):
+        """One empty local request. The runtime expires this load automatically."""
+        if stopped.is_set():
+            return
+        body = {
+            "model": self.model,
+            "messages": [],
+            "stream": False,
+            "keep_alive": "30s",
+        }
+        slot = (
+            self.budget.reserve_preload(stopped=stopped)
+            if speculative
+            else self.budget.reserve(stopped=stopped)
+        )
+        if slot is None:
+            return
+        with slot:
+            self.budget.check_context(encode(body))
+            with self._request(body, None, stopped, slot) as (response, _):
+                if response is None:
+                    return
+                if response.status != 200 or not json.load(response).get("done"):
+                    raise ValueError("Local model could not start.")
+
+    def prepare(self, question, history, image, style):
+        user = {"role": "user", "content": question}
+        if image:
+            if len(image) > MAX_FRAME_BYTES:
+                raise BudgetError("image_limit")
+            user["images"] = [base64.b64encode(image).decode("ascii")]
+        messages = [{"role": "system", "content": self.instructions + style}, user]
+        body = {
+            "model": self.model,
+            "messages": messages,
+            "stream": True,
+            "think": False,
+            "keep_alive": "60s",
+            "options": {"num_predict": 512},
+        }
+        messages[1:1] = self.budget.history(history, body, image)
+        return body
+
+    def _stream(self, question, history, image, stopped, style, *, reservation=None):
+        if stopped.is_set():
+            return
+        with reservation or self.budget.reserve(stopped=stopped) as slot:
+            body = self.prepare(question, history, image, style)
+            with self._request(body, image, stopped, slot) as (response, thinking_only):
+                if response is None:
+                    return
+                yield from self._read(response, stopped, thinking_only)
+
+    @staticmethod
+    def _read(response, stopped, thinking_only):
+        if response.status != 200:
+            raise ValueError("Local model could not start.")
+        produced = False
+        remaining = MAX_STREAM_BYTES
+        while not stopped.is_set():
+            line = response.readline(remaining + 1)
+            if stopped.is_set():
+                return
+            if not line:
+                raise ValueError("Local model stopped before finishing.")
+            remaining -= len(line)
+            if remaining < 0:
+                raise BudgetError("stream_limit")
+            data = json.loads(line)
+            if "error" in data:
+                raise ValueError("Local generation failed.")
+            part = data.get("message", {}).get("content", "")
+            if part:
+                produced = produced or bool(part.strip())
+                yield part
+            if data.get("done"):
+                if thinking_only and data.get("done_reason") == "length":
+                    raise ValueError(
+                        "The local model ran out of space to answer. Try a shorter question."
+                    )
+                if not produced:
+                    raise ValueError(
+                        "No answer from the local model. Try a shorter question."
+                    )
+                return
 
 
 class VoiceWarmup:
@@ -387,6 +420,8 @@ class VoiceWarmup:
         if enabled is None:
             enabled = os.getenv("AI_TEACHER_VOICE_WARMUP") == "1"
         if not enabled or not chat or monotonic() < self.next_load:
+            return False
+        if isinstance(chat, LocalChat) and chat.budget.remaining < 2:
             return False
         if self.worker and self.worker.is_alive():
             return False
@@ -406,7 +441,7 @@ class VoiceWarmup:
             if prepare and not stop.is_set():
                 prepare()
             if not stop.is_set():
-                chat.preload(stop)
+                chat.preload(stop, speculative=True)
         except Exception:  # noqa: BLE001 - foreground chat reports actionable errors
             return
 
