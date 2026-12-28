@@ -184,6 +184,18 @@ def _recall(eligible, prompt, source_ref):
     return [(r, "reference" if source_ref else "matching words") for _, r in hits]
 
 
+def _matches_source(entry, source_ref):
+    if source_ref is None or entry.source.ref == source_ref:
+        return True
+    # A reply about the selected source can live in the conversation. Goals,
+    # preferences and corrections remain specific to their own source.
+    return (
+        entry.kind == "exchange"
+        and entry.speaker in ("user", "assistant")
+        and any(s.ref == source_ref for s in entry.dependencies)
+    )
+
+
 def _checkpoints(scope, alternatives, records, task_ref, source_ref, now, idle_seconds):
     live = [
         s
@@ -266,9 +278,7 @@ def select_context(
             for entry in eligible:
                 if entry.kind != kind or (purpose == "resume" and entry.activation):
                     continue
-                if source_ref is not None and not any(
-                    s.ref == source_ref for s in (entry.source, *entry.dependencies)
-                ):
+                if not _matches_source(entry, source_ref):
                     continue
                 ranked.append((entry, "current task"))
                 if kind == "goal":
