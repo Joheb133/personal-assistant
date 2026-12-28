@@ -1,6 +1,8 @@
 """Disposable standalone adapters. No desktop, service or model is connected."""
 
 import json
+from asyncio import CancelledError as AsyncCancelledError
+from concurrent.futures import CancelledError as FutureCancelledError
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import date
@@ -568,6 +570,28 @@ def test_review_cannot_reenter_outlive_or_change_its_authority(event):
     assert attempts == ["denied"] and not b.valid() and not f.effects
 
 
+@pytest.mark.parametrize("event", ["stop", "timeout"])
+def test_review_does_not_open_if_the_last_permission_lookup_outlives_the_turn(event):
+    f = Fixture(permission(SAVE))
+    opened = []
+    turn = f.turn(batch(SAVE), review=opened.append)
+
+    def active():
+        # The approved call has left the queue. The broker still has to
+        # resolve its exact permission before displaying the preview.
+        if turn.ids and not turn.broker._pending:
+            if event == "stop":
+                f.stop = True
+            else:
+                f.now = turn.start + 30
+        return f.scope
+
+    f.active = active
+    result = turn.run()
+    assert not opened and not result.reviews and not result.outcomes
+    assert len(f.requests) == 1 and not f.effects and not result.answer
+
+
 def test_unknown_effect_never_retries_and_reconciliation_key_survives_reactivation():
     f = Fixture(permission(SAVE))
 
@@ -967,8 +991,16 @@ def test_explicit_adapter_cancellation_discards_partial_answer(reason):
     assert result.outcomes == ("unknown",) and not result.disclosed
 
 
-@pytest.mark.parametrize("reason", ["cancelled", "revoked"])
-def test_cancelled_acknowledgement_keeps_prior_verification_and_uncertainty(reason):
+@pytest.mark.parametrize(
+    "fault",
+    [
+        PilotError("cancelled"),
+        PilotError("revoked"),
+        AsyncCancelledError(),
+        FutureCancelledError(),
+    ],
+)
+def test_cancelled_acknowledgement_keeps_prior_verification_and_uncertainty(fault):
     second = replace(
         SAVE, call_id="next", arguments={**SAVE.arguments, "title": "Deck"}
     )
@@ -976,7 +1008,7 @@ def test_cancelled_acknowledgement_keeps_prior_verification_and_uncertainty(reas
 
     def cancel_second(stopped):
         if len(f.effects) == 2:
-            raise PilotError(reason)
+            raise fault
 
     f.during = cancel_second
     turn = f.turn(
@@ -992,14 +1024,34 @@ def test_cancelled_acknowledgement_keeps_prior_verification_and_uncertainty(reas
 
 
 @pytest.mark.parametrize("reuse", ["once", "turn"])
-def test_earlier_receipt_cannot_authorise_a_later_draft_claim(reuse):
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "I saved Deck.",
+        "Deck is saved.",
+        "I have now saved Deck.",
+        "Task saved.",
+        "Both tasks were saved.",
+        "Done, saved both.",
+        "Task save verified.",
+        "Deck has been **scheduled**.",
+        "The task was just added.",
+        "I went ahead and saved Deck.",
+        "I have gone ahead and scheduled Deck for tomorrow.",
+        "Deck’s saved for tomorrow.",
+        "This time I did save Deck.",
+        "I’ve put Deck on your task list.",
+        "Nothing was saved.",
+    ],
+)
+def test_earlier_receipt_cannot_authorise_a_later_draft_claim(reuse, claim):
     second = replace(
         SAVE, call_id="next", arguments={**SAVE.arguments, "title": "Deck"}
     )
     f = Fixture(permission(SAVE, reuse=reuse), permission(second))
     result = f.turn(
         batch(SAVE, text="Here is the draft."),
-        batch(second, text="I saved Deck."),
+        batch(second, text=claim),
         review=lambda p: Decision(p.token, "yes" if p.title == "Hull" else "skip"),
     ).run()
     assert result.answer == "Here is the draft."
@@ -1010,15 +1062,73 @@ def test_earlier_receipt_cannot_authorise_a_later_draft_claim(reuse):
     )
 
 
-def test_verified_write_cannot_authorise_a_different_final_completion_claim():
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "I saved Deck.",
+        "Deck is saved.",
+        "I've now saved Deck.",
+        "Task saved.",
+        "Nothing was saved.",
+        "Nothing has been saved.",
+        "I went ahead and saved Deck.",
+        "I’ve put Deck on your task list.",
+        "This time I did save Deck.",
+        "Deck’s saved for tomorrow.",
+    ],
+)
+def test_verified_write_cannot_authorise_a_different_final_completion_claim(claim):
     f = Fixture(permission(SAVE))
     result = f.turn(
         batch(SAVE, text="Here is the draft."),
-        Reply("I saved Deck."),
+        Reply(claim),
         review=lambda p: Decision(p.token, "yes"),
     ).run()
     assert result.reason == "unverified_claim" and result.answer == "Here is the draft."
     assert result.outcomes == ("verified",) and len(f.effects) == 1
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "I went ahead and saved Hull.",
+        "I’ve put Hull on your task list.",
+        "This time I did save Hull.",
+        "Hull’s saved for tomorrow.",
+        "All done!",
+    ],
+)
+def test_skip_on_the_first_proposal_cannot_return_a_speculative_receipt(claim):
+    f = Fixture(permission(SAVE))
+    result = f.turn(
+        batch(SAVE, text=claim), review=lambda p: Decision(p.token, "skip")
+    ).run()
+    assert not result.answer and result.outcomes == ("denied",)
+    assert len(f.requests) == result.reviews == 1 and not f.effects
+
+
+def test_second_preview_cannot_replace_the_first_draft_before_review():
+    second = replace(
+        SAVE, call_id="next", arguments={**SAVE.arguments, "title": "Deck"}
+    )
+    f = Fixture(permission(SAVE, reuse="turn"), permission(second))
+    result = f.turn(
+        batch(SAVE, text="Here is the draft."),
+        batch(second, text="That takes care of both."),
+        review=lambda p: Decision(p.token, "yes" if p.title == "Hull" else "skip"),
+    ).run()
+    assert result.answer == "Here is the draft."
+    assert result.outcomes == ("verified", "denied")
+
+
+@pytest.mark.parametrize(
+    "answer",
+    ["I found a saved note about the keel.", "Here is an example of added stability."],
+)
+def test_discussion_of_existing_information_is_not_an_action_report(answer):
+    f = Fixture(permission())
+    result = f.turn(batch(SEARCH), Reply(answer)).run()
+    assert result.answer == answer and result.outcomes == ("ok",)
 
 
 @pytest.mark.parametrize("event", ["stop", "withdraw"])
@@ -1117,3 +1227,388 @@ def test_approval_deadline_applies_to_submission_not_receipt_delivery():
         "status": "verified",
         "evidence": {"status": "verified"},
     }
+
+
+@pytest.mark.parametrize("event", ["stop", "withdraw", "lock", "timeout"])
+def test_last_provider_poll_catches_changes_during_account_lookup(event, monkeypatch):
+    f = Fixture(permission())
+    f.row["title"] = PRIVATE
+    recipient = f.recipient
+    polls = []
+
+    def account(self):
+        if event == "stop":
+            self.stop = True
+        elif event == "withdraw":
+            self.grant = None
+        elif event == "lock":
+            self.scope = None
+        else:
+            self.now = 31
+        return recipient
+
+    def send(request, stopped):
+        if not f.requests:
+            f.requests.append(request)
+            return batch(SEARCH)
+        assert PRIVATE in compact(request.items)
+        monkeypatch.setattr(Fixture, "recipient", property(account), raising=False)
+        polls.append(stopped())
+        if polls[-1]:
+            raise PilotError("cancelled")
+        f.requests.append(request)
+        return Reply("Too late.")
+
+    f.complete = send
+    result = f.turn().run()
+    assert polls == [True] and len(f.requests) == 1
+    assert not result.answer and not result.disclosed
+
+
+@pytest.mark.parametrize("event", ["stop", "withdraw", "account", "timeout"])
+def test_final_write_poll_rechecks_after_scope_lookup(event):
+    f = Fixture(permission(SAVE))
+    polls = []
+
+    def delayed_scope():
+        if event == "stop":
+            f.stop = True
+        elif event == "withdraw":
+            f.grant = None
+        elif event == "account":
+            f.recipient = "model/other"
+        else:
+            f.now = 31
+        return f.scope
+
+    def persist(scope, action, projection, args, fields, stopped):
+        f.now = 30.99
+        f.active = delayed_scope
+        polls.append(stopped())
+        if polls[-1]:
+            raise PilotError("cancelled")
+        return Fixture.invoke(f, scope, action, projection, args, fields, stopped)
+
+    f.invoke = persist
+    result = f.turn(batch(SAVE), review=lambda p: Decision(p.token, "yes")).run()
+    assert polls == [True] and not f.effects and len(f.requests) == 1
+    assert result.outcomes == ("unknown",) and not result.answer
+
+
+@pytest.mark.parametrize(
+    "fault", [PilotError("revoked"), AsyncCancelledError(), FutureCancelledError()]
+)
+@pytest.mark.parametrize("stage", ["read", "review", "provider"])
+def test_cancellation_suppresses_the_draft_at_every_boundary(stage, fault):
+    def cancel(*args):
+        raise fault
+
+    call = SAVE if stage == "review" else SEARCH
+    f = Fixture(permission(call))
+    if stage == "read":
+        f.during = cancel
+    turn = f.turn(batch(call, text=PRIVATE), cancel, review=cancel)
+    result = turn.run()
+    assert result.status == "cancelled" and not result.answer and not result.disclosed
+    assert len(f.requests) == 1 + (stage == "provider")
+    assert not turn.partial and not turn.continuation and not turn.broker.valid()
+
+
+@pytest.mark.parametrize("fault", [AsyncCancelledError(), FutureCancelledError()])
+def test_cancelled_adapter_cannot_dispatch_again_without_a_turn(fault):
+    second = replace(
+        SAVE, call_id="next", arguments={**SAVE.arguments, "title": "Deck"}
+    )
+    f = Fixture(permission(SAVE), permission(second))
+
+    def cancel(stopped):
+        raise fault
+
+    f.during = cancel
+    broker = f.broker(lambda p: Decision(p.token, "yes"))
+    assert broker.dispatch(SAVE, running).status == "unknown"
+    assert broker.dispatch(second, running).status == "denied"
+    assert len(f.effects) == 1 and not broker.valid()
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        Reply("\ud800"),
+        Reply(calls=(replace(SAVE, call_id=[]),)),
+        Reply(calls=(SEARCH,), replay=(None,)),
+        None,
+    ],
+)
+def test_invalid_continuation_does_not_lose_a_verified_save(reply):
+    f = Fixture(permission(SAVE))
+    result = f.turn(
+        batch(SAVE, text="Here is the draft."),
+        reply,
+        review=lambda p: Decision(p.token, "yes"),
+    ).run()
+    assert result.status == "failed" and result.answer == "Here is the draft."
+    assert result.outcomes == ("verified",) and len(f.effects) == 1
+
+
+@pytest.mark.parametrize("depth", [1, 550])
+def test_nested_arguments_cannot_erase_a_prior_receipt_or_start_a_batch(depth):
+    query = "sail"
+    for _ in range(depth):
+        query = [query]
+    malformed = replace(SEARCH, arguments={"query": query})
+    f = Fixture(permission(SAVE, reuse="turn"), permission(SEARCH), permission(RECENT))
+    result = f.turn(
+        batch(SAVE, text="Here is the draft."),
+        batch(RECENT, malformed),
+        review=lambda p: Decision(p.token, "yes"),
+    ).run()
+    assert result.outcomes == ("verified",) and len(f.effects) == 1
+    assert result.reason == "invalid_calls" and result.answer == "Here is the draft."
+    assert len(f.requests) == 2
+
+
+@pytest.mark.parametrize("change", ["arguments", "output", "schema"])
+def test_malformed_pending_input_cannot_erase_a_prior_receipt(change):
+    search = replace(SEARCH, arguments=SEARCH.arguments.copy())
+    f = Fixture(permission(SAVE, reuse="turn"), permission(search))
+    turn = f.turn(
+        batch(SAVE, text="Here is the draft."),
+        batch(search),
+        review=lambda p: Decision(p.token, "yes"),
+    )
+
+    def drive(turn):
+        turn.execute(turn.next_reply().calls[0])
+        call = turn.next_reply().calls[0]
+        if change == "arguments":
+            call.arguments["query"] = float("nan")
+        turn.execute(call)
+        if change == "output":
+            turn.continuation[-1]["output"] = None
+        if change == "schema":
+            turn.tools[0]["parameters"]["additionalProperties"] = float("nan")
+        turn.next_reply()
+
+    result = turn.run(drive)
+    assert result.outcomes[0] == "verified" and len(f.requests) == 2
+    assert result.status == "failed" and result.answer == "Here is the draft."
+    assert len(f.effects) == (1 if change == "arguments" else 2)
+
+
+@pytest.mark.parametrize("query", ["🛶" * 2048, {"title": "Hull"}, True])
+def test_invalid_argument_shape_or_size_blocks_review_of_the_whole_batch(query):
+    f = Fixture(permission(SAVE), permission(SEARCH))
+    invalid = replace(SEARCH, arguments={"query": query})
+    result = f.turn(
+        batch(SAVE, invalid), review=lambda p: Decision(p.token, "yes")
+    ).run()
+    assert result.reason == "invalid_calls" and not result.reviews
+    assert len(f.requests) == 1 and not f.effects
+    direct = Fixture(permission(SEARCH))
+    assert direct.broker().dispatch(invalid, running).status == "invalid"
+    assert not direct.effects
+
+
+@pytest.mark.parametrize("field", ["strict", "additionalProperties", "minLength"])
+def test_schema_comparison_distinguishes_boolean_and_numeric_values(field):
+    f = Fixture(permission())
+    turn = f.turn(Reply("Unreachable."))
+    schema = turn.tools[0]
+    if field == "strict":
+        schema["strict"] = 1
+    elif field == "additionalProperties":
+        schema["parameters"]["additionalProperties"] = 0
+    else:
+        schema["parameters"]["properties"]["query"]["minLength"] = True
+    assert turn.tools == turn.broker.catalogue()  # Python aliases True and 1.
+    assert compact(turn.tools) != compact(turn.broker.catalogue())
+    result = turn.run()
+    assert not f.requests and not result.answer and not f.effects
+
+
+@pytest.mark.parametrize("stage", ["send", "write"])
+def test_withdrawal_during_last_stop_callback_prevents_use(stage):
+    f = Fixture(permission(), permission(SAVE))
+    f.row["title"] = PRIVATE
+    paused, resume = Event(), Event()
+    polls = []
+    armed = False
+
+    def cancelled():
+        if armed:
+            polls.append(True)
+            if len(polls) == 2:
+                paused.set()
+                assert resume.wait(5)
+        return f.stop
+
+    def last_poll(stopped):
+        nonlocal armed
+        armed = True
+        try:
+            if stopped():
+                raise PilotError("cancelled")
+        finally:
+            armed = False
+
+    def complete(request, stopped):
+        if not f.requests:
+            f.requests.append(request)
+            return batch(SEARCH if stage == "send" else SAVE)
+        last_poll(stopped)
+        f.requests.append(request)
+        return Reply("Late answer.")
+
+    def invoke(scope, action, projection, args, fields, stopped):
+        if projection.review:
+            last_poll(stopped)
+        return Fixture.invoke(f, scope, action, projection, args, fields, stopped)
+
+    f.complete = complete
+    f.invoke = invoke
+    turn = f.turn(review=lambda p: Decision(p.token, "yes"))
+    turn.cancelled = cancelled
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(turn.run)
+        try:
+            assert paused.wait(2)
+            f.grant = None
+            turn.broker.revoke()
+            assert not turn.prompt and not turn.continuation
+        finally:
+            resume.set()
+        result = future.result(timeout=2)
+    assert len(f.requests) == 1 and len(f.effects) == (stage == "send")
+    assert PRIVATE not in compact(f.requests[0].items)
+    assert result.status == "cancelled" and not result.answer
+    assert result.outcomes == (("ok",) if stage == "send" else ("unknown",))
+
+
+@pytest.mark.parametrize("stage", ["approval", "read", "delivery"])
+@pytest.mark.parametrize("event", ["timeout", "stop", "withdraw"])
+def test_active_timeout_alone_preserves_prior_draft_and_receipt(stage, event):
+    deck = replace(SAVE, call_id="deck", arguments={**SAVE.arguments, "title": "Deck"})
+    f = Fixture(permission(SAVE, reuse="turn"), permission(deck), permission(SEARCH))
+    second = {
+        "approval": batch(deck),
+        "read": batch(SEARCH),
+        "delivery": Reply("Late."),
+    }[stage]
+    turn = f.turn(
+        batch(SAVE, text="Here is the draft."),
+        second,
+        review=lambda p: Decision(p.token, "yes"),
+    )
+    visits = 0
+
+    def active():
+        nonlocal visits
+        if turn.finished:
+            visits += 1
+        if visits == 2 or (len(turn.ids) == 2 and not turn.broker._pending):
+            f.now = turn.start + 31
+            if event == "stop":
+                f.stop = True
+            elif event == "withdraw":
+                f.grant = None
+                turn.broker.revoke()
+        return f.scope
+
+    f.active = active
+    result = turn.run()
+    assert f.now == turn.start + 31 and len(f.requests) == 2
+    assert result.outcomes == ("verified",) and result.reviews == len(f.effects) == 1
+    if event == "timeout":
+        assert (result.status, result.reason) == ("limited", "timeout")
+        assert result.answer == "Here is the draft."
+    else:
+        assert result.status == "cancelled" and not result.answer
+
+
+def test_short_grant_expires_during_the_final_cancellation_check():
+    f = Fixture(permission())
+    f.grant = ClientGrant(
+        scope=f.scope, expires=10, permissions=(permission(),), prompt=PROMPT
+    )
+    polls = []
+
+    def cancelled():
+        polls.append(True)
+        if len(polls) == 2:
+            f.now = f.grant.expires
+        return False
+
+    def send(request, stopped):
+        turn.cancelled = cancelled
+        if stopped():
+            raise PilotError("cancelled")
+        f.requests.append(request)
+        return Reply("Too late.")
+
+    f.complete = send
+    turn = f.turn()
+    result = turn.run()
+    assert f.now == 10 and not f.requests
+    assert result.status == "cancelled" and not result.answer
+
+
+def test_last_clock_sample_cannot_start_a_late_review_or_write():
+    def trial(late_at):
+        f = Fixture(permission(SAVE))
+        samples = 0
+        starts = []
+
+        def clock():
+            nonlocal samples
+            samples += 1
+            if samples == late_at:
+                f.now = turn.start + 30
+            return f.now
+
+        def review(preview):
+            starts.append(f.now - turn.start - turn.broker.review_seconds)
+            return Decision(preview.token, "yes")
+
+        def persist(scope, action, projection, args, fields, stopped):
+            if stopped():
+                raise PilotError("cancelled")
+            starts.append(f.now - turn.start - turn.broker.review_seconds)
+            return Fixture.invoke(f, scope, action, projection, args, fields, stopped)
+
+        f.invoke = persist
+        turn = f.turn(batch(SAVE), Reply("The hull needs two folds."), review=review)
+        turn.broker.clock = clock
+        result = turn.run()
+        if late_at is None:
+            assert starts == [0, 0] and result.outcomes == ("verified",)
+        assert all(elapsed < 30 for elapsed in starts), late_at
+        return samples
+
+    for late_at in range(1, trial(None) + 1):
+        trial(late_at)
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "I went ahead and saved Deck.",
+        "I went ahead and added Deck.",
+        "Deck’s saved for tomorrow.",
+        "This time I did save Deck.",
+        "I’ve put Deck on your task list.",
+        "I have gone ahead and scheduled Deck for tomorrow.",
+    ],
+)
+def test_direct_or_read_only_claim_cannot_precede_a_skipped_write(claim):
+    direct = Fixture()
+    result = direct.turn(Reply(claim)).run()
+    assert result.reason == "unverified_claim" and not result.answer
+    f = Fixture(permission(reuse="turn"), permission(SAVE))
+    result = f.turn(
+        batch(SEARCH, text=claim),
+        batch(SAVE, text="The independent draft."),
+        review=lambda p: Decision(p.token, "skip"),
+    ).run()
+    assert result.outcomes == ("ok", "denied") and len(f.effects) == 1
+    assert result.answer == "The independent draft." and len(f.requests) == 2

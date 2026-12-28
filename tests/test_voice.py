@@ -185,6 +185,22 @@ def test_capture_gap_retires_a_decode_still_running(monkeypatch):
     assert finished.wait(2) and "voice" not in events
 
 
+@pytest.mark.parametrize("loss", ["input_overflow", "input_underflow", "queue"])
+def test_silent_block_marks_the_gap_but_does_not_taint_the_next_turn(loss):
+    mic = voice.MicBuffer()
+    if loss == "queue":
+        mic.receive(b"A" * 640, 320, None, None)
+        mic.receive(bytes(640), 320, None, None)
+        for _ in range(24):
+            mic.receive(b"B" * 640, 320, None, None)
+    else:
+        mic.receive(bytes(640), 320, None, SimpleNamespace(**{loss: True}))
+        mic.receive(b"B" * 640, 320, None, None)
+    stream = voice.input_blocks(mic, 1, Event(), Mock())
+    assert next(stream).captured_at == float("-inf")
+    assert next(stream).captured_at > float("-inf")
+
+
 def test_read_overflow_before_silence_still_invalidates_the_recording():
     # Some inputs report the overrun on a block they cannot deliver.
     mic = Mock()

@@ -919,12 +919,15 @@ class MicBuffer:
             ) from None
         # A gap may hide the start of continuous speech. Carry it past the
         # pre-roll until the signal breaks or the stream is cleared.
-        if block.sequence != self._expected or block.captured_at == _UNKNOWN_START:
-            self._lost = True
-        elif self._lost and not any(block):
-            self._lost = False
-        if self._lost:
+        if (
+            self._lost
+            or block.sequence != self._expected
+            or block.captured_at == _UNKNOWN_START
+        ):
             block.captured_at = _UNKNOWN_START
+            # A silent block still marks the gap for the current endpoint,
+            # but a new recording can start cleanly after that silence.
+            self._lost = any(block)
         self._expected = block.sequence + 1
         return block, False
 

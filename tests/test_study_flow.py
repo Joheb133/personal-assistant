@@ -137,6 +137,8 @@ def test_study_microphone_packets_belong_to_one_listen_and_utterance(
         current = sent[-1]
         assert current["commandId"] == 4 and current["utterance"] != first["utterance"]
         send("cancel", tasks=True, commandId=2)  # A late control from the old listener.
+        host.dispatch({**delayed, "key": "failed"})
+        assert not listener.stop.is_set() and sent[-1] == current
         host.dispatch(packet("decoding"))
         assert sent[-1]["utterance"] == current["utterance"]
         answer = packet("voice", "Explain this.")
@@ -149,6 +151,74 @@ def test_study_microphone_packets_belong_to_one_listen_and_utterance(
         after = len(sent)
         host.dispatch(answer)
         assert len(sent) == after
+    generate.assert_not_called()
+
+
+def test_study_bookmark_drops_words_but_reports_followups_and_timeout(
+    lesson, monkeypatch
+):
+    from unittest.mock import Mock
+
+    from brain import voice
+
+    host, send, sent, generate = lesson
+    listener = host.listener
+    tag = listener.stop = Event()
+    host.preload = False
+    monkeypatch.setattr(voice, "FOLLOW_SECONDS", 1)
+    monkeypatch.setattr(voice, "likely_speech", lambda _: True)
+    monkeypatch.setattr("webrtcvad.Vad.is_speech", lambda _, b, rate: bool(b[0]))
+    monkeypatch.setattr(
+        listener.engine, "words", Mock(side_effect=["Expired.", "Fresh."])
+    )
+    detector = Mock()
+    detector.predict.return_value = {"wake": 1.0}
+    with (
+        patch.object(listener, "start"),
+        patch.object(host.speaker, "wake_cue"),
+        patch("brain.voice.time") as capture,
+    ):
+        send("mic_mode", mode="conversation", commandId=1)
+        capture.monotonic.return_value = host.command_at + 1
+
+        def drain():
+            while not host.queue.empty():
+                host.dispatch(host.queue.get_nowait())
+
+        def blocks():
+            yield from [b"W" * 640] * 4
+            drain()
+            onset = sent[-1]
+            assert onset["key"] == "onset"
+            yield from [b"A" * 640] * 12 + [bytes(640)] * 45
+            # Both the obsolete words and the current listener's follow-up
+            # status are now queued behind a separate panel command.
+            send("bookmark", label="Marked", commandId=2)
+            drain()
+            follow = sent[-1]
+            assert follow["key"] == "ready" and follow["text"] == "follow"
+            assert follow["stateOnly"] and follow["listenerId"] == 1
+            assert follow["signalId"] > onset["signalId"]
+            assert not host.active_utterance and "Expired." not in str(sent)
+            capture.monotonic.return_value = host.command_at + 2
+            yield from [b"A" * 640] * 12 + [bytes(640)] * 45
+            drain()
+            assert any(m.get("key") == "voice" and m["text"] == "Fresh." for m in sent)
+            yield from [bytes(640)] * 50
+            send("bookmark", label="Again", commandId=3)
+            drain()
+            end = sent[-1]
+            assert end["key"] == "ready" and end["text"] == "conversation"
+            assert end["stateOnly"] and end["listenerId"] == 1
+            assert end["signalId"] > follow["signalId"]
+
+        listener.consume(
+            "conversation",
+            blocks(),
+            lambda k, v="": listener.emit(tag, k, v),
+            detector,
+            tag,
+        )
     generate.assert_not_called()
 
 
@@ -231,6 +301,113 @@ def test_study_capture_gap_ends_single_dictation_without_forwarding(lesson):
     assert len(sent) == before + 1 and sent[-1]["key"] == "failed"
     assert sent[-1]["utterance"] == 0 and sent[-1]["mode"] == "off"
     assert "stale audio" not in str(sent)
+    generate.assert_not_called()
+
+
+def test_study_listener_timeout_after_bookmark_turns_off_mic_and_voice_help(
+    lesson, monkeypatch
+):
+    import sys
+    from contextlib import contextmanager
+    from time import sleep
+    from types import SimpleNamespace
+
+    import webrtcvad
+
+    from brain import voice
+
+    host, send, sent, generate = lesson
+    host.preload = False
+    closed = Event()
+
+    @contextmanager
+    def stream(callback, **kwargs):
+        sleep(0.05)  # Keep the first 20 ms block after the command on Windows.
+        for _ in range(12):
+            callback(b"A" * 640, 320, None, None)
+        try:
+            yield SimpleNamespace(active=True)
+        except TimeoutError:
+            closed.set()
+            raise
+
+    monkeypatch.setitem(
+        sys.modules, "sounddevice", SimpleNamespace(RawInputStream=stream)
+    )
+    monkeypatch.setitem(
+        sys.modules, "faster_whisper.vad", SimpleNamespace(get_vad_model=lambda: None)
+    )
+    monkeypatch.setattr(
+        voice, "preferences", lambda: {"input": "test", "channel": "Auto"}
+    )
+    monkeypatch.setattr(voice, "resolve", lambda *args: (1, 1, "Synthetic"))
+    monkeypatch.setattr(webrtcvad.Vad, "is_speech", lambda *args: True)
+    monkeypatch.setattr(voice, "likely_speech", lambda frames: True)
+    monkeypatch.setattr(host.listener, "engine", SimpleNamespace(prepare=lambda: None))
+    send("mic_mode", mode="chat", commandId=1)
+    try:
+        while True:
+            event = host.queue.get(timeout=4)
+            host.dispatch(event)
+            if event["key"] == "onset":
+                assert sent[-1]["key"] == "onset"
+                send("bookmark", label="Marked", commandId=2)
+            if event["key"] == "failed":
+                break
+        assert closed.is_set() and host.command_id == 2 and event["commandId"] == 1
+        assert host.mic_mode == "off" and host.listener.stop.is_set()
+        assert sent[-1]["mode"] == "off" and sent[-1]["listenerId"] == 1
+        assert sent[-1]["commandId"] == 1 and sent[-1]["stateOnly"]
+        send("ask", epoch=0, question="What can you do?", commandId=3)
+        assert "Bookmark this part" in sent[-1]["text"]
+        assert "Type or say" not in sent[-1]["text"]
+        generate.assert_not_called()
+    finally:
+        host.listener.cancel()
+
+
+@pytest.mark.parametrize("key", ["voice", "failed"])
+def test_study_bookmark_ends_single_dictation_and_rejects_late_result(lesson, key):
+    host, send, sent, generate = lesson
+    host.preload = False
+    with patch.object(host.listener, "start"):
+        send("dictate", commandId=1)
+    tag = host.listener.stop = Event()
+    host.listener.emit(tag, "onset", "")
+    host.dispatch(host.queue.get_nowait())
+    host.listener.emit(tag, key, "Save a note: expired")
+    send("bookmark", label="Marked", commandId=2)
+    before = len(sent)
+    host.dispatch(host.queue.get_nowait())
+    assert tag.is_set() and host.mic_mode == "off"
+    assert host.command_id == 2 and len(sent) == before
+    assert "expired" not in str(sent)
+    generate.assert_not_called()
+
+
+def test_study_interrupted_speech_cannot_cross_a_bookmark_or_new_review(
+    lesson, interrupted_confirmation
+):
+    host, send, sent, generate = lesson
+    host.preload = False
+    with patch.object(host.listener, "start"):
+        send("mic_mode", mode="chat", commandId=1)
+    events = interrupted_confirmation(host.listener)
+    assert "empty" in events and "voice" not in events
+    while not host.queue.empty():
+        event = host.queue.get_nowait()
+        host.dispatch(event)
+        if event["key"] == "onset":
+            send("bookmark", label="Marked", commandId=2)
+            ref = _delete_prompt(host, send, sent)
+    assert host.mic_mode == "chat" and not host.listener.stop.is_set()
+    assert host.actions.pending and host.displayed_review
+    # Even a later device failure while idle can only turn off this listener.
+    host.listener.emit(host.listener.stop, "failed", "Unavailable")
+    host.dispatch(host.queue.get_nowait())
+    assert host.mic_mode == "off" and sent[-1]["stateOnly"]
+    assert host.actions.pending and host.displayed_review
+    assert host.lib.read_memory(ref)["body"].strip() == "Keep this"
     generate.assert_not_called()
 
 
@@ -412,6 +589,25 @@ def test_study_buffered_audio_requires_display_before_capture(lesson, captured_y
         assert "No pending action" in sent[-1]["text"]
         assert host.lib.read_memory(ref)["body"].strip() == "Keep this"
     assert not host.actions.pending
+    generate.assert_not_called()
+
+
+def test_study_lost_correction_cannot_authorise_deletion(
+    lesson, interrupted_confirmation
+):
+    host, send, sent, generate = lesson
+    host.mic_mode = "chat"
+    host.preload = False
+    ref = _delete_prompt(host, send, sent)
+    events = interrupted_confirmation(host.listener)
+    while not host.queue.empty():
+        host.dispatch(host.queue.get_nowait())
+    assert "voice" not in events and "empty" in events
+    mic = [m for m in sent if m.get("op") == "mic" and m["key"] != "level"]
+    assert not any(m["key"] == "voice" for m in mic)
+    assert mic[-1]["key"] == "ready" and mic[-1]["mode"] == "chat"
+    assert not host.actions.pending
+    assert host.lib.read_memory(ref)["body"].strip() == "Keep this"
     generate.assert_not_called()
 
 
