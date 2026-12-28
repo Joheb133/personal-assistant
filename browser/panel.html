@@ -27,7 +27,7 @@
       <div id="signal"></div>
       <div id="invite" hidden>
         <p>
-          Follow only this source. Save your place, topic hints and discussion
+          Follow only this source. Save your place, short topic summaries and discussion
           excerpts locally. Following stops when you hide this tab.
         </p>
         <label class="video"
@@ -65,6 +65,11 @@
         <div id="earlier" hidden>
           <span id="last"></span> <button id="resume">Return there</button>
         </div>
+        <details id="lessonTopics" class="card" hidden>
+          <summary id="topicTitle">Lesson summary</summary>
+          <p id="topicDetails"></p>
+          <small>Summarised locally. Replay or revisit the source to check exact wording.</small>
+        </details>
         <div class="card" id="detour" hidden>
           <strong id="detourTitle"></strong>
           <p id="detourQuestion"></p>

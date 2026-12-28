@@ -24,6 +24,8 @@ For authorised human recordings, supply `--real-voice --fixtures directory` with
 
 ## Optional model trials
 
+The [five-hour lesson replay](STUDY.md#reproduce-the-checks) runs offline by default. Its separate `--plan` option measures two signed-in answers after a restart and rewind with the transcript archive off.
+
 The [v4 agent pilot](research/pilot.md#reproduction) has its own disposable runner. Run `.\.venv\Scripts\python.exe -m scripts.agent_pilot` for all 25 offline cases. It uses no account or personal vault. The signed-in comparison and virtual speech timing are separate trials. The modes below describe the original simulation launcher.
 
 The default assistant follows its real action paths with deterministic recorded-style replies at the provider boundary. Private actor scripts and expected facts stay outside the assistant's prompts. Automated checks examine actual notes, tool results, permissions, playback, preferences and indexes. A scripted success does not establish a model's factual accuracy.

@@ -2,6 +2,8 @@
 
 Capturing a new idea, problem or project queues an experiment to try. The default worker uses a short template for the type of note. A local Ollama model can instead propose an experiment and a way to evaluate it. Both paths save a separate assistant suggestion with a reference to the source revision. Retrieve results with `recall(kind="suggestion")`.
 
+When a [Study Along video](STUDY.md#resume-a-lesson) ends with saved topics, a `topics` job can combine related summaries in the same played interval. It uses no model and edits only the completed activity's topic section and metadata. Opening the lesson again invalidates the old job. Forgetting the lesson withdraws pending and running jobs. The summaries are available even if the worker never starts.
+
 The worker runs separately from T3. It has no automatic startup, paid provider or outbound delivery. It processes suggestions while the machine is awake. It does not record audio or inspect screen content.
 
 ## Running and controlling jobs
@@ -19,7 +21,7 @@ On Windows, automatic processing checks time since keyboard or mouse input, phys
 
 The sibling `<db filename>.jobs.sqlite` stores references, revisions and operational state separately from disposable indexes. Repeated submission of the same operation, model name and source revision is idempotent. Daily limits count starts in UTC, including interruptions. After a process crash the next worker can reclaim the job after a five-minute lease. Errors stop after three attempts. Jobs made obsolete by edits or forgetting cannot publish the stale suggestion. The memory service checks the revision again at publication. The queue retains job IDs, references and error class names but no source text or generated replies.
 
-The worker uses its own daily counter. A lower [launch limit](LIVE.md#request-limits) on model requests makes only templates eligible once that many daily starts have occurred, including template starts. Model jobs stay queued. An oversized model request fails with `context_limit` before dispatch. The worker skips retries of that unchanged input and leaves the original note intact.
+The worker uses its own daily counter. A lower [launch limit](LIVE.md#request-limits) on model requests keeps only templates and lesson topic jobs eligible once that many daily starts have occurred, including template starts. Model jobs stay queued. An oversized model request fails with `context_limit` before dispatch. The worker skips retries of that unchanged input and leaves the original note intact.
 
 ## Optional model
 

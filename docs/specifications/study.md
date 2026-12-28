@@ -25,6 +25,14 @@ Use inexpensive signals first. Discard silence, duplicates and irrelevant transi
 4. **Support reading.** For a wiki article, use the page identity, revision when available, heading, section anchor and selected passage. Prefer accessible text over screenshots. Save the last meaningful location and discussion. A linked article is a separate source. Do not collect general browsing history.
 5. **Support natural controls.** Route requests to pause, resume, bookmark, seek to a previous explanation, discuss or practise through the appropriate adapter. Verify the resulting position. If the adapter cannot control playback, say so and keep discussion available.
 
+### Topic summaries
+
+Keep bounded local summaries in the activity checkpoint. Label captions, transcribed course audio and article sections separately. Retain the source identity, revision and locator. Distinguish summaries from current observations, the learner's question and previous explanations. A summary can support a qualified paraphrase. Request a replay or the current passage for exact wording.
+
+Require actual playback before saving a video topic. Split on gaps, speaker changes and chapter boundaries. Preserve independently timed details so a rewind can cut through a topic. For ordinary questions, select up to three summaries from the current played interval at or before the cursor. An explicitly open question can carry its own earlier context. Keep the replay target available after a rewind. For articles, require a matching section and verified revision. Exclude highlighted selections and pasted transcripts from summaries.
+
+Following quietly and combining topics must work offline. The lesson remains usable before the [idle job](../WORKER.md) runs. Recheck the completed activity revision and job lease before publication. A retry, foreground interruption, new session or deletion must never restore superseded material.
+
 ## 2.13 Returning to a question or idea
 
 Save one candidate question per source at submission so an interrupted answer cannot lose it. An explicit open question takes precedence over later discussion. Keep learner words, assistant explanations and assessed practice distinct. Track deliberate returns within 30 seconds, dismissals and skips. Never infer confusion from playback.

@@ -10,7 +10,7 @@ from typing import Literal
 from urllib.parse import quote
 from uuid import uuid4
 
-from . import retrieval, weekly, worker
+from . import retrieval, study_topics, weekly, worker
 from .library import SCHEMA, Library, digest, inside, write_markdown
 from .models import Id, now
 from .service import BrainService
@@ -83,12 +83,14 @@ def _return_point(state):
     if not point or point["status"] not in ("candidate", "open"):
         return None
     revised = bool(
-        point.get("unverified")
-        or point["revision"]
-        and point["revision"] != state.get("revision")
+        point.get("unverified") or point["revision"] != state.get("revision", "")
     )
     return {
         **point,
+        # Keep the learner's navigation target even when its answer is ahead.
+        "assistant": point["assistant"]
+        if not revised and study_topics.turn_available(state, point, state["position"])
+        else "",
         "revised": revised,
         "resume_url": None
         if revised
@@ -151,12 +153,13 @@ def _question_action(state, question_id, action, *, elapsed=None, project_ref=No
 
 
 class MemoryService(Library):
-    def append_transcript(self, conn, ref, title, cues):
+    def append_transcript(self, conn, ref, title, cues, source_revision=""):
         """Only for opted-in activity archives. Keep timestamped text separate."""
         row = conn.execute(
             """SELECT * FROM documents WHERE kind='transcript' AND vault='personal'
-                            AND json_extract(meta,'$.activity_parent')=?""",
-            (ref,),
+                            AND json_extract(meta,'$.activity_parent')=?
+                            AND coalesce(json_extract(meta,'$.source_revision'),'')=?""",
+            (ref, source_revision),
         ).fetchone()
         merged = json.loads(row["body"]) if row else {}
         merged.update(cues)
@@ -174,7 +177,35 @@ class MemoryService(Library):
                 [ref],
                 {},
                 activity_parent=ref,
+                source_revision=source_revision,
             )
+
+    def publish_topics(self, ref, revision, topics, check):
+        """Replace only the managed topic block, against the exact completed session."""
+        with self.transaction() as conn:
+            row = _row(conn, ref)
+            if (
+                row["revision"] != revision
+                or row["vault"] != "personal"
+                or row["kind"] != "activity"
+                or row["status"] in ("archived", "deferred")
+            ):
+                return False
+            meta = json.loads(row["meta"])
+            state = meta["activity"]
+            old = study_topics.block(state)
+            if (
+                not old
+                or old not in row["body"]
+                or not state["sessions"][-1].get("ended")
+            ):
+                return False
+            check()
+            if state["topics"] != topics:
+                state["topics"] = topics
+                body = row["body"].replace(old, study_topics.block(state), 1)
+                self._update(conn, row, body, meta, preserve_time=True)
+            return True
 
     def preview_matches(self, records, *, limit, query=None):
         """Rank already authorised passages or checkpoints without syncing the library."""
@@ -240,13 +271,17 @@ class MemoryService(Library):
                     {
                         **_result(row),
                         "source": state["source"],
+                        "source_revision": state.get("revision", ""),
                         "resume_url": url,
+                        "topics": study_topics.retrieve(state, state["position"]),
                         "covered_seconds": round(
                             sum(end - start for start, end in state["covered"]), 2
                         ),
                         "position": state["position"],
                         "heading": state.get("heading"),
-                        "questions": state["questions"][-2:],
+                        "questions": study_topics.recent_questions(
+                            state, state["position"]
+                        ),
                         "return_point": point,
                         "question_feedback": state.get("question_feedback", {}),
                         "detour": pin,
@@ -565,11 +600,12 @@ class MemoryService(Library):
                     hit["motivation"] = str(meta["motivation"])[:300]
             return response
 
-    def _update(self, conn, row, body, meta, *, correcting=False):
+    def _update(self, conn, row, body, meta, *, correcting=False, preserve_time=False):
         path = self.managed_path(row["ref"], Path(row["path"]))
         if digest(path.read_text(encoding="utf-8-sig")) != row["revision"]:
             raise ValueError("Source changed on disk, refresh before editing")
-        meta["updated"] = now().isoformat()
+        if not preserve_time:  # Idle compaction is not a new visit.
+            meta["updated"] = now().isoformat()
         write_markdown(path, meta, body)
         self.refresh(conn, path)
         self.invalidate(conn, erase=correcting)
@@ -596,6 +632,7 @@ class MemoryService(Library):
             personal = row["vault"] == "personal"
             if action == ("forget" if personal else "exclude"):
                 if personal and row["kind"] == "activity":
+                    worker.retire_topics(self.db_path, ref)
                     for child in conn.execute(
                         """SELECT ref FROM documents WHERE kind='transcript'
                         AND vault='personal' AND json_extract(meta,'$.activity_parent')=?""",

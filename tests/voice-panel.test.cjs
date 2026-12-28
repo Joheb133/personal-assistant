@@ -1345,3 +1345,49 @@ test("a new topic is an explicit choice and does not start inference", () => {
   assert.equal(get("guidedPreview").hidden, false);
   assert.ok(!host.log.some((msg) => msg.op === "guided" && msg.action === "start"));
 });
+
+test("last-session topics are local, and seek, late packets and stop cannot restore future hints", () => {
+  const topic = { location: "0:00:20", speaker: "course captions", summary: "Speed — 6 m/s" };
+  const { get, source, host } = panel("main", {
+    topics: [topic], saved: 20, return_point: {
+      id: "p", question: "Why divide?", location: "0:00:19", status: "open",
+      at: 19, assistant: "The speed was 6 m/s.",
+    },
+  });
+  assert.equal(get("lessonTopics").open, true);
+  assert.match(get("topicDetails").textContent, /course captions/);
+  get("question").value = "Where were we?";
+  get("ask").onclick();
+  ordinaryReply(host);
+  assert.equal(host.log.at(-1).op, "recap");
+  assert.match(get("answer").textContent, /Why divide/);
+  assert.match(get("answer").textContent, /Speed/);
+  assert.match(get("pointAnswer").textContent, /6 m/);
+  source.receive({ op: "seeking" });
+  assert.equal(get("lessonTopics").hidden, true);
+  host.receive({ op: "topics", topics: [topic], epoch: 0 });
+  assert.equal(get("topicDetails").textContent, "");
+  source.receive({ op: "sample", epoch: 1, at: 9, rate: 1 });
+  assert.equal(get("pointAnswer").textContent, "");
+  assert.equal(get("revisit").hidden, false);
+  host.receive({ op: "topics", topics: [topic], epoch: 0 });
+  assert.equal(get("topicDetails").textContent, "");
+  host.receive({ op: "topics", topics: [{ ...topic, location: "0:00:08", summary: "Mass" }], epoch: 1 });
+  assert.match(get("topicDetails").textContent, /Mass/);
+  source.receive({ op: "sample", epoch: 2, at: 20, rate: 1 });
+  assert.match(get("pointAnswer").textContent, /6 m/);
+  get("end").onclick();
+  assert.equal(get("topicDetails").textContent, "");
+  assert.equal(get("lessonTopics").hidden, true);
+});
+
+test("revised article history cannot speak or display a stale explanation in the recap", () => {
+  const { get, host } = panel(null, { revised: true, return_point: {
+    id: "p", location: "Old heading", question: "Stale question?", assistant: "Stale answer", revised: true,
+  } }, { kind: "article" });
+  assert.equal(get("pointAnswer").textContent, "");
+  get("question").value = "Where were we?";
+  get("ask").onclick();
+  ordinaryReply(host);
+  assert.doesNotMatch(get("answer").textContent, /Stale/);
+});

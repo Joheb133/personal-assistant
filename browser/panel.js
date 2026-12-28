@@ -28,7 +28,8 @@ let info,
   answerId = null,
   question = "";
 let pos = 0,
-  epoch = 0;
+  epoch = 0,
+  seeking = false;
 let transcript = [];
 let point = null;
 let guided = null;
@@ -213,22 +214,36 @@ $("discard").onclick = () => {
   cancel();
   post({ op: "discard_detour" });
 };
+function renderTopics(topics = [], previous = false) {
+  const card = $("lessonTopics");
+  card.hidden = !topics.length;
+  if (previous || card.hidden) card.open = !card.hidden;
+  $("topicTitle").textContent = previous ? "Last session · Topic summary" : "Topic summary";
+  $("topicDetails").textContent = topics.map((topic) =>
+    topic.location + " · " + topic.speaker + "\n" + topic.summary).join("\n\n");
+}
+function renderExplanation() {
+  // Keep the Replay control available without revealing a later answer.
+  const ahead = info?.kind === "video" && epoch > 0 && point?.at > pos;
+  const text = point?.assistant && !point.revised && !seeking && !ahead
+    ? "Previous explanation · " + point.assistant
+    : "";
+  if ($("pointAnswer").textContent !== text) $("pointAnswer").textContent = text;
+}
 function renderPoint(value, expand = false) {
   const changed = point?.id !== value?.id;
   if (guided && (changed || value?.revised)) cancel();
   point = value;
+  renderExplanation();
   $("point").hidden = !point || (!expand && point.ignored_session === session);
   if (!point) return;
   if (changed || expand) $("point").open = expand;
   const pinned = point.status === "open";
   $("pointTitle").textContent =
-    (pinned ? "Open question" : "Revisit this question?") +
+    (point.revised ? "Earlier version" : pinned ? "Open question" : "Revisit this question?") +
     " · " +
     point.location;
   $("pointQuestion").textContent = point.question;
-  $("pointAnswer").textContent = point.assistant
-    ? "Previous explanation · " + point.assistant
-    : "";
   $("pin").hidden = pinned;
   $("practice").hidden = !!point.revised;
   $("guidedPractice").hidden = !saved?.guidedPractice || !!point.revised;
@@ -332,6 +347,7 @@ function finish(text, action = "stop") {
   saved = null;
   clearGuided();
   renderPoint(null);
+  renderTopics();
   renderExperiment(null);
   $("pointQuestion").textContent = $("pointAnswer").textContent = "";
   transcript = [];
@@ -798,12 +814,13 @@ function ordinary(turn, local = false) {
     )
   ) {
     if (point) renderPoint(point, true);
-    const recap = point
+    const recap = point && !point.revised
       ? point.location + " · You asked “" + point.question + "”"
       : saved.saved != null
         ? "Last time · " + (saved.heading || clock(saved.saved))
         : "No earlier return point here.";
-    $("answer").textContent = recap;
+    const summary = $("topicDetails").textContent;
+    $("answer").textContent = summary ? recap + "\n\nLocal summary\n" + summary : recap;
     post({ op: "recap" });
     return;
   }
@@ -892,6 +909,9 @@ source.onMessage.addListener((msg) => {
       finish(msg.text);
       break;
     case "seeking":
+      seeking = true;
+      renderTopics();
+      $("pointAnswer").textContent = "";
       clearHeard();
       captions.length = 0;
       voiceHints = "";
@@ -907,8 +927,10 @@ source.onMessage.addListener((msg) => {
       $("signal").textContent = msg.text;
       break;
     case "sample":
+      seeking = false;
       if (epoch !== msg.epoch) {
         epoch = msg.epoch;
+        renderTopics();
         clearHeard();
         captions.length = 0;
         voiceHints = "";
@@ -916,6 +938,7 @@ source.onMessage.addListener((msg) => {
         show("Position changed · ready");
       }
       pos = msg.at;
+      if (point) renderExplanation();
       playing = msg.playing;
       const nextChapter = [msg.anchor, msg.heading, msg.text].join("\n");
       if (chapter !== nextChapter || Math.abs(pos - hintAt) > 90)
@@ -1037,11 +1060,14 @@ function startSession(msg) {
   saved = msg;
   renderDetour(msg.detour);
   renderPoint(msg.return_point, true);
+  renderTopics(msg.topics, true);
   listMarks();
   $("active").hidden = $("input").hidden = $("end").hidden = false;
   if (msg.revised)
     $("answer").textContent =
-      "The article changed or its version could not be verified. Check the current section.";
+      info.kind === "article"
+        ? "The article changed or its version could not be verified. Check the current section."
+        : "The video version changed. Check the current position.";
   else if (msg.saved != null) {
     $("earlier").hidden = false;
     $("last").textContent =
@@ -1240,6 +1266,7 @@ $("follow").onclick = () => {
           " and choose Follow along. Access stays with this tab.",
       );
     }
+    if (msg.op === "topics" && !seeking && msg.epoch === epoch) renderTopics(msg.topics);
     if (msg.op === "point") {
       renderPoint(msg.point);
       if (msg.action === "ignore") $("point").hidden = true;

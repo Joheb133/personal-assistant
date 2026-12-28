@@ -16,7 +16,7 @@ Keep detailed context briefly and recall older material progressively. The follo
 | Episodic memory | Durable, concise records of shared sessions, progress, questions, decisions and timestamp or section references. Gaps in participation remain unknown. |
 | Knowledge and personal memory | Reusable concepts, user insights, preferences, project connections and demonstrated learning. Preserve attribution and support correction and forgetting. |
 
-By default, save useful outcomes and source locators. A local, searchable transcript archive is optional per activity. Keep it separate from personal notes. Without an archive, recover details from an accessible source or explain that only the summary remains. Forgetting an activity must invalidate its private derivatives, archive, indexes and pending jobs. Preserve independent source material and distinguish separately recorded learning reviews.
+By default, save useful outcomes and source locators. A local, searchable transcript archive is optional per activity. Keep it separate from personal notes. Consulting a saved transcript for a [lesson](study.md#topic-summaries) requires a fresh archive opt-in and matching source revision. Without an archive, recover details from an accessible source or explain that only the summary remains. Forgetting an activity must invalidate its private derivatives, archive, indexes and pending jobs. Preserve independent source material and distinguish separately recorded learning reviews.
 
 For “What did we do yesterday?” retrieve a short list of shared activities. For “Why did we stop there?” expand only the relevant episode, then the supporting passage or discussion if available. Never infer what the user did between sessions.
 

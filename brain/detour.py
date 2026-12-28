@@ -6,7 +6,7 @@ import re
 from urllib.parse import quote
 from uuid import uuid4
 
-from .activity import Activity, clock, seconds, source_key
+from .activity import Activity, seconds, source_key
 
 _MODES = ("follow", "study", "teach", "collaborate")
 _TIMED_LINE = re.compile(r"^\[(\d+(?:\.\d+)?)s\] (.+)$", re.MULTILINE)
@@ -163,9 +163,8 @@ def context(a: Activity, *, questions=True, preview="") -> str:
         if turn["location"] == pin["location"] and turn["question"] == pin["question"]:
             data["previous_assistant_explanation"] = turn["assistant"][:400]
             break
-    if a.kind == "video":
-        key = clock(int(pin["at"] // 300) * 300)
-        data["approximate_topic_hints"] = a.state["outline"].get(key, [])[:6]
+    if a.kind == "video" and pin["at"] <= a.position:
+        data["local_topic_summaries"] = a.topics(at=pin["at"])
     return (
         "Teach the prerequisite with a small worked example and connect it to the original question. "
         + ("Invite the learner to try one step only when useful. " if questions else "")

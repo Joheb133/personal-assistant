@@ -145,6 +145,7 @@ class Host:
         )
         self.next_context = ""
         self.activity = None
+        self.shown_topics = []
         self.stopped = Event()
         self.speech = Transcriber()
         self.speaker = Speaker(
@@ -646,6 +647,15 @@ class Host:
         )
         return prompt, plan
 
+    def show_topics(self, *, force=False):
+        a = self.activity
+        if a.keep_saved and a.saved != a.position:
+            return
+        topics = a.topics()
+        if force or topics != self.shown_topics:
+            self.shown_topics = topics
+            self.send({"op": "topics", "topics": topics, "epoch": a.epoch})
+
     def show_point(self, text="", action=""):
         send = self.send_control if action else self.send_reply
         send(
@@ -988,6 +998,8 @@ class Host:
             self.activity = Activity(
                 self.lib, event["source"], archive=event.get("archive", False)
             )
+            resume = self.activity.resume_info()
+            self.shown_topics = resume["topics"]
             self.send(
                 {
                     "op": "ready",
@@ -998,7 +1010,7 @@ class Host:
                     "reviewAck": True,
                     "paired": bool(self.cloud and self.cloud.quick),
                     "preload": self.preload,
-                    **self.activity.resume_info(),
+                    **resume,
                     "detour": detour.info(self.activity),
                 }
             )
@@ -1030,6 +1042,7 @@ class Host:
                         for pos, text in event["items"]:
                             a.cue(pos, text, "speech", a.epoch)
                         if event["items"]:
+                            self.show_topics()
                             self.send(
                                 {
                                     "op": "signal",
@@ -1184,7 +1197,10 @@ class Host:
                 self.backlog.clear()
                 self.send({"op": "reset"})
             old_epoch, before = a.epoch, a.position
-            if a.observe(event) and a.kind == "video" and a.epoch != old_epoch:
+            if not a.observe(event):
+                return
+            self.show_topics(force=changed_source)
+            if a.kind == "video" and a.epoch != old_epoch:
                 rewind = 3 <= before - a.position <= 150
                 self.revisited = (
                     rewind
@@ -1208,7 +1224,7 @@ class Host:
                 self.backlog.append(event)
         elif op == "recap" and self.read_aloud:
             point = a.return_point()
-            if point:
+            if point and not point["revised"]:
                 invite = (
                     " Replay or try an example?"
                     if self.conversation.allow_prompts

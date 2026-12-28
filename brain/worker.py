@@ -1,4 +1,4 @@
-"""Idle-only suggestion worker. The queue lives beside the disposable search DB."""
+"""Idle-only suggestion and lesson worker. The queue lives beside the disposable search DB."""
 
 import argparse
 import ctypes
@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
+from . import study_topics
 from .provider_budget import BudgetError, ProviderBudget, encode
 
 _SCHEMA = """
@@ -53,16 +54,30 @@ def enqueue(db_path, ref, revision, *, operation=None, model=None):
         operation = "local" if model else "outline"
     if operation == "local":
         model = model or os.getenv("AI_TEACHER_LOCAL_MODEL", "qwen3:4b")
-    elif operation != "outline" or model:
-        raise ValueError("Choose outline or local. Only local takes a model.")
+    elif operation not in ("outline", "topics") or model:
+        raise ValueError("Choose outline, topics or local. Only local takes a model.")
     identity = json.dumps([ref, revision, operation, model, 1]).encode()
     key = hashlib.sha256(identity).hexdigest()
     with _queue(db_path) as db:
+        if operation == "topics":
+            # A newer checkpoint contains all retained observations for this
+            # activity. Superseded jobs must not use the daily allowance.
+            db.execute(
+                """DELETE FROM jobs WHERE ref=? AND operation='topics' AND id<>?
+                   AND state<>'running'""",
+                (ref, key),
+            )
         db.execute(
             "INSERT OR IGNORE INTO jobs(id,ref,revision,operation,model) VALUES(?,?,?,?,?)",
             (key, ref, revision, operation, model),
         )
     return key
+
+
+def retire_topics(db_path, ref):
+    """Withdraw running leases as well as work waiting for idle time."""
+    with _queue(db_path) as db:
+        db.execute("DELETE FROM jobs WHERE ref=? AND operation='topics'", (ref,))
 
 
 def control(db_path, action="status", job_id=None):
@@ -113,7 +128,7 @@ def _claim(db_path, daily_limit):
             return None
         job = db.execute(
             """SELECT * FROM jobs WHERE state='queued' AND ready<=?
-               AND (?=0 OR operation='outline')
+               AND (?=0 OR operation IN ('outline','topics'))
                AND NOT EXISTS(SELECT 1 FROM jobs WHERE state='running')
                ORDER BY rowid LIMIT 1""",
             (
@@ -313,6 +328,19 @@ def run_one(service, db_path, *, idle_seconds=600, daily_limit=30):
         if note["revision"] != job["revision"]:
             return _finish(db_path, job, "stale")
         check()
+        if job["operation"] == "topics":
+            state = note.get("activity")
+            if not state or state["type"] != "video" or not state.get("topics"):
+                return _finish(db_path, job, "stale")
+            topics = study_topics.consolidate(state, check)
+            check()
+            try:
+                written = service.publish_topics(
+                    job["ref"], job["revision"], topics, check
+                )
+            except KeyError:
+                written = False
+            return _finish(db_path, job, "done" if written else "stale")
         if job["operation"] == "local":
             body, _ = generate(note, job["model"], check)
         else:

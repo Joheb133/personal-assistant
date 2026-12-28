@@ -684,7 +684,7 @@ CONTROLS = (
         "Start following this source",
         "Follow along",
         "one selected video or article in a visible tab",
-        "start observing and save progress, topic hints and discussion excerpts locally",
+        "start observing and save progress, topic summaries and discussion excerpts locally",
         "source title, active session and capture indicator",
         clients=STUDY,
         manual=True,
@@ -1191,7 +1191,7 @@ MCP = (
         "personal activity checkpoints",
         "Read source locations, questions and bookmarks.",
         RECORD
-        + " source resume_url covered_seconds position heading questions return_point question_feedback detour bookmarks",
+        + " source source_revision resume_url covered_seconds position heading topics questions return_point question_feedback detour bookmarks",
         "activity references and saved positions",
     ),
     service(
