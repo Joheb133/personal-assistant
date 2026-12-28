@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import get_args
 
-from .agent_policy import Permission, Scope, compact
+from .agent_policy import Permission, ReadInterrupted, Scope, compact
 from .agent_records import _text, file_identity
 from .agent_types import PilotError
 from .inventory import CAPABILITIES, TOOLS
@@ -341,8 +341,12 @@ class MemoryAdapter:
 
     def _guard(self, scope, stopped):
         def check():
-            if stopped() or self.active() != scope:
+            if self.active() != scope:
                 raise PilotError("cancelled")
+            # A stop can arrive during identity checks. Finish with the
+            # broker's poll, which checks its latch after the last callback.
+            if stopped():
+                raise ReadInterrupted()
 
         check()
         return check

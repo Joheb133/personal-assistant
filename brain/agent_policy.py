@@ -40,6 +40,7 @@ __all__ = [
     "Outcome",
     "Permission",
     "Preview",
+    "ReadInterrupted",
     "Scope",
     "compact",
     "inventory",
@@ -128,6 +129,10 @@ class _ActiveTimeout(PilotError):
 
     def __init__(self):
         super().__init__("timeout")
+
+
+class ReadInterrupted(PilotError):
+    """A read yielded to stopped(). Only the broker knows why the poll fired."""
 
 
 class Broker:
@@ -810,6 +815,14 @@ class ClientBroker(Broker):
             return True
         return False
 
+    def _abort_read(self):
+        # A poll can signal the active deadline without withdrawing a valid
+        # draft. An explicit adapter cancellation never uses this signal.
+        if self._timed_out and not self._revoked:
+            raise _ActiveTimeout() from None
+        self.revoke()
+        raise PilotError("cancelled") from None
+
     def check_calls(self, reply):
         # Refuse a hidden name or mismatched replay before any effect in a batch.
         if self._unknown_effect:
@@ -966,6 +979,8 @@ class ClientBroker(Broker):
                 return Outcome("unknown", {}), p
             raise
         except (Exception, AsyncCancelledError) as error:  # noqa: BLE001 - no adapter diagnostics
+            if not tool.review and isinstance(error, ReadInterrupted):
+                self._abort_read()
             if isinstance(error, (AsyncCancelledError, FutureCancelledError)) or (
                 isinstance(error, PilotError) and str(error) in ("cancelled", "revoked")
             ):
@@ -1004,7 +1019,11 @@ class ClientBroker(Broker):
                     ):
                         raise PilotError("revoked")
                     self._check(stopped)
-                except Exception:  # noqa: BLE001 - discard stale evidence and local diagnostics
+                except _ActiveTimeout:
+                    raise
+                except ReadInterrupted:
+                    self._abort_read()
+                except (Exception, AsyncCancelledError):  # noqa: BLE001 - discard stale evidence and local diagnostics
                     self.revoke()
                     raise PilotError("revoked") from None
                 finally:

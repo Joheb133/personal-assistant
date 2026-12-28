@@ -5,6 +5,7 @@ import json
 import mmap
 import os
 import sys
+from concurrent.futures import CancelledError as FutureCancelledError
 from copy import deepcopy
 from dataclasses import asdict, replace
 from datetime import UTC, date, datetime
@@ -26,7 +27,7 @@ from brain.agent_policy import (
     Scope,
     compact,
 )
-from brain.agent_types import Call, Reply
+from brain.agent_types import Call, PilotError, Reply
 from brain.client_context import Origin, Passage, select_context
 from brain.inventory import CAPABILITIES, TOOLS
 from brain.library import digest, write_markdown
@@ -1092,6 +1093,133 @@ def test_disclosure_rechecks_authority_before_reading_bytes(
     result = turn.run(drive)
     assert result.status == "cancelled" and opened == [note.path]
     assert len(client.requests) == 1 and PRIVATE not in client.payload
+
+
+@pytest.mark.parametrize("event", ["stop", "withdraw", "revoke", "timeout"])
+def test_last_scope_poll_can_prevent_each_content_read(library, monkeypatch, event):
+    note = selection(library, library.capture_memory("Origami " + PRIVATE))
+    original_open = Path.open
+
+    def run(cut=None):
+        client = Client(library, (note,), permit(SEARCH))
+        polls = 0
+        reads = []
+
+        def current():
+            nonlocal polls
+            polls += 1
+            if polls == cut:
+                if event == "stop":
+                    client.stop = True
+                elif event == "withdraw":
+                    client.grant = None
+                elif event == "revoke":
+                    client.broker.revoke()
+                else:
+                    client.now = turn.start + 31
+            return client.scope
+
+        def observe(file, *args, **kwargs):
+            stream = original_open(file, *args, **kwargs)
+            if file == note.path:
+                read = stream.read
+
+                def traced(*args):
+                    reads.append(polls)
+                    return read(*args)
+
+                stream.read = traced
+            return stream
+
+        client.adapter._current = current
+        monkeypatch.setattr(Path, "open", observe)
+        turn = client.turn(batch(SEARCH), Reply("Done"))
+        result = turn.run()
+        if cut is not None:
+            assert result.status == ("limited" if event == "timeout" else "cancelled")
+            assert len(client.requests) == 1 and PRIVATE not in client.payload
+        return reads
+
+    # Measure the last callback before the lookup and before disclosure.
+    initial, replay = run()
+    assert run(initial) == []
+    assert run(replay) == [initial]
+
+
+@pytest.mark.parametrize("stage", ["lookup", "recheck", "after_recheck"])
+@pytest.mark.parametrize("event", ["timeout", "stop", "withdraw"])
+def test_note_deadline_keeps_only_a_still_authorised_draft(
+    library, monkeypatch, stage, event
+):
+    note = selection(library, library.capture_memory("Origami " + PRIVATE))
+    opened = []
+    original_open = Path.open
+    validate = MemoryAdapter.validate_disclosure
+
+    def interrupt():
+        client.now = turn.start + 31
+        if event == "stop":
+            client.stop = True
+        elif event == "withdraw":
+            client.grant = None
+
+    def observe(file, *args, **kwargs):
+        stream = original_open(file, *args, **kwargs)
+        if file == note.path:
+            opened.append(file)
+            if (stage, len(opened)) in (("lookup", 1), ("recheck", 2)):
+                interrupt()
+                stream.read = lambda *a: pytest.fail("note read after deadline")
+        return stream
+
+    def delayed(adapter, *args):
+        result = validate(adapter, *args)
+        if stage == "after_recheck":
+            interrupt()
+        return result
+
+    monkeypatch.setattr(Path, "open", observe)
+    monkeypatch.setattr(MemoryAdapter, "validate_disclosure", delayed)
+    client = Client(library, (note,), permit(SEARCH))
+    draft = "Start with a square."
+    turn = client.turn(replace(batch(SEARCH), text=draft), Reply("Late"))
+    result = turn.run()
+    assert len(opened) == (1 if stage == "lookup" else 2)
+    assert len(client.requests) == 1 and PRIVATE not in client.payload
+    assert not turn.partial and not turn.continuation and not client.broker._refs
+    if event == "timeout":
+        assert (result.status, result.reason, result.answer) == (
+            "limited",
+            "timeout",
+            draft,
+        )
+    else:
+        assert result.status == "cancelled" and not result.answer
+
+
+@pytest.mark.parametrize("timed_out", [True, False])
+@pytest.mark.parametrize(
+    "fault", [asyncio.CancelledError(), FutureCancelledError(), PilotError("cancelled")]
+)
+def test_explicit_cancellation_during_disclosure_discards_the_draft(
+    library, monkeypatch, timed_out, fault
+):
+    note = selection(library, library.capture_memory("Origami " + PRIVATE))
+
+    def cancel(adapter, scope, reads, stopped):
+        if timed_out:
+            client.now = turn.start + 31
+            assert stopped()
+        raise fault
+
+    monkeypatch.setattr(MemoryAdapter, "validate_disclosure", cancel)
+    client = Client(library, (note,), permit(SEARCH))
+    turn = client.turn(replace(batch(SEARCH), text="Start with a square."))
+    result = turn.run()
+    assert result.status == "cancelled" and not result.answer
+    assert result.outcomes == ("ok",) and not turn.continuation
+    assert len(client.requests) == 1 and PRIVATE not in client.payload
+    assert not client.broker.valid() and not client.broker._refs
 
 
 @pytest.mark.parametrize("event", ["once", "expire", "reusable"])
