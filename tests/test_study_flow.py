@@ -304,12 +304,12 @@ def test_study_capture_gap_ends_single_dictation_without_forwarding(lesson):
     generate.assert_not_called()
 
 
+@pytest.mark.parametrize("after_rearm", [False, True], ids=["capturing", "rearmed"])
 def test_study_listener_timeout_after_bookmark_turns_off_mic_and_voice_help(
-    lesson, monkeypatch
+    lesson, monkeypatch, after_rearm
 ):
     import sys
     from contextlib import contextmanager
-    from time import sleep
     from types import SimpleNamespace
 
     import webrtcvad
@@ -320,11 +320,20 @@ def test_study_listener_timeout_after_bookmark_turns_off_mic_and_voice_help(
     host.preload = False
     closed = Event()
 
+    def emit(tag, key, text):
+        host.queue_mic(tag, key, text)
+        if key == "onset":
+            # Let the bookmark retire this utterance before the next mic read.
+            assert host.listener.rearm.wait(timeout=4)
+
     @contextmanager
     def stream(callback, **kwargs):
-        sleep(0.05)  # Keep the first 20 ms block after the command on Windows.
-        for _ in range(12):
+        # Four voiced blocks trigger onset. Only a subsequent block lets the
+        # listener process the rearm before the real input timeout.
+        for _ in range(4):
             callback(b"A" * 640, 320, None, None)
+        if after_rearm:
+            callback(bytes(640), 320, None, None)
         try:
             yield SimpleNamespace(active=True)
         except TimeoutError:
@@ -341,23 +350,34 @@ def test_study_listener_timeout_after_bookmark_turns_off_mic_and_voice_help(
         voice, "preferences", lambda: {"input": "test", "channel": "Auto"}
     )
     monkeypatch.setattr(voice, "resolve", lambda *args: (1, 1, "Synthetic"))
+    monkeypatch.setattr(
+        voice, "time", SimpleNamespace(monotonic=lambda: host.command_at + 1)
+    )
     monkeypatch.setattr(webrtcvad.Vad, "is_speech", lambda *args: True)
     monkeypatch.setattr(voice, "likely_speech", lambda frames: True)
+    monkeypatch.setattr(host.listener, "emit", emit)
     monkeypatch.setattr(host.listener, "engine", SimpleNamespace(prepare=lambda: None))
     send("mic_mode", mode="chat", commandId=1)
+    onset = None
     try:
         while True:
             event = host.queue.get(timeout=4)
             host.dispatch(event)
             if event["key"] == "onset":
-                assert sent[-1]["key"] == "onset"
+                assert onset is None and sent[-1]["key"] == "onset"
+                onset = event["utterance"]
                 send("bookmark", label="Marked", commandId=2)
             if event["key"] == "failed":
                 break
-        assert closed.is_set() and host.command_id == 2 and event["commandId"] == 1
+        assert closed.is_set() and host.command_id == 2
+        assert onset is not None and onset > 0
+        # A timeout belongs to the old recording or to the now-idle listener.
+        expected = (2, 0) if after_rearm else (1, onset)
+        assert (event["commandId"], event["utterance"]) == expected
         assert host.mic_mode == "off" and host.listener.stop.is_set()
         assert sent[-1]["mode"] == "off" and sent[-1]["listenerId"] == 1
-        assert sent[-1]["commandId"] == 1 and sent[-1]["stateOnly"]
+        assert (sent[-1]["commandId"], sent[-1]["utterance"]) == expected
+        assert sent[-1]["key"] == "failed" and sent[-1]["stateOnly"]
         send("ask", epoch=0, question="What can you do?", commandId=3)
         assert "Bookmark this part" in sent[-1]["text"]
         assert "Type or say" not in sent[-1]["text"]
