@@ -25,7 +25,7 @@ def playback_command(text, *, desktop=False):
     if phrase in {"read all", "read it all", "read the rest", "read the whole answer"}:
         return "all"
     if re.fullmatch(
-        r"(?:resume|continue) (?:the |your )?(?:speech|answer|response|reply|speaking|reading|read[ -]aloud)",
+        r"(?:resume|continue) (?:the |your )?(?:speech|answer|response|reply|speaking|reading|read[ -]aloud)(?:,? yeah)?",
         phrase,
     ):
         return "resume"

@@ -706,6 +706,7 @@ function speechControl(phrase) {
     .replace(/,? please$/, "");
   return [
     /^(?:pause|resume|continue|restart) (?:the |your )?(?:speech|answer|reading|response)$/,
+    /^(?:resume|continue) (?:the |your )?(?:speech|answer|response|reply|speaking|reading|read[ -]aloud),? yeah$/,
     /^read (?:all|it all|the rest|the whole answer)$/,
     /^(?:stop speaking|(?:say|read) (?:it|that) again|repeat (?:that|yourself))$/,
     /^(?:repeat|replay) (?:the |your )?(?:whole |last )?(?:answer|response|reply)$/,

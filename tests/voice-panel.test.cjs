@@ -477,6 +477,9 @@ test("speech navigation needs no turn or frame and a disconnect keeps read aloud
   say({ host, get }, "Repeat the last sentence.");
   assert.equal(host.log.at(-1).op, "playback");
   assert.equal(host.log.at(-1).text, "Repeat the last sentence.");
+  say({ host, get }, "Resume speech, yeah.");
+  assert.equal(host.log.at(-1).op, "playback");
+  assert.equal(host.log.at(-1).text, "Resume speech, yeah.");
   assert.equal(get("answer").textContent, "Last answer.");
   assert.ok(!source.log.some((item) => item.op === "evidence"));
 });
