@@ -551,6 +551,28 @@ def test_conversation_controls_without_buttons(desktop, tmp_path, monkeypatch):
             service.read_memory(client.actions.focus["ref"])["body"]
             == "learn about KV cache"
         )
+        assert "Save this" in ask("I'd like to build a bike")
+        assert client.actions.pending
+        stop = next(
+            w
+            for w in client.activity_bar.winfo_children()
+            if w.cget("text") == "Stop mic & work"
+        )
+        stop.invoke()
+        assert client.status.get() == "Stopped"
+        assert not client.actions.pending
+        assert "Saved" not in ask("Yes")
+        assert service.reindex_memories()["documents"] == 3
+        for phrase in ("Stop listening.", "Microphone off!"):
+            assert "Save this" in ask("I'd like to build a bike")
+            assert client.actions.pending
+            client.mode.current(2)
+            tag = client.listener.stop = Event()
+            client.voice_event(tag, "voice", phrase)
+            assert tag.is_set() and client.mode.current() == 0
+            assert not client.actions.pending
+            assert "Saved" not in ask("Yes", typed=True)
+            assert service.reindex_memories()["documents"] == 3
         transcript = client.output.get("1.0", "end")
         assert "Travel home" in transcript and "moon" in transcript
         client.pause()
@@ -559,3 +581,116 @@ def test_conversation_controls_without_buttons(desktop, tmp_path, monkeypatch):
     finally:
         client.close()
         service.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="optional Windows desktop")
+@pytest.mark.parametrize("scale", [96 / 72, 144 / 72])
+def test_conversation_layout_and_recovery(desktop, monkeypatch, scale):
+    import tkinter as tk
+
+    from brain.live import Client
+
+    previous = desktop.tk.call("tk", "scaling")
+    desktop.tk.call("tk", "scaling", scale)
+    root = tk.Toplevel(desktop)
+    try:
+        root.geometry("+10000+10000")
+        client = Client(root, None, None, [])
+        root.update()
+        assert client.output.winfo_height() > client.editor.winfo_height()
+        client.editor.insert("1.0", "Separate draft")
+        client.start_message("A question")
+        client.write("One ")
+        client.write("reply.")
+        assert "You\tA question\nAssistant\tOne reply." in client.output.get(
+            "1.0", "end"
+        )
+        client.start_message("Another question")
+        client.write("A long answer. " * 150)
+        client.cancel_request()
+        assert client.status.get() == "Interrupted"
+        root.update()
+        client.review_bar.grid()
+        client.heard.insert(0, "Review me")
+        client.messages.put((client.session.turn, "Discuss", ValueError("Offline")))
+        client.tick()
+        root.geometry("780x400")
+        root.update()
+        assert client.status.get() == "Offline"
+        assert client.output.dlineinfo("end-1c")
+        assert client.output["state"] == "disabled"
+        right = root.winfo_rootx() + root.winfo_width()
+        bottom = root.winfo_rooty() + root.winfo_height()
+        for widget in (client.editor, client.mode, *client.review_bar.winfo_children()):
+            assert widget.winfo_ismapped()
+            assert widget.winfo_rootx() + widget.winfo_width() <= right
+            assert widget.winfo_rooty() + widget.winfo_height() <= bottom
+        client.output.yview_moveto(0)
+        root.update()
+        root.geometry("900x600")
+        root.update()
+        assert client.output.dlineinfo("1.0")
+        client.discard_review()
+        client.context.pending = object()
+        client.send(spoken="cancel")
+        assert client.context.pending is None
+        assert client.status.get() == "Review cancelled."
+        sent = []
+        monkeypatch.setattr(
+            client, "send", lambda: sent.append(client.editor.get("1.0", "end-1c"))
+        )
+        client.submit_text()
+        assert sent == ["Separate draft"]
+        client.pause()
+        assert "A question" not in client.output.get("1.0", "end")
+    finally:
+        root.destroy()
+        desktop.tk.call("tk", "scaling", previous)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="optional Windows desktop")
+@pytest.mark.parametrize("scale", [96 / 72, 144 / 72])
+def test_busy_window_keeps_controls_and_transcript_readable(desktop, scale):
+    import tkinter as tk
+    from tkinter import font
+
+    from brain.live import Client
+
+    previous = desktop.tk.call("tk", "scaling")
+    desktop.tk.call("tk", "scaling", scale)
+    root = tk.Toplevel(desktop)
+    try:
+        root.geometry("+10000+10000")
+        client = Client(root, None, None, [])
+        client.start_message("A question")
+        client.write("A long answer. " * 120)
+        root.update()
+        for size in ("900x600", "780x400"):
+            root.geometry(size)
+            root.update()
+            for row in (0, 1, 5):
+                bar = root.grid_slaves(row=row)[0]
+                for widget in bar.winfo_children():
+                    if widget.winfo_manager():
+                        assert widget.winfo_ismapped()
+                        assert widget.winfo_width() >= widget.winfo_reqwidth(), widget
+        client.mic_label.set("Mic on · follow-ups (30s)")
+        client.mic_name.set("Synthetic test microphone")
+        client.playback_status.set("Replay paused · say go on to continue")
+        client.work_status.set("Background task in progress")
+        client.task("side", "Can you hear me?")
+        root.update()
+        answer = client.side_text.search("Yes, I'm here.", "1.0", exact=True)
+        assert answer and client.side_text.dlineinfo(answer)
+        assert client.side_text.dlineinfo(answer)[3] >= font.Font(
+            root=root, font=client.side_text["font"]
+        ).metrics("linespace")
+        line = font.Font(root=root, font=client.output["font"]).metrics("linespace")
+        assert client.output.winfo_height() - 2 * int(client.output["pady"]) >= 3 * line
+        assert client.output.dlineinfo("end-1c")[3] >= line
+        for widget in client.side_bar.winfo_children():
+            assert widget.winfo_ismapped()
+            assert widget.winfo_width() >= widget.winfo_reqwidth()
+    finally:
+        root.destroy()
+        desktop.tk.call("tk", "scaling", previous)
