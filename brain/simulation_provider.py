@@ -251,6 +251,8 @@ def dialogue(home, options, report):
             _verdict(report, verdict)
             _check_reference(report, topic, (first.text, second.text))
     except BudgetReached as exc:
-        report.update(status="skipped", reason=str(exc) or "Generation budget exhausted")
+        report.update(
+            status="skipped", reason=str(exc) or "Generation budget exhausted"
+        )
     except GenerationLimit as exc:
         report.update(status="failed", reason=f"{exc} reached the token limit")

@@ -1,7 +1,13 @@
 """Disposable inference allowances, with no account, network or device."""
 
+from io import BytesIO
+from threading import Event
+from unittest.mock import Mock
+
 import pytest
 
+from brain.live_session import LocalChat
+from brain.plan_chat import PlanChat
 from brain.provider_budget import BudgetError, ProviderBudget
 
 
@@ -48,3 +54,31 @@ def test_malformed_launch_limits_disable_generation_only(monkeypatch, value):
     assert budget.remaining == 0
     with pytest.raises(BudgetError, match="Invalid model limits"):
         budget.reserve()
+
+
+def test_local_checks_context_before_connecting_and_counts_optional_preload(
+    monkeypatch,
+):
+    budget = ProviderBudget(plan=False, max_requests=1)
+    text = LocalChat("text", budget=budget)
+    vision = LocalChat("vision", budget=budget)
+    conn = Mock()
+    answer = BytesIO(b'{"done":true}')
+    answer.status = 200
+    conn.getresponse.return_value = answer
+    connect = Mock(return_value=(conn, False))
+    monkeypatch.setattr(LocalChat, "_checked_connection", connect)
+    with pytest.raises(BudgetError, match="context limit"):
+        list(text.stream("🙂" * 8192, (), None, Event()))
+    connect.assert_not_called()
+    text.preload(Event())
+    with pytest.raises(BudgetError, match="request limit"):
+        list(vision.stream("Question", (), b"frame", Event()))
+    assert connect.call_count == conn.request.call_count == budget.requests == 1
+
+
+def test_a_local_allowance_cannot_be_substituted_for_plan_access():
+    with pytest.raises(BudgetError):
+        PlanChat(Mock(), "account", "model", budget=ProviderBudget(plan=False))
+    with pytest.raises(BudgetError):
+        LocalChat("local", budget=ProviderBudget(plan=True))

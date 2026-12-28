@@ -12,10 +12,12 @@ import httpx
 import pytest
 
 from brain import agent_plan
+from brain.agent_cases import CASES
 from brain.agent_plan import PlanProvider, authorised_luna
 from brain.agent_types import Call, PilotError, Request
 from brain.plan_auth import SCOPE, PlanError
 from scripts import agent_probe
+from scripts.agent_pilot import trial
 
 CALL = {
     "type": "function_call",
@@ -426,6 +428,19 @@ def test_direct_transport_also_checks_combined_evidence_before_dispatch():
             provider, replace(REQUEST, items=REQUEST.items + first.replay + outputs)
         )
     assert provider.requests == provider.remaining == 1
+
+
+def test_tighter_input_limit_rejects_both_comparison_routes_locally(monkeypatch):
+    monkeypatch.setenv("AI_TEACHER_EMBEDDINGS", "off")
+    monkeypatch.setenv("AI_TEACHER_MAX_INPUT_BYTES", "128")
+    provider = PlanProvider(
+        max_requests=2,
+        transport=httpx.MockTransport(lambda _: pytest.fail("over-limit dispatch")),
+    )
+    for legacy in (True, False):
+        row = trial(CASES[0], provider=provider, legacy=legacy)
+        assert row["reason"] == "context_limit"
+    assert not provider.requests and not provider.stats
 
 
 def test_authorisation_and_current_model_are_rechecked_without_secrets(monkeypatch):
