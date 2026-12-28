@@ -305,6 +305,26 @@ def test_research_holds_its_summary_slot_until_cancelled(monkeypatch):
     assert not budget.requests and not chat.store.token.called
 
 
+def test_research_rejects_an_impossible_summary_before_disclosing_the_topic(
+    monkeypatch,
+):
+    # The topic and source instructions alone fit. The full model envelope does not.
+    monkeypatch.setenv("AI_TEACHER_MAX_INPUT_BYTES", "1000")
+    monkeypatch.setenv("AI_TEACHER_MAX_REQUESTS", "1")
+    chat = PlanChat(Mock(), "account", "main")
+    results = Queue()
+    coord = Coordinator(results.put, budget=chat.budget)
+    monkeypatch.setattr(research, "available", lambda: True)
+    lookup = Mock(side_effect=AssertionError)
+    monkeypatch.setattr(research, "collect", lookup)
+    coord.begin("research", "Topic", Conversation(), lambda: chat)
+    assert coord.accept(results.get(timeout=2))
+    assert "context limit" in coord.status()
+    assert not chat.budget.requests and chat.budget.remaining == 1
+    lookup.assert_not_called()
+    chat.store.token.assert_not_called()
+
+
 def test_research_and_pair_include_their_full_context_before_sending(monkeypatch):
     monkeypatch.setenv("AI_TEACHER_MAX_INPUT_BYTES", "2000")
     chat = PlanChat(Mock(), "account", "main", quick="fast")
@@ -313,11 +333,13 @@ def test_research_and_pair_include_their_full_context_before_sending(monkeypatch
     conv = Conversation()
     monkeypatch.setattr(research, "available", lambda: True)
     source = research.Source("T", "url", "🙂" * 1000)
-    monkeypatch.setattr(research, "collect", lambda *args: [source])
+    lookup = Mock(return_value=[source])
+    monkeypatch.setattr(research, "collect", lookup)
     coord.begin("research", "Topic", conv, lambda: chat)
     assert coord.accept(results.get(timeout=2))
     assert "context limit" in coord.status()
     assert not coord.work.sources and not chat.budget.requests
+    lookup.assert_called_once()
     with pytest.raises(BudgetError, match="context limit"):
         coord.begin("pair", "🙂" * 600, conv, None, pair_model=chat)
     assert not chat.store.token.called and chat.budget.remaining == 100

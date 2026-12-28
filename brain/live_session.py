@@ -254,10 +254,11 @@ class LocalChat(Chat):
 
     thinking_limit = 2048
 
-    def __init__(self, model, *, budget=None):
+    def __init__(self, model, *, budget=None, ensure_model=None):
         if "cloud" in model.casefold():
             raise ValueError("Select a local model.")
         self.model = model
+        self.ensure_model = ensure_model
         self.budget = budget if budget is not None else ProviderBudget(plan=False)
         if self.budget.plan:
             raise BudgetError("invalid_limit")
@@ -289,6 +290,8 @@ class LocalChat(Chat):
 
     @contextmanager
     def _request(self, body, image, stopped, slot):
+        if self.ensure_model and not stopped.is_set():
+            self.ensure_model(self.model)
         if stopped.is_set():
             yield None, False
             return
@@ -327,25 +330,29 @@ class LocalChat(Chat):
                 if response.status != 200 or not json.load(response).get("done"):
                     raise ValueError("Local model could not start.")
 
+    def prepare(self, question, history, image, style):
+        user = {"role": "user", "content": question}
+        if image:
+            if len(image) > MAX_FRAME_BYTES:
+                raise BudgetError("image_limit")
+            user["images"] = [base64.b64encode(image).decode("ascii")]
+        messages = [{"role": "system", "content": self.instructions + style}, user]
+        body = {
+            "model": self.model,
+            "messages": messages,
+            "stream": True,
+            "think": False,
+            "keep_alive": "60s",
+            "options": {"num_predict": 512},
+        }
+        messages[1:1] = self.budget.history(history, body, image)
+        return body
+
     def _stream(self, question, history, image, stopped, style, *, reservation=None):
         if stopped.is_set():
             return
         with reservation or self.budget.reserve() as slot:
-            user = {"role": "user", "content": question}
-            if image:
-                if len(image) > MAX_FRAME_BYTES:
-                    raise BudgetError("image_limit")
-                user["images"] = [base64.b64encode(image).decode("ascii")]
-            messages = [{"role": "system", "content": self.instructions + style}, user]
-            body = {
-                "model": self.model,
-                "messages": messages,
-                "stream": True,
-                "think": False,
-                "keep_alive": "60s",
-                "options": {"num_predict": 512},
-            }
-            messages[1:1] = self.budget.history(history, body, image)
+            body = self.prepare(question, history, image, style)
             with self._request(body, image, stopped, slot) as (response, thinking_only):
                 if response is None:
                     return

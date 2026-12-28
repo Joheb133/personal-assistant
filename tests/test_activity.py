@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from brain import research
 from brain.activity import Activity, source_key
 from brain.course_host import Host, read_messages
 from brain.memory import MemoryService
@@ -195,13 +196,17 @@ def test_choose_evidence_and_reject_empty_generation(service):
         chat.return_value.stream.return_value = iter(())
         h.dispatch(dict(event, question="What was the speaker explaining?"))
         h.inference.join(timeout=3)
-        chat.assert_called_with("qwen3:8b", budget=h.budget)
+        chat.assert_called_with(
+            "qwen3:8b", budget=h.budget, ensure_model=h.ensure_model
+        )
         h.dispatch(h.queue.get(timeout=1))
         assert events[-1]["op"] == "error" and not a.state["questions"]
         chat.return_value.stream.return_value = iter(["A chart."])
         h.dispatch(dict(event, question="Explain the diagram"))
         h.inference.join(timeout=3)
-        chat.assert_called_with("qwen3-vl:2b", budget=h.budget)
+        chat.assert_called_with(
+            "qwen3-vl:2b", budget=h.budget, ensure_model=h.ensure_model
+        )
         h.dispatch(h.queue.get(timeout=1))
         h.dispatch(h.queue.get(timeout=1))
         assert a.state["questions"][0]["assistant"] == "A chart."
@@ -251,6 +256,63 @@ def test_study_local_text_vision_and_background_share_one_allowance(
     assert host.budget.input_bytes == len(conn.request.call_args.args[2])
     assert host.budget.known_charge_cents == 0
     send("stop")
+
+
+@pytest.mark.parametrize(
+    ("limit", "excerpt", "lookups", "dispatches"),
+    [
+        ("1000", "Short.", 0, 0),
+        ("2000", "🙂" * 1000, 1, 0),
+        ("2000", "Short.", 1, 1),
+    ],
+)
+def test_study_checks_research_envelopes_before_lookup_and_local_startup(
+    service, monkeypatch, limit, excerpt, lookups, dispatches
+):
+    monkeypatch.setenv("AI_TEACHER_MAX_REQUESTS", "1")
+    monkeypatch.setenv("AI_TEACHER_MAX_INPUT_BYTES", limit)
+    events = []
+    host = Host(service, events.append)
+    host.models = ["qwen3:8b"]
+    host.dispatch({"op": "open", "source": SOURCE})
+    session = host.activity.session
+    response = BytesIO(b'{"message":{"content":"An answer."},"done":true}\n')
+    response.status = 200
+    conn = Mock()
+    conn.getresponse.return_value = response
+    try:
+        with (
+            patch.object(research, "available", return_value=True),
+            patch.object(
+                research, "collect", return_value=[research.Source("T", "url", excerpt)]
+            ) as collect,
+            patch.object(host, "ensure_runtime") as start,
+            patch(
+                "brain.live_session.LocalChat._checked_connection",
+                return_value=(conn, False),
+            ) as metadata,
+        ):
+            host.dispatch(
+                {
+                    "op": "coordinate",
+                    "session": session,
+                    "epoch": 0,
+                    "action": "research",
+                    "query": "Topic",
+                }
+            )
+            host.dispatch(host.queue.get(timeout=3))
+        assert collect.call_count == lookups
+        assert start.call_count == metadata.call_count == dispatches
+        assert conn.request.call_count == host.budget.requests == dispatches
+        assert host.budget.remaining == 1 - dispatches
+        assert events[-1]["done"] and events[-1]["success"] == bool(dispatches)
+        if dispatches:
+            assert excerpt in conn.request.call_args.args[2].decode()
+        else:
+            assert "context limit" in events[-1]["text"]
+    finally:
+        host.dispatch({"op": "stop", "session": session})
 
 
 def test_activity_records_require_structured_capture(service):

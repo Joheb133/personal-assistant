@@ -176,13 +176,15 @@ class Host:
                 port, self.models = self.resources.enter_context(local_runtime())
                 os.environ["AI_TEACHER_OLLAMA_PORT"] = str(port)
 
-    def task_provider(self):
-        if self.cloud:
-            return self.cloud
+    def ensure_model(self, model):
         self.ensure_runtime()
-        if "qwen3:8b" not in self.models:
-            raise ValueError("Missing discussion model.")
-        return LocalChat("qwen3:8b", budget=self.budget)
+        if model not in self.models:
+            raise ValueError("Missing local model " + model)
+
+    def task_provider(self):
+        return self.cloud or LocalChat(
+            "qwen3:8b", budget=self.budget, ensure_model=self.ensure_model
+        )
 
     def task(self, action, query=""):
         coord = self.coordinator
@@ -275,11 +277,9 @@ class Host:
             if stop.is_set():
                 return
             if chat is None:
-                self.budget.check_available()
-                self.ensure_runtime()
-                if model not in self.models:
-                    raise ValueError("Missing local model " + model)
-                chat = LocalChat(model, budget=self.budget)
+                chat = LocalChat(
+                    model, budget=self.budget, ensure_model=self.ensure_model
+                )
             answer = ""
             for part in chat.stream(prompt, history, image, stop, plan=plan):
                 if stop.is_set():
