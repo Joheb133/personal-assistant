@@ -324,7 +324,10 @@ class Host:
         self.mic_mode = "off"
 
     def cancel(self, *, keep_mic=False, replace=False):
-        self.guided = None
+        # A microphone onset can be the learner starting their attempt.
+        # Explicit cancellation and a change of source still retire it.
+        if not (keep_mic and self.guided and self.guided.stage == "exercise"):
+            self.guided = None
         self.developing = False
         self.answer_id = None
         if replace:
@@ -691,11 +694,24 @@ class Host:
             self.guided = Practice(activity, self.conversation, event.get("point"))
             self.send_control(self.guided.preview())
             return
-        practice = self.guided
+        if action in ("quick", "start", "check") and not self.accept_request(
+            event.get("request")
+        ):
+            return
+        if action == "quick":
+            practice = Practice(
+                activity, self.conversation, event.get("point"), quick=True
+            )
+        else:
+            practice = self.guided
         if not practice:
             raise ValueError("Reopen guided practice for this lesson.")
         if action == "link":
-            if practice.stage != "preview" or practice.options:
+            if (
+                practice.quick is not None
+                or practice.stage != "preview"
+                or practice.options
+            ):
                 raise ValueError("Choose a topic from the current preview.")
             practice.validate(activity, self.conversation, event)
             self.add_topic(event["topic"])
@@ -705,23 +721,27 @@ class Host:
         if action == "save":
             self.send_control(practice.save(activity, self.conversation, event))
             return
-        if action not in ("start", "check") or not self.accept_request(
-            event.get("request")
-        ):
+        if action not in ("quick", "start", "check"):
             return
+        if action == "start" and practice.quick is not None:
+            raise ValueError("Request a new exercise for this moment.")
         self.budget.check_available()
-        if action == "start":
+        if action != "check":
             pin = practice.start(activity, self.conversation, event)
         else:
             practice.attempt(activity, self.conversation, event)
         self.cancel()
         self.guided = practice
         self.answer_id = event["request"]
-        if action == "start":
+        if action != "check":
             self.send_reply({"op": "detour", "pin": pin})
         activity.touch()
         self.location = activity.location()
-        self.question = "Guided practice" if action == "start" else "Check my reasoning"
+        self.question = {
+            "start": "Guided practice",
+            "quick": "Quick practice",
+            "check": "Check my reasoning",
+        }[action]
         prompt, self.plan = practice.request()
         self.generate(prompt, None, self.question, history=())
 
@@ -1007,6 +1027,7 @@ class Host:
                     "lookup": research.available(),
                     "coordination": True,
                     "guidedPractice": True,
+                    "quickPractice": True,
                     "reviewAck": True,
                     "paired": bool(self.cloud and self.cloud.quick),
                     "preload": self.preload,
@@ -1071,7 +1092,12 @@ class Host:
                 self.speaker.cancel()
             if op == "_answer":
                 if self.read_aloud:
-                    self.speaker.feed("", True)
+                    cue = ""
+                    if self.guided and self.guided.stage == "asking":
+                        cue = " Start with “My answer is” when you’re ready."
+                    elif self.guided and self.guided.stage == "checking":
+                        cue = " Say “Back to the lesson” to continue."
+                    self.speaker.feed(cue, True)
                     if self.speaker.reply and self.speaker.reply.held:
                         self.send_reply(
                             {
@@ -1372,7 +1398,7 @@ class Host:
         elif op in ("mic_mode", "dictate"):
             mode = "once" if op == "dictate" else event["mode"]
             if op == "dictate" and not self.coordinator.discussing:
-                self.cancel()
+                self.cancel(keep_mic=True)
             if mode != "off":
                 a.touch()
             else:

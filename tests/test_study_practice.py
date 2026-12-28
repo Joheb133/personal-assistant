@@ -403,3 +403,129 @@ def test_streamed_practice_uses_only_previewed_evidence_and_never_grades_itself(
         assert s.sent[-1]["op"] == "return_plan"
     finally:
         s.close()
+
+
+def quick(s, *, here=False):
+    s.serial += 1
+    s.send(
+        "guided",
+        action="quick",
+        request=s.serial,
+        epoch=s.a.epoch,
+        point=None if here else s.a.return_point()["id"],
+        mode="collaborate",
+    )
+    s.key = s.host.guided.key
+    return s.sent[-1]["pin"]
+
+
+@pytest.mark.parametrize("mode", ["once", "chat"])
+def test_spoken_quick_attempt_bypasses_the_agenda_and_never_grades(lesson, mode):
+    from threading import Event
+
+    s = lesson
+    original = s.a.return_point()
+    pin = quick(s)
+    assert (pin["rate"], pin["at"], pin["mode"]) == (1.5, 27, "collaborate")
+    prompt = json.loads(s.generate.call_args.args[0])
+    assert prompt == {
+        "Saved question": original["question"],
+        "Location": original["location"],
+    }
+    assert s.generate.call_args.kwargs["history"] == ()
+    turn = s.reply(EXERCISE)
+    assert turn["quick"] and turn["receipt"] is None
+    h = s.host
+    h.preload = False
+    h.listener.stop = Event()
+    with patch.object(h.listener, "start"):
+        s.send("dictate" if mode == "once" else "mic_mode", mode=mode)
+    for k, text in [("onset", ""), ("voice", "My answer is " + ANSWER)]:
+        h.listener.emit(h.listener.stop, k, text)
+        h.dispatch(h.queue.get(timeout=1))
+    assert h.guided.key == s.key and h.guided.stage == "exercise"
+    s.action("check", answer=ANSWER)
+    assert json.loads(s.generate.call_args.args[0]) == {
+        **prompt,
+        "Exercise": EXERCISE,
+        "Attempt": ANSWER,
+    }
+    receipt = s.reply(FEEDBACK)
+    assert not receipt["receipt"] and receipt["quick"]
+    with pytest.raises(ValueError):
+        s.action("save", receipt=None, **ASSESSMENT)
+    with pytest.raises(ValueError):
+        s.action("link", topic="Uninvited")
+    assert s.generate.call_count == 2
+    assert s.a.return_point() == original
+    assert len(s.a.state["questions"]) == 1
+    s.send("return")
+    assert s.sent[-1]["pin"]["id"] == pin["id"]
+    s.send("returned", id=pin["id"], at=27, rate=1.5)
+    assert s.a.mode == "collaborate"
+    assert s.teacher.reindex_vault()["reviews"] == 0
+    assert all(
+        EXERCISE not in p.read_text(encoding="utf-8") for p in s.lib.root.rglob("*.md")
+    )
+
+
+def test_practise_current_passage_without_setup_or_an_earlier_question(tmp_path):
+    s = Session(tmp_path)
+    try:
+        with patch.object(s.host, "generate") as generate:
+            with pytest.raises(ValueError, match="No current lesson text"):
+                quick(s, here=True)
+            assert not generate.called and not detour.info(s.a)
+            with patch.object(s.a, "timer", side_effect=lambda: 0):
+                s.send(
+                    "sample",
+                    seq=2,
+                    epoch=0,
+                    at=27,
+                    playing=True,
+                    rate=1.5,
+                    caption="Distance divided by time gives the average speed.",
+                )
+                s.send("sample", seq=3, epoch=0, at=27.3, playing=False, rate=1.5)
+                pin = quick(s, here=True)
+                payload = json.loads(generate.call_args.args[0])
+                assert set(payload) == {"Location", "Lesson summary"}
+                assert "average speed" in payload["Lesson summary"]["summary"]
+                assert pin["replay_at"] == 27.3
+                s.reply(EXERCISE)
+                s.action("check", answer=ANSWER)
+                s.reply(FEEDBACK)
+                assert generate.call_count == 2
+                assert not s.a.return_point()
+            assert not s.teacher.get_study_agenda()
+            assert s.teacher.reindex_vault()["reviews"] == 0
+    finally:
+        s.close()
+
+
+def test_quick_practice_rejects_rewound_questions_no_questions_and_stale_answers(
+    lesson,
+):
+    s = lesson
+    s.host.conversation.session["questions"] = False
+    with pytest.raises(ValueError, match="Questions are off"):
+        quick(s)
+    assert not s.generate.called
+    s.host.conversation.session["questions"] = True
+    quick(s)
+    s.reply(EXERCISE)
+    s.send("sample", seq=2, epoch=1, at=2, rate=2)
+    with pytest.raises(ValueError):
+        s.action("check", answer=ANSWER)
+    with pytest.raises(ValueError):
+        quick(s)
+    assert s.generate.call_count == 1
+    assert s.teacher.reindex_vault()["reviews"] == 0
+
+
+def test_ignored_question_stays_out_of_practice(lesson):
+    s = lesson
+    s.send("question_action", action="ignore", id=s.a.return_point()["id"])
+    with pytest.raises(ValueError, match="Reopen the question"):
+        quick(s)
+    assert not s.generate.called and not detour.info(s.a)

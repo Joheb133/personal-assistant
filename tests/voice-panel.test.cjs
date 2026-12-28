@@ -1394,3 +1394,90 @@ test("revised article history cannot speak or display a stale explanation in the
   ordinaryReply(host);
   assert.doesNotMatch(get("answer").textContent, /Stale/);
 });
+
+function quickSession() {
+  const view = panel("main", {
+    quickPractice: true, guidedPractice: true, return_point: {
+      id: "p1", location: "0:00:27", question: "Why multiply?", status: "open",
+    },
+  });
+  const start = arm(view);
+  const { get, host } = view;
+  get("mode").value = "collaborate";
+  get("evidence").value = "current";
+  start()("Could you quiz me on that?");
+  const request = host.log.at(-1);
+  assert.equal(request.op, "guided");
+  assert.equal(request.action, "quick");
+  assert.equal(request.point, "p1");
+  assert.equal(request.mode, "collaborate");
+  assert.equal(request.image, undefined);
+  const deliver = () => host.receive({
+    op: "answer", id: request.request, text: "What is the speed?",
+    guided: { quick: true, stage: "exercise", key: "session-key" },
+  });
+  return { ...view, start, deliver };
+}
+
+test("a spoken exercise, answer and return use one ungraded detour", () => {
+  const { host, start, get, source, deliver } = quickSession();
+  deliver();
+  assert.match(get("guidedStatus").textContent, /My answer is/);
+  const answer = "4.5 m/s, because 9 divided by 2 is 4.5.";
+  start()("My answer is: " + answer);
+  const sent = host.log.at(-1);
+  assert.equal(sent.key, "session-key");
+  assert.equal(sent.action, "check");
+  assert.equal(sent.answer, answer);
+  start()("My answer is: duplicate");
+  assert.equal(host.log.at(-1), sent);
+  host.receive({ op: "answer", id: sent.request, text: "Correct units.",
+    guided: { quick: true, stage: "feedback", key: sent.key, receipt: null } });
+  assert.equal(get("guidedFeedback").hidden, true);
+  assert.match(get("guidedStatus").textContent, /Back to the lesson/);
+  get("savePractice").onclick();
+  assert.equal(host.log.some(e => e.action === "save" || e.action === "link"), false);
+  assert.equal(source.log.some(e => e.op === "evidence"), false);
+  assert.equal(host.log.some(e => e.op === "coordinate"), false);
+  start()("Back to the lesson.");
+  ordinaryReply(host);
+  assert.equal(host.log.at(-1).op, "return");
+  assert.equal(get("guided").hidden, true);
+  assert.equal(get("guidedAttempt").value, "");
+});
+
+test("reviewed speech keeps its exercise and the corrected answer", () => {
+  const { start, get, host, deliver } = quickSession();
+  deliver();
+  get("reviewSpeech").checked = true;
+  start()("My answer is 45");
+  assert.equal(host.log.some(e => e.action === "check"), false);
+  get("heardText").value = "My answer is 4.5 metres per second.";
+  get("submitHeard").onclick();
+  assert.equal(host.log.at(-1).answer, "4.5 metres per second.");
+  assert.equal(host.log.at(-1).key, "session-key");
+});
+
+test("speech that predates an exercise cannot be submitted as its answer", () => {
+  const { start, deliver, host } = quickSession();
+  const voice = start();
+  deliver();
+  voice("My answer is 9.");
+  assert.equal(host.log.some(e => e.action === "check" || e.op === "coordinate"), false);
+});
+
+test("quiz me on this part needs no pin, and closing retires the exercise", () => {
+  const view = panel("main", { quickPractice: true });
+  const { get, host } = view;
+  assert.equal(get("quickHere").hidden, false);
+  const start = arm(view);
+  start()("Quiz me on this part.");
+  const request = host.log.at(-1);
+  assert.equal(request.action, "quick");
+  assert.equal(request.point, null);
+  start()("Skip this exercise");
+  host.receive({ op: "answer", id: request.request, text: "Late problem",
+    guided: { stage: "exercise", key: "late", quick: true } });
+  assert.equal(get("guided").hidden, true);
+  assert.doesNotMatch(get("answer").textContent, /Late problem/);
+});

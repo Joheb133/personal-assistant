@@ -211,6 +211,16 @@ input {
   max-height: 6em;
   overflow: auto;
 }
+#quickHere {
+  margin: 10px 0;
+}
+#quickHere small {
+  display: block;
+  margin-top: 5px;
+}
+#quickPractice {
+  margin: 8px 0;
+}
 #guided {
   border-color: var(--accent);
 }

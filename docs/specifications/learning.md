@@ -19,6 +19,8 @@ The teacher distinguishes required knowledge from demonstrated mastery. Use the 
 
 #### Guided practice in Study Along
 
+The learner can request an ungraded exercise from the current lesson summary or a visible question without linking a topic. Share only the selected evidence, location and, on feedback, the exercise and learner's attempt. If there is no usable material, ask for a question first. Never issue a review receipt or update the agenda on this path. A graded review requires the explicit route below.
+
 The learner can request one exercise for a saved question on the current lesson. Offer concepts linked to that activity and requirements from active teaching sources with the same source identity. Follow weak prerequisites first. Preview the selected topic, current mastery, relevant gaps and strengths, target, evidence and explanation depth when available. Skip missing, archived and cyclic routes that have no ready topic. Adding a topic requires an explicit choice.
 
 Use the previewed teaching context for a fresh problem. For a prerequisite, hold back the harder question and its requirements until the learner has attempted the problem. Check the learner's own reasoning and connect the feedback to the lesson. Previous assistant replies and feedback cannot establish what the learner understands.

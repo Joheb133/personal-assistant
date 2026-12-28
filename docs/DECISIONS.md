@@ -116,6 +116,8 @@ A previous answer can still repeat withdrawn words. A vault change therefore inv
 
 Simple rules can miss paraphrases or misread a confidence statement. Keep labels inspectable, disagreements open and automatic capture off. Only a new selection can add evidence. An earlier comparison or question can be useful on another attempt, but only that attempt's own tutor reply can be presented as feedback on it. Reconsider the rules after a held-out comparison with local inference.
 
+**Practise before choosing a study plan · 28 December 2026.** A learner watching an unfamiliar course can ask for one exercise without first naming a topic or choosing a rating. [Quick practice](STUDY.md#practise-a-lesson-topic) uses the visible question or current lesson summary and waits for a deliberate attempt. A spoken attempt belongs to the exercise visible at the start of recording. The exercise, answer and feedback stay in the session. This avoids inferring a learning commitment or a score from an exploratory question. The tradeoff is that a learner who wants a scheduled review needs to start with guided practice.
+
 ## Maintaining the record
 
 When a choice changes, add the reason, alternatives considered, evidence and consequences. Mark the earlier entry as superseded and link to its replacement. Keep experimental results and open checks in [status](STATUS.md). Record a proposal as tentative until it has actually been adopted.

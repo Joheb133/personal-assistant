@@ -4,7 +4,7 @@ import json
 from dataclasses import dataclass
 from uuid import uuid4
 
-from . import detour, scheduler
+from . import detour, scheduler, study_topics
 from .activity import source_key
 from .conversation import Plan
 from .service import BrainService
@@ -127,25 +127,56 @@ def _text(value, limit, instruction):
     return value.strip()
 
 
-def current_point(activity, conversation, point_id):
+def current_point(activity, conversation, point_id, *, here=False):
     activity.check()
+    if not (conversation.defaults | conversation.session).get("questions", True):
+        raise ValueError(
+            "Questions are off. Choose Try an example for a worked solution."
+        )
+    if not detour.can_begin(activity):
+        raise ValueError("Reopen the question on the current lesson first.")
+    if here:
+        return None
     point = activity.return_point()
     if (
         not point
         or point["id"] != point_id
         or point["revised"]
-        or not detour.can_begin(activity)
+        or point.get("ignored_session") == activity.session
+        or not study_topics.turn_available(activity.state, point, activity.position)
     ):
         raise ValueError("Reopen the question on the current lesson first.")
-    if not (conversation.defaults | conversation.session).get("questions", True):
-        raise ValueError(
-            "Questions are off. Choose Try an example for a worked solution."
-        )
     return point
+
+
+def _quick_context(activity, point):
+    """One invited source only. Never fetch the agenda or an earlier tutor reply."""
+    data = {"Location": point["location"] if point else activity.location()}
+    if point:
+        data["Saved question"] = point["question"]
+    # Never attach the new section to a question from a different one.
+    same_section = (
+        not point
+        or activity.kind == "video"
+        or (
+            point["anchor"] == activity.state.get("anchor", "")
+            and point["location"] == activity.location()
+        )
+    )
+    if same_section:
+        cards = activity.topics(at=point["at"] if point else activity.position)
+        if cards:
+            data["Lesson summary"] = cards[0]
+    if not point and "Lesson summary" not in data:
+        raise ValueError(
+            "No current lesson text. Play a captioned passage or ask a question first."
+        )
+    return data
 
 
 def practice_request(context, exercise="", reasoning=""):
     data = dict(context)
+    target = "Saved question" if "Saved question" in context else "Lesson summary"
     if not exercise:
         # An advanced example can give away the method or displace the very
         # prerequisite we need to test. Reconnect it only during feedback.
@@ -161,18 +192,29 @@ def practice_request(context, exercise="", reasoning=""):
                 )
                 if field in context
             }
+        topic = (
+            "the Topic, targeting one gap if present"
+            if "Topic" in context
+            else (
+                f"the idea behind the {target}. Use only the supplied lesson material to "
+                "identify the idea. If the context is unclear, ask the learner to name the idea "
+                "instead of inventing a topic"
+            )
+        )
         instruction = (
             "Write only the givens of one fresh, self-contained problem and a question "
-            "asking the learner to explain their reasoning. Test only the Topic, targeting "
-            "one gap if present. State each given separately, with no repeated claims. "
+            f"asking the learner to explain their reasoning. Test only {topic}. "
+            "State each given separately, with no repeated claims. "
             "Include all needed assumptions and check for ambiguity and consistency. "
             "Begin with the situation. Omit topic labels, introductions, definitions, "
-            "formulas, hints, worked steps and solutions."
+            "formulas, hints, worked steps and solutions. Leave the choice of method "
+            "to the learner. Even if the source names the operation, do not name it "
+            "in your question."
         )
     else:
         data.update(Exercise=exercise, Attempt=reasoning)
         instruction = (
-            "First solve the Exercise independently of the Saved question. A sentence may "
+            f"First solve the Exercise independently of the {target}. A sentence may "
             "contain several claims with different roles. Evaluate each separately and "
             "distinguish correct and incorrect parts of the Attempt. For an error, "
             "identify the first mistaken step, show what that step actually gives, "
@@ -180,7 +222,8 @@ def practice_request(context, exercise="", reasoning=""):
             "For a correct answer, cite one specific step that makes it work. "
             "Never credit reasoning the learner did not express. For quantities, keep "
             "units throughout and check which units remain in the result. "
-            "Only in a separate final sentence, connect this step to the Saved question. "
+            f"Only in a separate final sentence, relate the idea to the {target}. "
+            "Keep invented exercise details distinct from lesson evidence. "
             "If the exercise is flawed or the answer is not assessable, say so and recommend "
             "skipping the review. Do not ask another question."
         )
@@ -197,11 +240,14 @@ def practice_request(context, exercise="", reasoning=""):
 class Practice:
     """A session-only preview and attempt. Never infer a score from model output."""
 
-    def __init__(self, activity, conversation, point_id):
-        point = current_point(activity, conversation, point_id)
+    def __init__(self, activity, conversation, point_id, *, quick=False):
+        self.epoch = activity.epoch
+        self.here = quick and point_id is None
+        point = current_point(activity, conversation, point_id, here=self.here)
         self.point_id = point_id
         self.key = uuid4().hex
-        self.options = choices(activity, point, conversation)
+        self.quick = _quick_context(activity, point) if quick else None
+        self.options = [] if quick else choices(activity, point, conversation)
         self.stage = "preview"
         self.focus = None
         self.exercise = self.reasoning = ""
@@ -218,10 +264,18 @@ class Practice:
         }
 
     def validate(self, activity, conversation, event):
-        if event.get("key") != self.key or event.get("epoch") != activity.epoch:
+        if (
+            event.get("key") != self.key
+            or event.get("epoch") != activity.epoch
+            or self.epoch != activity.epoch
+        ):
             raise ValueError("This practice session has changed.")
         activity.checkpoint()
-        point = current_point(activity, conversation, self.point_id)
+        point = current_point(activity, conversation, self.point_id, here=self.here)
+        if self.quick is not None:
+            if self.here and self.quick != _quick_context(activity, None):
+                raise ValueError("This passage changed. Start another exercise.")
+            return point
         if self.saved is not None:
             return point
         if self.submitted is not None:
@@ -243,16 +297,18 @@ class Practice:
 
     def start(self, activity, conversation, event):
         index = event.get("choice")
-        if (
-            self.stage != "preview"
-            or type(index) is not int
-            or not 0 <= index < len(self.options)
-        ):
+        if self.stage != "preview":
             raise ValueError("Choose a topic from the current preview.")
-        self.focus = self.options[index]
-        point = self.validate(activity, conversation, event)
+        if self.quick is None:
+            if type(index) is not int or not 0 <= index < len(self.options):
+                raise ValueError("Choose a topic from the current preview.")
+            self.focus = self.options[index]
+            point = self.validate(activity, conversation, event)
+            question = point["question"]
+        else:
+            question = self.quick.get("Saved question", "Practise this passage")
         mode = event.get("mode", activity.mode)
-        pin = detour.begin(activity, point["question"], mode, exact=True)
+        pin = detour.begin(activity, question, mode, exact=True)
         self.stage = "asking"
         return pin
 
@@ -278,7 +334,9 @@ class Practice:
     def request(self):
         if self.stage not in ("asking", "checking"):
             raise ValueError("No practice response requested.")
-        return practice_request(self.focus.context, self.exercise, self.reasoning)
+        return practice_request(
+            self.quick or self.focus.context, self.exercise, self.reasoning
+        )
 
     def interrupted(self):
         if self.stage == "asking":
@@ -295,13 +353,15 @@ class Practice:
             self.exercise = text
         elif self.stage == "checking":
             self.stage = "feedback"
-            self.receipt = "practice-" + uuid4().hex
+            if self.quick is None:
+                self.receipt = "practice-" + uuid4().hex
         else:
             raise ValueError("This exercise is no longer waiting for a reply.")
         return {
             "stage": self.stage,
             "key": self.key,
-            "topic": self.focus.context["Topic"],
+            "topic": self.focus.context["Topic"] if self.focus else "Quick practice",
+            "quick": self.quick is not None,
             "exercise": self.exercise,
             "answer": self.reasoning,
             "receipt": self.receipt,

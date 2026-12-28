@@ -85,6 +85,7 @@
           <summary id="pointTitle"></summary>
           <p id="pointQuestion"></p>
           <small id="pointAnswer"></small>
+          <button id="quickPractice" hidden>Quiz me on this question</button>
           <div class="row">
             <button id="revisit">Replay</button>
             <button id="practice">Try an example</button>
@@ -115,13 +116,17 @@
           voice with Alt + Shift + Q.
         </div>
         <small id="context"></small>
+        <div id="quickHere" hidden>
+          <button id="quizHere">Quiz me on this part</button>
+          <small>One exercise with your selected model. No grade or agenda change.</small>
+        </div>
         <section id="guided" class="card" aria-labelledby="guidedTitle" hidden>
           <div class="row">
             <strong id="guidedTitle"></strong>
             <button id="skipPractice">Skip</button>
           </div>
           <div id="guidedLink" hidden>
-            <p>This lesson has no linked topic yet. Add one to your local study agenda to practise it here.</p>
+            <p>Link a topic to save reviews, or choose “Quiz me on this question” for an exercise without a grade.</p>
             <label for="guidedTopic">What are you learning?</label>
             <textarea id="guidedTopic" maxlength="120" rows="1"></textarea>
             <button id="linkTopic">Add topic to agenda</button>

@@ -6,6 +6,8 @@ Open [Start Assistant.cmd](Start%20Assistant.cmd) and ask **“What can you do r
 
 **Check it automatically.** [Test Assistant.cmd](Test%20Assistant.cmd) runs a short offline check with disposable users. The [testing guide](docs/SIMULATION.md) covers longer conversations, simulated months of vault changes and [voice trials](docs/VOICE-TRIALS.md). No account, microphone or personal notes are needed for the default check.
 
+**Learn from a course.** [Set up Study Along](docs/STUDY.md#setup-and-removal), invite it into a captioned lesson and select **Read aloud** and **Hands-free** with headphones. Try “Quiz me on this part”, “My answer is…” and “Back to the lesson”. [Quick practice](docs/STUDY.md#practise-a-lesson-topic) leaves your schedule alone.
+
 **Try it yourself.** [Try Assistant.cmd](Try%20Assistant.cmd) opens a practice session with local Ollama and temporary notes. Close it to reset the trial. Use **Start Assistant.cmd** for the selected discussion model and real Windows integrations. Study Along and T3 use the regular vault even during desktop practice. The [optional testing brief](docs/TEST-BRIEF.md) focuses on your headset and teaching experience.
 
 ## Picking up development in a new thread

@@ -39,6 +39,8 @@ Save one candidate question per source at submission so an interrupted answer ca
 
 For [guided practice](learning.md#guided-practice-in-study-along), honour the current question setting. A local preview makes no model request. Starting the exercise preserves an existing teaching detour or pins the current position, speed and mode. Retire the draft on interruption, seek or a new invitation. A skipped exercise leaves the return point available. Require a matching player confirmation before clearing the pin on return.
 
+With listening enabled, accept an explicit spoken request to practise the current passage or a visible question. Use an ungraded exercise by default. Accept “My answer is…” as an attempt only if the exercise was already displayed when the recording started and remains current at submission. Honour speech review. Keep playback commands local, including recovery after an output failure. A return to the lesson restores the original mode as well as playback.
+
 Keep one teaching detour per activity. Preserve its origin, speed, prior mode and replay boundary through follow-ups, seeks and restarts. Confirm the player or section reached the target before clearing the pin. A changed source requires an explicit invitation. A changed article revision requires checking the section again.
 
 Ground each experiment in two eligible records. Store the proposal separately with evidence references. Honour pause, snooze and dismissal across clients and suppress proactive repeats of the same experiment for 24 hours. Before generating local variations, recheck both excerpts and feedback. Keep variations in the session.

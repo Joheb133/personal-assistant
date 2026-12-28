@@ -65,12 +65,22 @@ If an article revision changes or cannot be verified, check the current section 
 
 ## Practise a lesson topic
 
+For an exercise without a grade, turn on **Read aloud** and choose **Hands-free** with headphones. Try this while a captioned course is playing.
+
+1. Say **“Quiz me on this part.”** The player pauses. The tutor uses a short summary of the part you just watched. If there is no summary yet, ask about the lesson first and say **“Quiz me on that.”** This uses the saved question shown in the panel. You can also use the matching buttons.
+2. Wait for the problem. Say **“My answer is…”** and explain your reasoning. You can also type it. The tutor checks your reasoning once. **“Skip this exercise”** drops the draft.
+3. Say **“Back to the lesson.”** Study Along asks the player to restore the saved position and speed and waits for confirmation before clearing the return point.
+
+The exercise and feedback each use one request. The model gets the location, the saved question if selected and a relevant lesson summary when available. Feedback adds the exercise and your answer. With ChatGPT selected these go to OpenAI. Quick practice saves no attempt, review or agenda item. The ordinary lesson checkpoint and earlier discussion stay in place. If you have disabled questions, use **Try an example** for a worked explanation.
+
+For practice that can update your study schedule, use **Guided practice**.
+
 1. Open a saved question and choose **Guided practice**. If the lesson has no linked topic or matching course requirement, enter a topic and choose **Add topic to agenda**. Linking a topic saves it locally without grading it.
-2. Check the preview. If a prerequisite needs work, you can practise that step first. **Start exercise** asks the selected model for one problem. Type your reasoning and choose **Get feedback** for the second model request. The preview itself uses no model requests.
+2. Check the preview. If a prerequisite needs work, you can practise that step first. **Start exercise** asks the selected model for one problem. Say **“My answer is…”** or type your reasoning and choose **Get feedback** for the second model request. The preview itself uses no model requests.
 3. Check the feedback against the problem. Choose **Skip** to leave your schedule alone. To record a review, choose how hard recall was, rate your current understanding and describe one gap or strength. **I checked my answer · Save review** stores the exercise, your answer, your ratings and your observation in the learning vault. It shows when to review the topic again.
 4. Choose **Back to lesson** to restore your position, playback speed and mode. An existing teaching detour keeps its original return point. **End here** closes the detour without jumping.
 
-The selected model sees the relevant details in the preview. When you practise a prerequisite, the harder lesson question and its requirements wait until feedback. Feedback also sends the exercise and the answer you type. These requests omit frames, previous replies and unrelated notes. With ChatGPT selected, these details go to OpenAI. The draft clears when you interrupt, seek or close the session. A confirmed learning review survives forgetting the activity.
+The selected model sees the relevant details in the preview. When you practise a prerequisite, the harder lesson question and its requirements wait until feedback. Feedback also sends the exercise and your answer. These requests omit frames, previous replies and unrelated notes. With ChatGPT selected, these details go to OpenAI. The draft clears when you interrupt, seek or close the session. A confirmed learning review survives forgetting the activity.
 
 With questions turned off, **Try an example** still gives a worked example. Ordinary questions, examples, rewinds and skipped practice never change mastery.
 
@@ -116,6 +126,15 @@ This PC already has the project environment, portable runtime, model files and p
 The installer points the current user's Chrome, Edge and Chromium native messaging entries for `org.personal.study_along` to `data/study-host.json`. The host accepts the unpacked extension ID `icigdmfkoakehbblffgckbhnbkooeioj`. Keep the checkout in place. If the bridge is unavailable, check the ID and rerun the installer. To uninstall, remove the extension in the browser and run `.\.venv\Scripts\python.exe -m brain.course_host remove` from the original directory. This leaves saved activities and model weights in place.
 
 ## Reproduce the checks
+
+The [spoken session](../scripts/study_session.py) uses a real Chromium player, the extension and the Python host from the current checkout. It substitutes the native transport and audio devices. It needs FFmpeg and Playwright Chromium. It works without installing the browser bridge.
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.study_session
+.\.venv\Scripts\python.exe -m scripts.study_session --here --speech
+```
+
+By default the session uses fixed learner words and tutor replies. Add `--here` to start from captions without a saved question. Add `--speech` to synthesise and recognise the learner locally and render replies to a silent output. Add `--plan` to send the synthetic lesson to the selected ChatGPT model and show usage. The limit is two calls with `--here` or three with the opening question. Inspect the exercise and feedback for teaching quality separately.
 
 Use disposable profiles and vaults. The browser checks require Windows speech synthesis, FFmpeg on PATH, the registered bridge, local weights and Playwright's Chromium. The test copy grants access to the fixture origin to simulate activation. Only the final command samples a public YouTube video and requires live playback. It uses a temporary signed-out profile.
 

@@ -972,6 +972,18 @@ CONTROLS = (
         fields={"answer": str},
     ),
     control(
+        "quick_practice",
+        "Try one exercise and explain your answer aloud",
+        "Quiz me on this part",
+        "current lesson summary or a saved question, then your attempt",
+        "ask for an exercise and feedback without scheduling a review",
+        "the exercise, feedback and return point",
+        clients=STUDY,
+        needs=("unchanged", "current_detour", "questions_on", "model"),
+        cancel="skip the exercise or return to the lesson",
+        fields={"answer": str},
+    ),
+    control(
         "guided_practice",
         "Practise a linked lesson topic and check the reasoning",
         "Guided practice",

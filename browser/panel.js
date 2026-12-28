@@ -38,6 +38,7 @@ function clearGuided() {
   if (!guided) return;
   if (guided.started) $("answer").textContent = $("context").textContent = "";
   guided = null;
+  $("quickHere").hidden = !saved?.quickPractice;
   $("guided").hidden = true;
   $("guidedChoice").replaceChildren();
   for (const id of ["guidedWork", "guidedDetails", "guidedTitle", "guidedStatus"])
@@ -47,6 +48,7 @@ function clearGuided() {
 }
 function practiceStage(section, title, status = "") {
   $("guided").hidden = false;
+  $("quickHere").hidden = true;
   $("guidedTitle").textContent = title;
   $("guidedStatus").textContent = status;
   $("skipPractice").textContent = section ? "Skip" : "Close";
@@ -99,13 +101,27 @@ $("linkTopic").onclick = () => {
   post({ op: "guided", action: "link", key: guided.key, epoch, topic });
 };
 function practiceTurn(action, fields) {
-  if (!guided?.key || guided.pending || answerId != null) return;
+  if (!guided || (!guided.key && action !== "quick") || guided.pending || answerId != null) return;
   guided.started = true;
   answerId = ++serial;
   $("answer").textContent = "";
-  practicePending(action, action === "start" ? "Preparing an exercise…" : "Checking your reasoning…");
+  practicePending(action, action === "check" ? "Checking your reasoning…" : "Preparing an exercise…");
   post({ op: "guided", action, key: guided.key, epoch, request: answerId, ...fields });
 }
+function quickPractice(here) {
+  if (!saved?.quickPractice) return show(upgradeNotice);
+  if (closed || !session || reviewMoment || seeking) return;
+  if (!here && (!point || point.revised || point.ignored_session === session))
+    return show("Choose a current question or say “Quiz me on this part”.");
+  cancel();
+  if (info.kind === "video") control("pause");
+  $("point").open = false;
+  guided = { quick: true };
+  practiceStage(null, "Quick practice");
+  practiceTurn("quick", { point: here ? null : point.id, mode: $("mode").value || "follow" });
+}
+$("quickPractice").onclick = () => quickPractice(false);
+$("quizHere").onclick = () => quickPractice(true);
 $("startPractice").onclick = () => practiceTurn("start", {
   choice: Number($("guidedChoice").value), mode: $("mode").value || "follow",
 });
@@ -116,21 +132,66 @@ $("checkPractice").onclick = () => {
 };
 function showPracticeReply(msg) {
   const turn = msg.guided;
-  if (!guided || turn.key !== guided.key) return;
+  if (!guided || !turn.key || !!guided.quick !== !!turn.quick) return;
+  if (guided.pending === "quick" && turn.stage === "exercise") guided.key = turn.key;
+  if (turn.key !== guided.key) return;
   practicePending(null, "");
+  guided.stage = turn.stage;
   $("answer").textContent = msg.text;
   $("answer").scrollTop = 0;
   if (turn.stage === "exercise") {
-    practiceStage("guidedExercise", "Your turn");
+    practiceStage("guidedExercise", "Your turn", "Say “My answer is…” or type your reasoning.");
     $("guidedAttempt").focus();
     show("Practice · session only");
   } else if (turn.stage === "feedback") {
+    if (guided.quick) {
+      practiceStage(null, "Feedback · no grade saved", "Say “Back to the lesson” to continue.");
+      show("Practice complete");
+      $("answer").scrollIntoView?.({ block: "start" });
+      return;
+    }
     guided.receipt = turn.receipt;
     $("guidedWork").textContent = turn.exercise + "\n\nYour answer\n" + turn.answer;
     practiceStage("guidedFeedback", "Review · " + turn.topic);
     show("Feedback · no review saved");
   }
   $("answer").scrollIntoView?.({ block: "start" });
+}
+// Only an explicit attempt for this exercise bypasses ordinary conversation.
+// Capture the original words, including punctuation, after the spoken lead-in.
+function practiceCommand(submitted, phrase, isVoice, exercise) {
+  const command = phrase.replace(/^(?:can|could|would) you (?:please )?/, "");
+  if (/^(?:quiz me(?: on (?:that|this|this part|this question))?|give me a practice question|another practice question)$/.test(command)) {
+    if (!isVoice) $("question").value = "";
+    if (guided?.pending) return true;
+    const here = command.endsWith("this part") || (!point && !command.endsWith("this question"));
+    quickPractice(here);
+    return true;
+  }
+  if (guided && /^(?:skip|cancel|close) (?:this |the )?(?:exercise|practice)$/.test(command)) {
+    if (!isVoice) $("question").value = "";
+    $("skipPractice").onclick();
+    return true;
+  }
+  const answer = submitted.match(/^(?:jarvis[,\s]+)?my (?:answer|reasoning) is\b[:,\s]*([\s\S]*)$/i);
+  if (!answer || (!guided && !exercise)) return false;
+  if (guided?.stage !== "exercise" || guided.pending || (isVoice && exercise !== guided.key)) {
+    show("Wait for the current exercise, then give your answer.");
+    return true;
+  }
+  const text = answer[1].trim();
+  if (!text || text.length > 1600) {
+    $("guidedStatus").textContent = "Give your answer in up to 1,600 characters. Nothing sent.";
+    if (text && isVoice) {
+      $("guidedAttempt").value = text;
+      $("guidedAttempt").focus();
+    }
+    return true;
+  }
+  if (!isVoice) $("question").value = "";
+  $("guidedAttempt").value = text;
+  $("checkPractice").onclick();
+  return true;
 }
 $("savePractice").onclick = () => {
   if (!guided?.receipt || guided.pending) return;
@@ -247,6 +308,7 @@ function renderPoint(value, expand = false) {
   $("pin").hidden = pinned;
   $("practice").hidden = !!point.revised;
   $("guidedPractice").hidden = !saved?.guidedPractice || !!point.revised;
+  $("quickPractice").hidden = !saved?.quickPractice || !!point.revised || point.ignored_session === session;
   $("revisit").hidden =
     point.revised || (info.kind === "article" && !point.anchor);
   $("revisit").textContent = info.kind === "video" ? "Replay" : "Go to section";
@@ -589,14 +651,14 @@ function hear(msg) {
     $("heard").hidden = false;
     $("heard").textContent = "I heard “" + text + "”";
     heardTimer = setTimeout(clearHeard, 8000);
-    return ask(text, null, preview);
+    return ask(text, null, preview, started.exercise);
   }
   setMic("off");
   if (playing) {
     dismissReview();
     return show("Pause the lesson and speak again.");
   }
-  reviewMoment = { pos, epoch, chapter, preview };
+  reviewMoment = { pos, epoch, chapter, preview, exercise: started.exercise };
   $("heardAt").textContent =
     "I heard… · " +
     (info.kind === "video" ? clock(pos) : $("position").textContent);
@@ -612,7 +674,7 @@ $("submitHeard").onclick = () => {
   if (!text) return dismissReview();
   const moment = reviewMoment;
   clearHeard();
-  ask(text, moment, moment.preview);
+  ask(text, moment, moment.preview, moment.exercise);
 };
 $("heardText").onkeydown = (e) => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
@@ -722,7 +784,7 @@ function acknowledgeReview() {
   const shown = displayedReview();
   if (shown) post({ op: "review_shown", epoch, review: shown.id });
 }
-function ask(spoken, origin = null, preview = null) {
+function ask(spoken, origin = null, preview = null, exercise = null) {
   if (closed || !session || reviewMoment) return;
   const isVoice = typeof spoken === "string";
   const submitted = (isVoice ? spoken : $("question").value).trim();
@@ -750,6 +812,7 @@ function ask(spoken, origin = null, preview = null) {
     if (!isVoice) $("question").value = "";
     return playback(submitted);
   }
+  if (practiceCommand(submitted, phrase, isVoice, exercise)) return;
   // Let the shared host decide whether this is an aside before interrupting
   // the primary stream, changing its question or requesting page evidence.
   const id = ++serial;
@@ -1059,6 +1122,7 @@ function startSession(msg) {
   }
   $("preload").checked = !!msg.preload;
   saved = msg;
+  $("quickHere").hidden = !msg.quickPractice;
   renderDetour(msg.detour);
   renderPoint(msg.return_point, true);
   renderTopics(msg.topics, true);
@@ -1338,6 +1402,7 @@ $("follow").onclick = () => {
         const shown = displayedReview();
         const preview = shown && msg.review === shown.id ? shown : null;
         recordingMoment = { epoch, chapter, preview, utterance: msg.utterance, follow: msg.text === "follow" };
+        if (guided?.stage === "exercise" && !guided.pending) recordingMoment.exercise = guided.key;
         if (submission && submission.phase !== "answer") retireSubmission();
         if (info.kind === "video") control("pause");
         $("micState").textContent = "Mic on - listening...";
