@@ -21,6 +21,10 @@ A paired answer or a test of two distinct models needs room for both requests be
 
 The app checks up to **32 KiB of UTF-8 JSON** per request, including instructions, history and evidence. It drops older optional history first. A selected frame has a separate limit of 1,500,000 bytes before encoding. A refusal leaves the provider selection unchanged. Try a narrower question or less evidence.
 
+Desktop help checks the example question against the selected model’s input limit locally. If the question fits but the optional list of actions does not, the assistant can still discuss it. The model receives no action list for that turn. Explicit local commands still work, including local reviews for recognised requests in a longer question. Each actual request is checked again with its own wording and context.
+
+Help checks the prompts for side questions, both branches of a paired answer, background work and lesson questions separately. It can use current session context. It does not retrieve notes, read archived transcripts, capture frames or perform a lookup. Help can check only the minimum input for evidence that has yet to be collected. The actual evidence can still exceed the limit.
+
 Ask “List capabilities” to check what the session can do. With one request left you can still ask a question. Paired answers and optional local preloading need room for two. Help checks the remaining allowance without sending a request. Image support for a plan model is confirmed only when the provider accepts the selected frame.
 
 You can lower these limits in the launching environment with `AI_TEACHER_MAX_REQUESTS` and `AI_TEACHER_MAX_INPUT_BYTES`. Use whole numbers. Zero disables model requests. Invalid values stop generation. A fresh client process starts a new allowance. Separate clients, the [idle worker](WORKER.md) and T3 have independent limits.
@@ -50,6 +54,8 @@ To try a different synthetic exchange, adapt `Fixture.prepare` and the linked-re
 The main model handles every model request by default. In **Assistant Models**, choose **Load models**, keep your main choice and optionally pick a second model from the same account. **Test and use** sends a short check to each distinct selection. Restart the desktop or open a new Study Along session. Choose **Use main model** in the second list to turn this off.
 
 Try “Quick answer, what does KV stand for?” The optional second model handles short conversational requests, simple facts, some clarifications and short side questions. Routing uses English phrases locally. Long, multipart and explicitly detailed questions normally stay on the main model. Main discussions with images or enabled desktop note retrieval, teaching detours, practice and experiment drafts use the main model. Both models use the same ChatGPT account. Selecting a quick model does not guarantee lower latency.
+
+If you change or remove the quick model while a session is open, reopen the session to use the new selection. Help hides examples that would still request the old model. A session opened without a quick model uses its primary model for side questions.
 
 Ordinary questions use at most one model. For a standalone question, **Brief + detail (2 calls)** or “Brief and detail, explain KV caching” sends the same question to both selected models concurrently. The quick model gives an intuitive overview. The main model prepares a more detailed answer separately. Only the overview can speak automatically. Ask “Read the results” for the details. This uses two plan requests. The two models can disagree and either can finish first.
 

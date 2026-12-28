@@ -85,8 +85,14 @@ class User:
         )
         if result is None:
             plan = self.dialogue.plan(text, adaptive=True)
+            history = tuple(self.session.history)
             configured = client_actions.model_turn(
-                self.provider, plan, None, self.use_memories, self.dispatcher
+                self.provider,
+                plan,
+                None,
+                self.use_memories,
+                self.dispatcher,
+                history=history,
             )
             source = respond(
                 note,
@@ -96,11 +102,15 @@ class User:
                 chat=self.provider,
                 use_memories=self.use_memories,
                 plan=configured,
-                history=tuple(self.session.history),
+                history=history,
             )
-            if configured is not plan:
+            if client_actions.reviewable(self.provider, plan, None, self.use_memories):
                 source = client_actions.contextual_turn(
-                    source, self.dispatcher, text, turn.stopped
+                    source,
+                    self.dispatcher,
+                    text,
+                    turn.stopped,
+                    suggestions=configured is not plan,
                 )
             chunks = list(source)
             completed = (
