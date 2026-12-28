@@ -154,6 +154,74 @@ def test_study_microphone_packets_belong_to_one_listen_and_utterance(
     generate.assert_not_called()
 
 
+def test_study_bookmark_drops_words_but_reports_followups_and_timeout(
+    lesson, monkeypatch
+):
+    from unittest.mock import Mock
+
+    from brain import voice
+
+    host, send, sent, generate = lesson
+    listener = host.listener
+    tag = listener.stop = Event()
+    host.preload = False
+    monkeypatch.setattr(voice, "FOLLOW_SECONDS", 1)
+    monkeypatch.setattr(voice, "likely_speech", lambda _: True)
+    monkeypatch.setattr("webrtcvad.Vad.is_speech", lambda _, b, rate: bool(b[0]))
+    monkeypatch.setattr(
+        listener.engine, "words", Mock(side_effect=["Expired.", "Fresh."])
+    )
+    detector = Mock()
+    detector.predict.return_value = {"wake": 1.0}
+    with (
+        patch.object(listener, "start"),
+        patch.object(host.speaker, "wake_cue"),
+        patch("brain.voice.time") as capture,
+    ):
+        send("mic_mode", mode="conversation", commandId=1)
+        capture.monotonic.return_value = host.command_at + 1
+
+        def drain():
+            while not host.queue.empty():
+                host.dispatch(host.queue.get_nowait())
+
+        def blocks():
+            yield from [b"W" * 640] * 4
+            drain()
+            onset = sent[-1]
+            assert onset["key"] == "onset"
+            yield from [b"A" * 640] * 12 + [bytes(640)] * 45
+            # Both the obsolete words and the current listener's follow-up
+            # status are now queued behind a separate panel command.
+            send("bookmark", label="Marked", commandId=2)
+            drain()
+            follow = sent[-1]
+            assert follow["key"] == "ready" and follow["text"] == "follow"
+            assert follow["stateOnly"] and follow["listenerId"] == 1
+            assert follow["signalId"] > onset["signalId"]
+            assert not host.active_utterance and "Expired." not in str(sent)
+            capture.monotonic.return_value = host.command_at + 2
+            yield from [b"A" * 640] * 12 + [bytes(640)] * 45
+            drain()
+            assert any(m.get("key") == "voice" and m["text"] == "Fresh." for m in sent)
+            yield from [bytes(640)] * 50
+            send("bookmark", label="Again", commandId=3)
+            drain()
+            end = sent[-1]
+            assert end["key"] == "ready" and end["text"] == "conversation"
+            assert end["stateOnly"] and end["listenerId"] == 1
+            assert end["signalId"] > follow["signalId"]
+
+        listener.consume(
+            "conversation",
+            blocks(),
+            lambda k, v="": listener.emit(tag, k, v),
+            detector,
+            tag,
+        )
+    generate.assert_not_called()
+
+
 def test_study_queued_speech_cannot_cross_onsets_in_one_listener(lesson):
     host, send, sent, _ = lesson
     listener = host.listener

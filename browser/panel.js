@@ -156,10 +156,17 @@ function post(event) {
       // the matching player command is still waiting for its destination.
       if (event.op !== "cancel") playerRequest = null;
       event = { ...event, commandId: ++commandId };
-      if (event.op === "mic_mode" || event.op === "dictate")
+      if (event.op === "mic_mode" || event.op === "dictate") {
         listenerId = commandId;
-      else if (micMode === "once") micOff();
-      else if (recordingMoment) showMicIdle(recordingMoment.follow);
+        lastMicSignal = 0;
+      } else if (micMode === "once") micOff();
+      else if (recordingMoment) {
+        // Only the listener knows whether recognition opened a follow-up
+        // window. Don't promise wake-only listening while it is finishing.
+        if (micMode === "conversation" && !recordingMoment.follow)
+          $("micState").textContent = "Mic on";
+        else showMicIdle(recordingMoment.follow);
+      }
       recordingMoment = null;
       if (reviewMoment) clearHeard();
       // Arming the microphone can accompany an answer to a prompt. A
@@ -238,15 +245,19 @@ function micOff() {
   $("micState").textContent = "Microphone off";
   if ($("status").textContent === dictatePrompt) show("Microphone off");
 }
-function applyMicShutdown(msg) {
-  // A failure can cross a new request on the native port. It can only
-  // switch off the same listener, without acting on the current request.
+function applyMicState(msg) {
+  // A status can cross a new request on the native port. Only update the
+  // same listener's indicator. Never consume a frame, review or transcript.
   if (micMode === "off" || recordingMoment || msg.listenerId !== listenerId ||
       !Number.isSafeInteger(msg.commandId) || msg.commandId < listenerId ||
       msg.commandId > commandId) return;
-  const failed = msg.key === "failed" && msg.mode === "off" &&
-    Number.isSafeInteger(msg.utterance) && (msg.utterance === 0 || msg.utterance >= lastUtterance);
-  if (msg.op === "audio_saved" || failed) micOff();
+  if (msg.op === "audio_saved") return micOff();
+  if (!Number.isSafeInteger(msg.utterance) ||
+      (msg.utterance !== 0 && msg.utterance < lastUtterance)) return;
+  if (msg.key === "failed" && msg.mode === "off") micOff();
+  if (msg.key === "ready" && msg.mode === micMode &&
+      (msg.text === micMode || (micMode === "conversation" && msg.text === "follow")))
+    showMicIdle(msg.text === "follow");
 }
 function showMicIdle(follow) {
   $("micState").textContent = {
@@ -400,6 +411,7 @@ let reviewMoment = null,
   recordingMoment = null,
   micMode = "off",
   listenerId = 0,
+  lastMicSignal = 0,
   lastUtterance = 0,
   heardTimer;
 function clearHeard() {
@@ -970,7 +982,13 @@ $("follow").onclick = () => {
     }
     if (msg.op === "mic" || msg.op === "audio_saved") {
       if (msg.listenerId != null && msg.listenerId !== listenerId) return;
-      if (msg.stateOnly || msg.commandId !== commandId) return applyMicShutdown(msg);
+      if (msg.signalId != null && (msg.key === "ready" || msg.key === "onset")) {
+        if (!Number.isSafeInteger(msg.signalId) || msg.signalId <= lastMicSignal ||
+            !Number.isSafeInteger(msg.commandId) || msg.commandId < listenerId ||
+            msg.commandId > commandId) return;
+        lastMicSignal = msg.signalId;
+      }
+      if (msg.stateOnly || msg.commandId !== commandId) return applyMicState(msg);
     }
     if (msg.op === "ordinary" || msg.op === "interpreted") {
       if (submission?.phase !== "interpret" || msg.id !== submission.id) return;

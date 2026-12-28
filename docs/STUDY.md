@@ -26,6 +26,8 @@ Choose **Hey Jarvis** for a course. Say the wake phrase, wait for the player to 
 
 Interrupting, switching the microphone or submitting another request discards any speech still being recognized, including buffered audio. For example, choosing **Bookmark** ends a single dictation and leaves hands-free mode ready for new speech. If the microphone stops delivering audio, the panel switches to **Microphone off**. You can still type or select a listening mode to try again. Restarting the microphone cannot bring back discarded speech.
 
+In **Jarvis + follow-ups**, choosing **Bookmark** discards the pending words but can leave the microphone listening for follow-ups. While the panel shows **Mic on · follow-ups (30s)** you can speak without a wake phrase. **Waiting for Hey Jarvis** means the wake phrase is required again. Turn the microphone off to stop listening entirely.
+
 Wait for the approval prompt to appear before you start speaking. Earlier speech cannot approve it, even if recognition finishes later or you edit the transcript. “Yes”, “No” and “Cancel” work without a frame and stay on this device. A different question or action, even a recap or a request that fails to find a frame, cancels the approval. Ask for the action again to get a new prompt.
 
 The buttons below the answer control speech. Try **Pause speech**, **Resume**, **Restart** or **Repeat last**. Say “Resume speech” to continue the reply or “Resume” to play the video. Replaying a sentence uses the current session’s text and creates no new lesson question. **Audio settings** shares the pause length with the desktop. [Speech controls and timing](LIVE.md#speech-controls)

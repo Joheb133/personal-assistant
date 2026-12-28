@@ -219,6 +219,57 @@ test("Bookmark retires a single dictation before its transcript or failure arriv
   }
 });
 
+test("Bookmark retires words without hiding live follow-ups or their expiry", () => {
+  for (const stateOnly of [false, true]) {
+    const view = panel("main");
+    const { host, get, source } = view;
+    const start = arm(view, "conversation");
+    const listenerId = host.log.at(-1).commandId;
+    const expired = start();
+    expired("", "decoding");
+    get("mark").onclick();
+    assert.doesNotMatch(get("micState").textContent, /Waiting for Hey Jarvis/);
+    showDeletion(view);
+    get("evidence").value = "current";
+    const state = () => [host.log.length, source.log.length, get("status").textContent];
+    const before = state();
+    expired("Yes.");
+    const ready = { op: "mic", key: "ready", commandId: listenerId, listenerId,
+      mode: "conversation", utterance: 0, stateOnly, text: "follow", signalId: 3 };
+    host.receive(ready);
+    host.receive({ ...ready, text: "conversation", signalId: 1 });
+    assert.match(get("micState").textContent, /follow-ups/);
+    host.receive({ ...ready, text: "conversation", signalId: 4 });
+    host.receive(ready);
+    assert.match(get("micState").textContent, /Waiting for Hey Jarvis/);
+    assert.deepEqual(state(), before);
+    assert.equal(get("evidence").value, "current");
+    assert.equal(submit(view, "Yes").review, "preview");
+  }
+});
+
+test("follow-up readiness cannot replace a newer recording or a restarted listener", () => {
+  const view = panel();
+  const { host, get } = view;
+  const start = arm(view, "conversation");
+  const listenerId = host.log.at(-1).commandId;
+  start();
+  get("mark").onclick();
+  const ready = { op: "mic", key: "ready", commandId: listenerId, listenerId,
+    mode: "conversation", utterance: 0, text: "follow", signalId: 3 };
+  host.receive(ready);
+  const next = start();
+  host.receive({ ...ready, stateOnly: true, signalId: 4 });
+  assert.match(get("micState").textContent, /listening/);
+  next("Current question");
+  assert.equal(host.log.at(-1).query, "Current question");
+  arm(view, "conversation");
+  const current = host.log.at(-1).commandId;
+  host.receive({ ...ready, text: "conversation", listenerId: current, commandId: current, signalId: 5 });
+  host.receive({ ...ready, signalId: 6 });
+  assert.match(get("micState").textContent, /Waiting for Hey Jarvis/);
+});
+
 test("a late listener shutdown changes only its own mic after Bookmark", () => {
   for (const failure of ["in transit", "superseded", "idle"]) {
     const view = panel("main");

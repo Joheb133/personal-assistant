@@ -185,11 +185,14 @@ class Host:
         if tag is not self.listener.stop or tag.is_set():
             return
         captured_at = review = None
+        # Order the listener's transitions independently of panel commands.
+        # A ready event follows the recording even after its words are retired.
+        if key in ("onset", "ready"):
+            self.speech_serial += 1
         if key == "onset":
             captured_at = self.listener.onset_at
             if shown and (captured_at is None or captured_at > shown.acknowledged_at):
                 review = shown.id
-            self.speech_serial += 1
             self.mic_capture = (tag, self.command_id, self.speech_serial)
         command, utterance = self.command_id, 0
         if self.mic_capture and self.mic_capture[0] is tag:
@@ -204,6 +207,7 @@ class Host:
                 "text": text,
                 "commandId": command,
                 "utterance": utterance,
+                "signalId": self.speech_serial,
                 "captured_at": captured_at,
                 "review": review,
             }
@@ -215,24 +219,33 @@ class Host:
         key = event["key"]
         command = event.get("commandId", self.command_id)
         utterance = event.get("utterance", self.active_utterance or 0)
-        # A device failure ends the listener even if another command has
-        # retired its recording. Only that listener's status can change.
-        if (
-            key == "failed"
-            and self.active_utterance is None
-            and (utterance or self.command_id != self.listener_id)
-        ):
+        # A bookmark can retire the words without closing the listener or
+        # its follow-up window. Send only the status of the same listener.
+        ended = key == "failed" and (
+            utterance != 0 or self.command_id != self.listener_id
+        )
+        ready = (
+            key == "ready"
+            and command != self.command_id
+            and self.mic_mode in ("chat", "wake", "conversation")
+        )
+        if self.active_utterance is None and (ended or ready):
             if utterance and utterance < self.last_utterance:
                 return
-            self.stop_mic()
+            if ended:
+                self.stop_mic()
             self.send(
                 {
                     "op": "mic",
                     "key": key,
-                    "mode": "off",
+                    "mode": self.mic_mode,
+                    "text": "follow"
+                    if ready and event["text"] == "follow"
+                    else self.mic_mode,
                     "listenerId": self.listener_id,
                     "commandId": command,
                     "utterance": utterance,
+                    "signalId": event.get("signalId"),
                     "stateOnly": True,
                 }
             )
@@ -294,6 +307,7 @@ class Host:
                 "listenerId": self.listener_id,
                 "commandId": self.command_id,
                 "utterance": utterance,
+                "signalId": event.get("signalId"),
                 "review": event.get("review"),
                 "text": event["text"],
                 "mode": self.mic_mode,
