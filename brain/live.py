@@ -1,0 +1,1476 @@
+"""Windows desktop client. Run with python -m brain.live --help."""
+
+import argparse
+import io
+import os
+import queue
+import time
+from copy import copy
+from datetime import timedelta
+from threading import Event, Thread
+
+from . import client_actions, coordinator, research
+from . import windows as win
+from .conversation import Conversation
+from .desktop_context import DesktopContext
+from .live_session import (
+    LiveSession,
+    LocalChat,
+    Observation,
+    VoiceWarmup,
+    respond,
+)
+from .playback import playback_command
+from .voice import Listener, Speaker, audio_options, save_audio
+
+
+def identify(hwnd, excluded=()):
+    return win.identify(hwnd, excluded)
+
+
+def windows(excluded=()):
+    import pywintypes
+    import win32gui
+
+    choices = []
+
+    def collect(hwnd, _):
+        try:
+            window = identify(hwnd, excluded)
+            if window:
+                choices.append(window)
+        except pywintypes.error:
+            pass
+        return True
+
+    win32gui.EnumWindows(collect, None)
+    return choices
+
+
+def grab(hwnd):
+    if os.getenv("AI_TEACHER_CAPTURE") == "wgc":
+        return win.graphics_grab(hwnd)
+    import ctypes
+    from ctypes import wintypes
+
+    import win32gui
+    from PIL import Image
+
+    # Ask the selected application to render its client area into a private
+    # bitmap. Never fall back to reading the desktop behind a covered window.
+    _, _, width, height = win32gui.GetClientRect(hwnd)
+    if not (0 < width * height <= 40_000_000):
+        raise ValueError("Invalid window dimensions")
+    render = ctypes.windll.user32.PrintWindow
+    render.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
+    render.restype = wintypes.BOOL
+    handle = win32gui.GetDC(hwnd)
+    target = bitmap = None
+    try:
+        target = win32gui.CreateCompatibleDC(handle)
+        bitmap = win32gui.CreateCompatibleBitmap(handle, width, height)
+        win32gui.SelectObject(target, bitmap)
+        read = ctypes.windll.gdi32.GetBitmapBits
+        read.argtypes = [wintypes.HBITMAP, wintypes.LONG, ctypes.c_void_p]
+        data = ctypes.create_string_buffer(width * height * 4)
+        # PW_RENDERFULLCONTENT helps accelerated apps. Classic windows may
+        # instead require plain PW_CLIENTONLY to handle WM_PRINTCLIENT.
+        for flags in (3, 1):
+            if not render(hwnd, target, flags):
+                continue
+            if read(int(bitmap), len(data), data) != len(data):
+                raise ValueError("Unsupported window pixel format")
+            image = Image.frombytes("RGB", (width, height), data.raw, "raw", "BGRX")
+            if any(lo != hi for lo, hi in image.getextrema()):
+                break
+            image.close()
+        else:
+            raise ValueError("The selected window returned a blank frame")
+    finally:
+        if target:
+            win32gui.DeleteDC(target)
+        win32gui.ReleaseDC(hwnd, handle)
+        if bitmap:
+            win32gui.DeleteObject(bitmap)
+    with image:
+        image.thumbnail((1440, 900))
+        data = io.BytesIO()
+        image.save(data, format="JPEG", quality=85)
+        return data.getvalue()
+
+
+class Client:
+    def __init__(self, root, service, chat, excluded, text_chat=None):
+        import tkinter as tk
+        from tkinter import ttk
+
+        self.root, self.service, self.chat = root, service, chat
+        self.cloud = getattr(chat, "cloud", False) is True
+        self.text_chat = text_chat
+        self.warmup = VoiceWarmup()
+        self.session = LiveSession(excluded)
+        self.conversation = Conversation(service)
+        self.context = DesktopContext(self)
+        self.capture_frames = True
+        self.actions = client_actions.new_dispatcher(
+            service,
+            handlers={
+                "screen": self.context.handle,
+                "media_control": self.context.media_handler(self.session.turn),
+            },
+            available={
+                "screen": lambda: self.context.enabled,
+                "media_control": win.media_available,
+            },
+        )
+        self.last_user = ""
+        self.control_reply = False
+        self.messages = queue.Queue()
+        self.results = queue.Queue()
+        self.coordinator = coordinator.Coordinator(self.results.put)
+        self.work_window = None
+        self.lookup_window = None
+        self.voice_events = queue.Queue()
+        self.speaker = Speaker(
+            lambda err: self.voice_events.put((self.speaker.stop, "sound_error", err))
+        )
+        self.listener = Listener(
+            lambda tag, key, text: self.voice_events.put((tag, key, text))
+        )
+        self.listener.playing = self.speaker.speaking
+        self.draft = None
+        self.dictated, self.reply = "", ""
+        self.next_sample = None
+        self.capture_stopped = Event()
+        self.frame_ids = []
+        self.choices = []
+        practice = os.getenv("AI_TEACHER_PRACTICE") == "1"
+        root.title(
+            "Practice · Temporary vault"
+            if practice
+            else "Personal Assistant · "
+            + ("Using ChatGPT plan · " + chat.model if self.cloud else "Local session")
+        )
+        root.minsize(780, 400)
+        root.geometry("900x600")
+        root.protocol("WM_DELETE_WINDOW", self.close)
+        self.tick_id = None
+        root.bind("<Destroy>", self.on_destroy, add="+")
+        root.bind("<Escape>", lambda _: self.pause())
+        root.bind("<Control-Shift-M>", lambda _: self.stop())
+        root.columnconfigure(0, weight=1)
+        root.rowconfigure(2, weight=1)
+
+        self.advanced = tk.Toplevel(root)
+        self.advanced.withdraw()
+        self.advanced.title("Advanced controls · Personal Assistant")
+        self.advanced.transient(root)
+        self.advanced.columnconfigure(0, weight=1)
+        self.advanced.protocol("WM_DELETE_WINDOW", self.advanced.withdraw)
+        self.advanced.bind("<Escape>", lambda _: self.pause())
+
+        def row(index):
+            parent = self.advanced if index in (0, 1, 4, 8, 12, 13, 14, 17) else root
+            bar = ttk.Frame(parent, padding=(12, 6))
+            bar.grid(row=index, column=0, sticky="ew")
+            return bar
+
+        def button(bar, text, callback):
+            ttk.Button(bar, text=text, command=callback).pack(side="left", padx=3)
+
+        header = ttk.Frame(root, padding=(12, 9))
+        header.grid(row=0, column=0, sticky="ew")
+        ttk.Label(
+            header,
+            text="Practice" if practice else "Personal Assistant",
+            font=("Segoe UI", 13, "bold"),
+        ).pack(side="left", padx=(4, 16))
+        button(header, "Interrupt", self.cancel_request)
+        button(header, "Pause all · Esc", self.pause)
+        ttk.Button(header, text="Advanced", command=self.show_advanced).pack(
+            side="right", padx=4
+        )
+        ttk.Button(header, text="Audio settings", command=self.audio_settings).pack(
+            side="right", padx=4
+        )
+        bar = row(0)
+        button(bar, "List windows", self.list_windows)
+        self.picker = ttk.Combobox(bar, state="readonly")
+        self.picker.pack(side="left", fill="x", expand=True)
+        self.picker.bind("<<ComboboxSelected>>", lambda _: self.stop_screen())
+        button(bar, "Snapshot", self.snapshot)
+        button(bar, "Watch", lambda: self.snapshot(True))
+        button(bar, "Clear", self.stop_screen)
+        bar = row(1)
+        self.screen = tk.StringVar(value="Screen off")
+        ttk.Label(bar, textvariable=self.screen).pack(side="left")
+        self.activity_bar = ttk.Frame(root, padding=(16, 2, 16, 6))
+        self.activity_bar.grid(row=1, column=0, sticky="ew")
+        self.end_capture = ttk.Button(
+            self.activity_bar, text="Clear screen", command=self.stop_screen
+        )
+        ttk.Label(self.activity_bar, textvariable=self.screen, wraplength=550).pack(
+            side="left"
+        )
+        self.sharing = tk.StringVar()
+        ttk.Label(
+            self.activity_bar, textvariable=self.sharing, foreground="#8d4917"
+        ).pack(side="right")
+        self.frame = ttk.Combobox(bar, state="readonly", width=33)
+        self.frame.pack(side="right")
+        self.frame.set("No attachment")
+        ttk.Label(bar, text="Discuss with").pack(side="right", padx=5)
+
+        self.output = tk.Text(
+            root,
+            state="disabled",
+            wrap="word",
+            padx=12,
+            pady=12,
+            height=10,
+            font=("Segoe UI", 11),
+        )
+        self.output.grid(row=2, column=0, sticky="nsew", padx=16)
+        self.output.tag_configure(
+            "user",
+            foreground="#25517d",
+            font=("Segoe UI", 11, "bold"),
+            spacing1=9,
+            spacing3=5,
+        )
+        self.write(
+            "Ask a question, share an idea or say “What can you do?”\n"
+            + (
+                (
+                    "ChatGPT discussion shares your question, recent discussion, selected frame and enabled note excerpts with OpenAI."
+                    if self.cloud
+                    else f"Text · {text_chat.model}   Images · {chat.model}"
+                    if text_chat
+                    else f"Discuss uses local Ollama · {chat.model}"
+                )
+                if chat
+                else "Start with --model for local discussion."
+            )
+        )
+        self.editor = tk.Text(root, height=3, wrap="word", font=("Segoe UI", 11))
+        self.editor.grid(row=3, column=0, sticky="ew", padx=16, pady=8)
+        self.editor.focus_set()
+        self.editor.bind("<Return>", self.submit_text)
+        self.editor.bind("<Shift-Return>", lambda _: None)
+        self.editor.bind("<Control-Return>", self.submit_text)
+        bar = row(4)
+        for action in ["Find", "Discuss"]:
+            button(bar, action, lambda name=action: self.send(name))
+        ttk.Label(bar, text="Save as").pack(side="left", padx=(10, 3))
+        self.kind = ttk.Combobox(
+            bar,
+            state="readonly",
+            width=11,
+            values=(
+                "note",
+                "idea",
+                "project",
+                "interest",
+                "resource",
+                "problem",
+                "quote",
+                "media",
+                "discussion",
+                "question",
+                "goal",
+                "task",
+                "decision",
+                "preference",
+            ),
+        )
+        self.kind.current(0)
+        self.kind.pack(side="left")
+        button(bar, "Save", lambda: self.send("Save"))
+        button(bar, "Briefing", self.briefing)
+        button(bar, "Experiment", self.experiment)
+        bar = row(5)
+        button(bar, "Send", self.submit_text)
+        button(bar, "Dictate", self.listen)
+        self.speak = tk.BooleanVar()
+        ttk.Checkbutton(
+            bar, text="Read aloud", variable=self.speak, command=self.toggle_speech
+        ).pack(side="left")
+        self.mode = ttk.Combobox(
+            bar,
+            state="readonly",
+            values=(
+                "Push to talk",
+                "Hey Jarvis (mic on)",
+                "Hands-free (mic on)",
+                "Jarvis + follow-ups",
+            ),
+            width=23,
+        )
+        self.mode.current(0)
+        self.mode.pack(side="left", padx=5)
+        self.mode.bind("<<ComboboxSelected>>", self.change_mode)
+        self.mic_label = tk.StringVar(value="Microphone off")
+        self.mic_activity = time.monotonic()
+        ttk.Label(bar, textvariable=self.mic_label).pack(side="left")
+        self.status = tk.StringVar(value="Ready")
+        bar = row(6)
+        self.mic_name = tk.StringVar()
+        self.meter = ttk.Progressbar(bar, length=85, maximum=100)
+        self.meter.pack(side="left", padx=4)
+        ttk.Label(bar, textvariable=self.mic_name).pack(side="left", padx=4)
+        self.add_memories = tk.BooleanVar()
+        ttk.Checkbutton(
+            bar, text="Discuss with related notes", variable=self.add_memories
+        ).pack(side="right")
+        ttk.Label(bar, textvariable=self.status, wraplength=340).pack(side="left")
+        self.offer_id = None
+        self.feedback_bar = row(7)
+        ttk.Label(self.feedback_bar, text="This experiment").pack(side="left")
+        button(self.feedback_bar, "Useful", lambda: self.feedback("accepted"))
+        button(self.feedback_bar, "Dismiss", lambda: self.feedback("dismissed"))
+        self.feedback_bar.grid_remove()
+        bar = row(8)
+        self.preload = tk.BooleanVar(value=os.getenv("AI_TEACHER_VOICE_WARMUP") == "1")
+        ttk.Checkbutton(
+            bar,
+            text="Preload on speech",
+            state="disabled" if self.cloud else "normal",
+            variable=self.preload,
+            command=lambda: None if self.preload.get() else self.warmup.cancel(),
+        ).pack(side="left")
+        self.review = tk.BooleanVar()
+        ttk.Checkbutton(bar, text="Review speech", variable=self.review).pack(
+            side="left"
+        )
+        ttk.Label(bar, text="Session spellings").pack(side="left", padx=5)
+        self.terms = ttk.Entry(bar)
+        self.terms.pack(side="left", expand=True, fill="x")
+        button(bar, "Apply", self.set_terms)
+        self.review_bar = row(9)
+        ttk.Label(self.review_bar, text="I heard").pack(side="left")
+        self.heard = ttk.Entry(self.review_bar)
+        self.heard.pack(side="left", expand=True, fill="x", padx=6)
+        self.heard.bind("<Return>", lambda _: self.submit_heard())
+        button(self.review_bar, "Discuss", self.submit_heard)
+        button(self.review_bar, "Discard", self.discard_review)
+        self.review_bar.grid_remove()
+        self.weekly_id = None
+        self.weekly_bar = row(10)
+        self.weekly_title = tk.StringVar()
+        ttk.Label(self.weekly_bar, textvariable=self.weekly_title).pack(side="left")
+        button(self.weekly_bar, "Continue", lambda: self.weekly("continue"))
+        button(self.weekly_bar, "Later · 7 days", lambda: self.weekly("later"))
+        button(self.weekly_bar, "Drop reminder", lambda: self.weekly("drop"))
+        self.weekly_bar.grid_remove()
+        if practice:
+            ttk.Label(
+                row(11),
+                text="PRACTICE · Desktop notes disappear on close. Browser and T3 still use your regular vault.",
+                foreground="#984210",
+            ).pack(side="left")
+            self.write(
+                "\n\nTry Briefing, then Experiment. Close the window to reset the sample vault."
+            )
+        if not practice:
+            from .model_settings import launch
+
+            provider = row(12)
+            button(provider, "Assistant Models", launch)
+            ttk.Label(
+                provider,
+                text="Using ChatGPT plan · " + chat.model
+                if self.cloud
+                else "Local discussion",
+            ).pack(side="left", padx=6)
+            if self.cloud:
+                import webbrowser
+
+                from .plan_auth import USAGE
+
+                button(provider, "Manage usage", lambda: webbrowser.open(USAGE))
+        playback = row(13)
+        self.playback_status = tk.StringVar()
+        self.waiting_cue = tk.StringVar(value="Off")
+        for label, action in (
+            ("Pause speech", "pause"),
+            ("Resume / next", "resume"),
+            ("Read rest", "all"),
+            ("Restart", "restart"),
+            ("Repeat last", "last 1"),
+        ):
+            button(playback, label, lambda command=action: self.playback(command))
+        ttk.Label(playback, text="Feedback").pack(side="left", padx=4)
+        ttk.Combobox(
+            playback,
+            textvariable=self.waiting_cue,
+            width=7,
+            state="readonly",
+            values=("Off", "Tone"),
+        ).pack(side="left")
+        ttk.Label(playback, textvariable=self.playback_status, wraplength=208).pack(
+            side="left", padx=5
+        )
+        tasks = row(14)
+        button(tasks, "Side question", lambda: self.task("side"))
+        button(tasks, "Think in background", lambda: self.task("think"))
+        if self.cloud and chat.quick:
+            button(tasks, "Brief + detail (2 calls)", lambda: self.task("pair"))
+        if research.available():
+            button(tasks, "Research…", lambda: self.task("review"))
+        button(tasks, "Results", self.show_work)
+        button(tasks, "Cancel task", lambda: self.task("cancel_work"))
+        self.work_status = tk.StringVar()
+        ttk.Label(tasks, textvariable=self.work_status, wraplength=265).pack(
+            side="left", padx=6
+        )
+        activity = row(16)
+        ttk.Label(activity, textvariable=self.playback_status, wraplength=410).pack(
+            side="left"
+        )
+        ttk.Label(activity, textvariable=self.work_status, wraplength=330).pack(
+            side="right"
+        )
+        self.side_bar = row(15)
+        self.side_text = tk.Text(
+            self.side_bar,
+            height=3,
+            width=58,
+            state="disabled",
+            wrap="word",
+            padx=6,
+            pady=4,
+        )
+        self.side_text.pack(side="left", expand=True, fill="x")
+        button(self.side_bar, "Back to answer", lambda: self.task("continue"))
+        button(self.side_bar, "Dismiss", self.dismiss_side)
+        self.side_bar.grid_remove()
+        inputs = row(17)
+        self.shortcuts = tk.BooleanVar()
+        self.frames_enabled = tk.BooleanVar(value=True)
+        self.audio_enabled = tk.BooleanVar()
+        self.dialogue_enabled = tk.BooleanVar()
+        self.window_seconds = tk.IntVar(value=60)
+        ttk.Label(inputs, text="Watch inputs").pack(side="left", padx=4)
+        for label, variable in (
+            ("Frames", self.frames_enabled),
+            ("Audio", self.audio_enabled),
+            ("Transcribe", self.dialogue_enabled),
+        ):
+            ttk.Checkbutton(
+                inputs, text=label, variable=variable, command=self.stop_screen
+            ).pack(side="left")
+        seconds = ttk.Combobox(
+            inputs,
+            values=(30, 45, 60, 90, 120),
+            width=4,
+            state="readonly",
+            textvariable=self.window_seconds,
+        )
+        seconds.bind("<<ComboboxSelected>>", lambda _: self.stop_screen())
+        seconds.pack(side="left", padx=4)
+        ttk.Label(inputs, text="seconds").pack(side="left")
+        ttk.Checkbutton(
+            inputs,
+            text="Snapshot shortcut · Ctrl+Alt+J",
+            variable=self.shortcuts,
+            state="normal" if self.context.enabled else "disabled",
+            command=self.context.toggle_shortcuts,
+        ).pack(side="left", padx=8)
+        self.tick()
+
+    def show_advanced(self):
+        self.advanced.deiconify()
+        self.advanced.lift()
+
+    def submit_text(self, event=None):
+        if self.editor.get("1.0", "end").strip():
+            self.send()
+            self.editor.delete("1.0", "end")
+            self.editor.focus_set()
+        return "break"
+
+    def start_message(self, text):
+        # The visible transcript is local and bounded separately from the six
+        # discussion messages eligible to travel to a configured provider.
+        self.output.configure(state="normal")
+        self.output.insert("end", "\n\n" + text + "\n", "user")
+        if int(self.output.index("end-1c").split(".")[0]) > 400:
+            self.output.delete("1.0", "100.0")
+        self.output.see("end")
+        self.output.configure(state="disabled")
+
+    def dismiss_side(self):
+        self.coordinator.cancel_side()
+        self.speaker.suspend()
+        self.show_side("")
+
+    def show_side(self, text):
+        self.side_text.configure(state="normal")
+        self.side_text.delete("1.0", "end")
+        self.side_text.insert("end", text)
+        self.side_text.configure(state="disabled")
+        if text:
+            self.side_bar.grid()
+        else:
+            self.side_bar.grid_remove()
+
+    def close_task_windows(self):
+        for window in (self.work_window, self.lookup_window):
+            if window and window.winfo_exists():
+                window.destroy()
+        self.work_window = self.lookup_window = None
+
+    def review_lookup(self, query):
+        import tkinter as tk
+        from tkinter import ttk
+
+        if not research.available():
+            self.status.set("Online research disabled in this session.")
+            return
+        self.close_task_windows()
+        dialog = self.lookup_window = tk.Toplevel(self.root)
+        dialog.title("Review Wikipedia search")
+        dialog.transient(self.root)
+        box = ttk.Frame(dialog, padding=16)
+        box.pack(fill="both", expand=True)
+        provider = "your selected ChatGPT model" if self.cloud else "your local model"
+        ttk.Label(
+            box,
+            text=f"Only this topic goes to English Wikipedia. The topic and up to three article introductions go to {provider}. No notes, frames or history are attached.",
+            wraplength=450,
+        ).pack(anchor="w")
+        entry = ttk.Entry(box, width=68)
+        entry.insert(0, " ".join(query.split()))
+        entry.pack(fill="x", pady=12)
+        entry.focus_set()
+        warning = ttk.Label(
+            box,
+            text=f"Use a short public topic, up to {research.QUERY_LIMIT} characters.",
+        )
+        warning.pack(anchor="w")
+
+        def submit():
+            value = entry.get().strip()
+            if not 0 < len(value) <= research.QUERY_LIMIT:
+                warning.configure(text="Enter a shorter, nonempty topic.")
+                return
+            dialog.destroy()
+            self.task("research", value)
+
+        self.submit_lookup = submit
+        expiry = dialog.after(60000, dialog.destroy)
+        dialog.bind(
+            "<Destroy>",
+            lambda event: (
+                dialog.after_cancel(expiry) if event.widget is dialog else None
+            ),
+            add="+",
+        )
+        ttk.Label(
+            box,
+            text="Check the topic above, then say “approve this search” or choose Search Wikipedia.",
+        ).pack(anchor="w")
+        ttk.Button(box, text="Search Wikipedia", command=submit).pack(
+            side="left", pady=8
+        )
+        ttk.Button(box, text="Cancel", command=dialog.destroy).pack(side="right")
+        dialog.bind("<Escape>", lambda _: dialog.destroy())
+
+    def show_work(self):
+        import tkinter as tk
+        import webbrowser
+        from tkinter import ttk
+
+        work = self.coordinator.work
+        if not work:
+            self.work_status.set("No background task.")
+            return
+        if self.work_window and self.work_window.winfo_exists():
+            self.work_window.destroy()
+        window = self.work_window = tk.Toplevel(self.root)
+        window.title("Background result · session only")
+        box = tk.Text(window, wrap="word", width=76, height=20, padx=14, pady=14)
+        box.insert("end", work.display())
+        # Only make the collector's verified article URLs clickable. The
+        # answer itself is untrusted text, even when it contains a URL.
+        for i, source in enumerate(work.sources):
+            start = box.search(source.url, "end", backwards=True, exact=True)
+            if start:
+                tag = f"article{i}"
+                box.tag_add(tag, start, f"{start}+{len(source.url)}c")
+                box.tag_configure(tag, foreground="#12634f", underline=True)
+                box.tag_bind(
+                    tag, "<Button-1>", lambda _, url=source.url: webbrowser.open(url)
+                )
+        box.configure(state="disabled")
+        box.pack(fill="both", expand=True)
+        if work.answer:
+            self.coordinator.read_work()
+            ttk.Button(
+                window,
+                text="Read result aloud",
+                command=lambda: self.task("read_work", aloud=True),
+            ).pack(side="left", padx=10, pady=8)
+        ttk.Button(window, text="Close", command=window.destroy).pack(
+            side="right", padx=10, pady=8
+        )
+
+    def task(self, action, query=None, *, aloud=False):
+        coord = self.coordinator
+        coord.listening = False
+        if query is None:
+            query = self.editor.get("1.0", "end").strip()
+        if action == "review":
+            self.review_lookup(query)
+            return
+        if action == "drop":
+            self.interrupt()
+            self.status.set("Answer stopped.")
+            return
+        if action in ("side", "think", "research", "pair"):
+            chat = self.text_chat or self.chat
+            try:
+                coord.begin(
+                    action,
+                    query,
+                    self.conversation,
+                    lambda: chat,
+                    history=tuple(self.session.history),
+                    context=coord.context(self.speaker),
+                    pair_model=self.chat if self.cloud else None,
+                )
+            except ValueError as exc:
+                self.status.set(str(exc))
+                return
+            if action in ("side", "pair"):
+                self.speaker.suspend()
+                self.show_side(coord.side.display())
+                if coord.side.finished and self.speak.get():
+                    self.speaker.aside(coord.side.answer)
+            if action != "side":
+                self.close_task_windows()
+                self.work_status.set(
+                    "Researching…"
+                    if action == "research"
+                    else "Thinking in background…"
+                )
+            return
+        if action == "cancel_work":
+            if coord.side and coord.side.paired:
+                self.show_side("")
+            self.close_task_windows()
+            self.work_status.set("")
+        message = coord.control(action, self.speaker, self.speak.get() or aloud)
+        if action == "continue":
+            self.show_side("")
+        if action == "read_work" and coord.work and coord.work.answer:
+            if not aloud:
+                self.show_work()
+            message = "Background answer ready."
+        self.playback_status.set(message)
+
+    def task_result(self, result):
+        coord = self.coordinator
+        if not coord.accept(result):
+            return
+        job = result.job
+        if job.kind == "side":
+            self.show_side(job.display())
+            if job.answer and self.speak.get() and not coord.listening:
+                self.speaker.aside(job.answer)
+        else:
+            self.work_status.set(job.error or "Ready · open Results")
+            if self.work_window and self.work_window.winfo_exists():
+                self.show_work()
+
+    def playback(self, command):
+        self.coordinator.cancel_side()
+        self.coordinator.listening = False
+        self.playback_status.set(self.speaker.replay(command))
+
+    def audio_settings(self):
+        import tkinter as tk
+        from tkinter import ttk
+
+        try:
+            options = audio_options()
+        except Exception:  # noqa: BLE001 - optional audio driver may fail to load
+            self.status.set(
+                "Audio devices unavailable. Check your Windows audio setup."
+            )
+            return
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Audio settings")
+        dialog.transient(self.root)
+        box = ttk.Frame(dialog, padding=18)
+        box.pack(fill="both", expand=True)
+
+        def choice(label, values, current):
+            ttk.Label(box, text=label).pack(anchor="w", pady=(8, 3))
+            picker = ttk.Combobox(box, width=52, state="readonly", values=values)
+            picker.set(current)
+            picker.pack(fill="x")
+            return picker
+
+        mic = choice(
+            "Microphone", options["input"]["options"], options["input"]["selected"]
+        )
+        channel = choice(
+            "Input channel · Auto uses the louder input",
+            ["Auto", "1", "2"],
+            options["channel"],
+        )
+        output = choice(
+            "Speech output", options["output"]["options"], options["output"]["selected"]
+        )
+        voice = choice("Speaking voice", options["voices"], options["voice"])
+        recognizer = choice(
+            "Transcription · Automatic prefers Parakeet",
+            options["recognizers"],
+            options["recognizer"],
+        )
+        pause = choice(
+            "Pause before sending · 0.42 s / adaptive / 1.6 s",
+            ["Quick", "Natural", "Relaxed"],
+            options["pause"],
+        )
+        status = ttk.Label(
+            box,
+            text="Shared with Study Along. Saving switches this mic off.",
+            wraplength=405,
+        )
+        status.pack(anchor="w", pady=12)
+
+        def apply(test=False):
+            try:
+                selected_voice = save_audio(
+                    mic.get(),
+                    output.get(),
+                    channel.get(),
+                    pause.get(),
+                    voice=voice.get(),
+                    recognizer=recognizer.get(),
+                )
+            except Exception as exc:  # noqa: BLE001 - report driver errors in the dialog
+                status.configure(text=str(exc))
+                return
+            self.stop()
+            self.speaker.voice = selected_voice
+            self.status.set("Audio saved · mic off")
+            if test:
+                self.speaker.feed("This is your selected audio output.", True)
+                status.configure(text="Saved. Listen for a short spoken message.")
+            else:
+                dialog.destroy()
+
+        ttk.Button(box, text="Save and test output", command=lambda: apply(True)).pack(
+            side="left"
+        )
+        ttk.Button(box, text="Save", command=apply).pack(side="right")
+        ttk.Button(box, text="Close", command=dialog.destroy).pack(side="right", padx=6)
+        dialog.bind("<Escape>", lambda _: dialog.destroy())
+        dialog.grab_set()
+
+    def set_terms(self):
+        try:
+            self.listener.set_terms(
+                [s.strip() for s in self.terms.get().split(",") if s.strip()]
+            )
+            self.status.set("Session spellings updated")
+        except ValueError as exc:
+            self.status.set(str(exc))
+
+    def discard_heard(self):
+        self.heard.delete(0, "end")
+        self.review_bar.grid_remove()
+
+    def discard_review(self):
+        self.discard_heard()
+        self.coordinator.empty(self.speaker, self.speak.get())
+
+    def submit_heard(self):
+        text = self.heard.get().strip()
+        if text:
+            self.discard_heard()
+            self.send("Discuss", spoken=text)
+
+    def write(self, text, clear=False):
+        self.output.configure(state="normal")
+        if clear:
+            self.output.delete("1.0", "end")
+            if hasattr(self, "feedback_bar"):
+                self.offer_id = None
+                self.feedback_bar.grid_remove()
+                self.weekly_id = None
+                self.weekly_bar.grid_remove()
+        self.output.insert("end", text)
+        self.output.see("end")
+        self.output.configure(state="disabled")
+
+    def list_windows(self):
+        self.stop_screen()
+        self.choices = [
+            w
+            for w in (
+                windows(self.session.excluded) if self.session.excluded else windows()
+            )
+            if w.executable.casefold() not in self.session.excluded
+        ]
+        self.picker["values"] = [f"{w.executable}  ·  {w.title}" for w in self.choices]
+        self.picker.set("")
+
+    def stop_screen(self):
+        self.capture_stopped.set()
+        self.context.clear()
+        if self.next_sample is not None:
+            self.root.after_cancel(self.next_sample)
+            self.next_sample = None
+        self.session.clear_frames()
+        self.screen.set("Screen off")
+        self.refresh_frames()
+
+    def snapshot(self, watch=False, *, window=None, options=None):
+        self.stop_screen()
+        if not self.context.enabled:
+            self.status.set("Desktop capture is disabled in this session.")
+            return False
+        if window is None:
+            if self.picker.current() < 0:
+                self.status.set("List windows and explicitly select one.")
+                return False
+            window = self.choices[self.picker.current()]
+        try:
+            self.session.select(window)
+            context = self.context
+            context.last_request = time.monotonic()
+            self.session.ttl = timedelta(
+                seconds=min(45, self.window_seconds.get()) if watch else 45
+            )
+            self.capture_frames = True
+            if watch:
+                if options is None:
+                    options = {
+                        "frames": self.frames_enabled.get(),
+                        "audio": self.audio_enabled.get(),
+                        "transcript": self.dialogue_enabled.get(),
+                    }
+                self.capture_frames = options["frames"]
+                context.replay.seconds = self.window_seconds.get()
+                context.token = context.replay.start(
+                    window,
+                    frames=self.capture_frames,
+                    audio=options["audio"],
+                    transcript=options["transcript"],
+                )
+        except (ValueError, OSError) as exc:
+            self.stop_screen()
+            self.status.set(str(exc))
+            return False
+        self.capture_stopped = Event()
+        self.screen.set("Opening " + window.executable + "…")
+        if self.capture_frames:
+            self.next_sample = self.root.after(25, self.sample, watch)
+        return True
+
+    def sample(self, watch):
+        window, started = self.session.window, self.session.clock()
+        stopped = self.capture_stopped
+        self.sample_time = time.monotonic()
+        excluded = self.session.excluded
+        resolve = (lambda hwnd: identify(hwnd, excluded)) if excluded else identify
+        results = queue.SimpleQueue()
+
+        def capture():
+            try:
+                results.put(
+                    LiveSession.capture(
+                        window, resolve, grab, lambda: not stopped.is_set()
+                    )
+                )
+            except Exception as exc:  # noqa: BLE001 - handle driver and OS errors in the UI
+                results.put(ValueError(str(exc)))
+
+        def check():
+            if stopped.is_set():
+                return
+            if results.empty():
+                self.next_sample = self.root.after(50, check)
+                return
+            self.next_sample = None
+            self.finish_sample(watch, window, started, results.get())
+
+        Thread(target=capture, daemon=True).start()
+        check()
+
+    def finish_sample(self, watch, window, started, image):
+        try:
+            if isinstance(image, Exception):
+                raise image
+            self.session.store_frame(window, started, image)
+            self.refresh_frames()
+            if watch:
+                replay = self.context.replay
+                replay.frame(self.context.token, window, self.sample_time, image)
+                delay = replay.delay_ms(time.monotonic() - self.sample_time)
+                self.next_sample = self.root.after(delay, self.sample, True)
+            else:
+                self.screen.set("Snapshot · " + window.executable + " · held for 45 s")
+                if self.context.question:
+                    question, self.context.question = self.context.question, None
+                    result = self.context.snapshot_ready(self.frame_ids[-1], question)
+                    self.status.set(result.text)
+                    self.write("\n" + result.text)
+                else:
+                    self.frame.current(len(self.frame_ids))
+        except Exception as exc:  # noqa: BLE001 - stop all capture on adapter errors
+            self.stop_screen()
+            self.status.set(f"Capture stopped. {exc}")
+
+    def refresh_frames(self):
+        self.session.expire()
+        ids = [f.attachment for f, _ in self.session.frames]
+        if ids == self.frame_ids:
+            return
+        prior = self.frame.current() - 1
+        selected = self.frame_ids[prior] if prior >= 0 else None
+        self.frame_ids = ids
+        self.frame["values"] = ["No attachment"] + [
+            f"{f.timestamp.astimezone():%H:%M:%S} · {f.origin}"
+            for f, _ in self.session.frames
+        ]
+        self.frame.current(ids.index(selected) + 1 if selected in ids else 0)
+        if selected and selected not in ids:
+            self.status.set("Frame expired. Select a current frame.")
+        if not ids and self.next_sample is None:
+            self.screen.set("Screen off")
+
+    def toggle_speech(self):
+        self.actions.read_aloud = self.speak.get()
+        if self.speak.get():
+            self.speaker.warm()
+        else:
+            self.speaker.replay("pause")
+
+    def change_mode(self, event=None):
+        self.mic_activity = time.monotonic()
+        mode = ("off", "wake", "chat", "conversation")[self.mode.current()]
+        if mode == "off":
+            self.meter["value"] = 0
+            self.mic_name.set("")
+            self.warmup.cancel()
+        else:
+            self.discard_heard()
+        if mode in ("wake", "conversation"):
+            self.speaker.wake_cue(prepare=True)
+        self.listener.start(mode)
+        self.mic_label.set("Microphone off" if mode == "off" else "Starting mic...")
+        if mode != "off":
+            self.status.set("Use headphones · Ctrl+Shift+M to stop the mic")
+
+    def cancel_request(self):
+        self.actions.pending = self.actions.players = None
+        if self.lookup_window and self.lookup_window.winfo_exists():
+            self.lookup_window.destroy()
+        self.context.cancel_review()
+        self.context.question = None
+        self.interrupt()
+        self.status.set("Interrupted")
+
+    def interrupt(self):
+        self.context.clip_stop.set()
+        self.coordinator.end_turn()
+        self.show_side("")
+        self.session.interrupt()
+        self.speaker.cancel()
+
+    def stop(self, *, keep_work=False):
+        self.interrupt()
+        if (
+            not keep_work
+            and self.coordinator.work
+            and not self.coordinator.work.finished
+        ):
+            self.coordinator.cancel_work()
+            self.close_task_windows()
+            self.work_status.set("Task cancelled.")
+        self.discard_heard()
+        self.mode.current(0)
+        self.change_mode()
+        self.status.set("Stopped")
+
+    def pause(self):
+        self.stop()
+        self.advanced.withdraw()
+        self.coordinator.clear()
+        self.close_task_windows()
+        self.work_status.set("")
+        self.shortcuts.set(False)
+        self.context.toggle_shortcuts()
+        self.stop_screen()
+        self.session.pause()
+        self.conversation = Conversation(self.service)
+        self.actions.clear()
+        self.actions.read_aloud = self.speak.get()
+        self.speaker.speed = 1.0
+        self.last_user = ""
+        self.offer_id = self.weekly_id = None
+        self.feedback_bar.grid_remove()
+        self.weekly_bar.grid_remove()
+        self.speaker.marker = None
+        self.speaker.reply = None
+        self.playback_status.set("")
+        self.terms.delete(0, "end")
+        self.listener.set_terms([])
+        self.choices.clear()
+        self.picker.set("")
+        self.picker["values"] = ()
+        self.add_memories.set(False)
+        self.kind.current(0)
+        self.dictated, self.reply, self.draft = "", "", None
+        self.action_text = ""
+        self.editor.delete("1.0", "end")
+        self.write("Session cleared. Microphone and screen off.", clear=True)
+
+    def on_destroy(self, event):
+        if event.widget is self.root:
+            self.context.shortcut_stop.set()
+            if self.tick_id:
+                self.root.after_cancel(self.tick_id)
+                self.tick_id = None
+
+    def close(self):
+        if self.tick_id:
+            self.root.after_cancel(self.tick_id)
+            self.tick_id = None
+        self.pause()
+        self.speaker.close()
+        self.root.destroy()
+
+    def run(self, action, source):
+        turn = self.session.turn
+
+        def work():
+            try:
+                for part in source:
+                    if turn.stopped.is_set():
+                        return
+                    self.messages.put((turn, action, part))
+                self.messages.put((turn, action, None))
+            except Exception as exc:  # noqa: BLE001 - isolate desktop adapter failures
+                self.messages.put((turn, action, RuntimeError(str(exc))))
+
+        Thread(target=work, daemon=action == "Discuss").start()
+
+    def listen(self):
+        self.mode.current(0)
+        self.change_mode()
+        self.coordinator.interrupt(self.speaker)
+        self.mic_label.set("Starting mic...")
+        self.status.set("Dictating into draft")
+        self.listener.start("once")
+
+    def voice_event(self, tag, key, text):
+        if key == "sound_error":
+            if tag is self.speaker.stop:
+                self.playback_status.set(text)
+            return
+        if tag is not self.listener.stop or tag.is_set():
+            return
+        if key == "device":
+            self.mic_name.set(text)
+        elif key == "level":
+            self.meter["value"] = int(text)
+        elif key == "ready":
+            self.mic_label.set(
+                {
+                    "wake": "Waiting for Hey Jarvis",
+                    "conversation": "Waiting for Hey Jarvis",
+                    "follow": "Mic on · follow-ups (30s)",
+                    "chat": "Mic on",
+                    "once": "Speak once",
+                }[text]
+            )
+        elif key == "onset":
+            self.context.voice_start = time.monotonic()
+            self.mic_activity = time.monotonic()
+            if self.coordinator.discussing or self.coordinator.side:
+                self.coordinator.interrupt(self.speaker)
+            else:
+                self.interrupt()
+            if self.mode.current() in (1, 3) and text != "follow":
+                self.speaker.wake_cue()
+            if not self.cloud and self.mode.current() and self.preload.get():
+                chat = (
+                    self.chat
+                    if self.frame.current() > 0
+                    else self.text_chat or self.chat
+                )
+                self.warmup.start(chat, enabled=True)
+            self.mic_label.set("Listening...")
+        elif key == "empty":
+            self.coordinator.empty(self.speaker, self.speak.get())
+        elif key == "decoding":
+            self.mic_label.set("Transcribing...")
+        elif key == "failed":
+            self.mode.current(0)
+            self.change_mode()
+            self.discard_review()
+            self.status.set(text)
+        elif key == "voice":
+            if self.mode.current() and text.casefold().strip(" .!?") in (
+                "stop listening",
+                "microphone off",
+            ):
+                self.stop()
+                return
+            if self.mode.current() == 0:
+                self.change_mode()
+                self.coordinator.listening = False
+                self.editor.insert(
+                    "end", (" " if self.editor.get("1.0", "end").strip() else "") + text
+                )
+                self.dictated = self.editor.get("1.0", "end").strip()
+                self.status.set("Draft ready")
+            elif self.review.get():
+                self.mode.current(0)
+                self.change_mode()
+                self.heard.insert(0, text)
+                self.review_bar.grid()
+                self.heard.focus_set()
+                self.status.set("Mic off · edit or discard before discussing")
+            else:
+                self.send("Discuss", spoken=text)
+
+    def manual_action(self, name, **args):
+        self.actions.pending = None
+        self.write("", clear=True)
+        client_actions.run_action(self, (name, args, False), manual=True)
+
+    def feedback(self, action):
+        self.manual_action("record_feedback", action=action)
+
+    def weekly(self, choice):
+        self.manual_action("weekly_action", choice=choice)
+
+    def experiment(self):
+        self.manual_action(
+            "suggest_experiment", context=self.editor.get("1.0", "end").strip()
+        )
+
+    def briefing(self):
+        self.manual_action("get_briefing")
+
+    def send(self, action="Discuss", spoken=None):
+        text = spoken or self.editor.get("1.0", "end").strip()
+        if not text:
+            self.status.set("Enter or dictate some text first.")
+            return
+        key = text.casefold().strip(".!? ")
+        if action == "Discuss" and key in (
+            "pause all",
+            "clear the session",
+            "clear this session",
+            "privacy pause",
+            "clear our session",
+        ):
+            self.pause()
+            return
+        if (
+            action == "Discuss"
+            and self.lookup_window
+            and self.lookup_window.winfo_exists()
+        ):
+            if key in (
+                "approve the search",
+                "search that topic",
+                "approve this search",
+            ):
+                self.submit_lookup()
+                return
+            self.lookup_window.destroy()
+            if key in ("cancel", "no", "cancel the search"):
+                self.status.set("Search cancelled.")
+                return
+        context = self.context
+        context.last_request = time.monotonic()
+        context.asked_at = (
+            context.voice_start
+            if spoken and context.voice_start
+            else context.last_request
+        )
+        context.voice_start = None
+        if context.pending:
+            key = text.casefold().strip(".!? ")
+            if key in ("use this once", "share this once", "send this once"):
+                context.approve()
+                return
+            context.cancel_review()
+            if key in ("cancel", "no", "never mind", "cancel that"):
+                self.status.set("Review cancelled.")
+                return
+        context.question = None
+        if action == "Discuss":
+            request = self.actions.prepare(text, previous=self.last_user)
+            if request:
+                self.action_text = text
+                self.start_message(text)
+                if isinstance(request, tuple) and request[0] == "screen":
+                    if request[1]["command"] == "listen":
+                        self.interrupt()
+                        answer = self.actions.execute(*request)
+                        self.write(answer.text)
+                        self.status.set(answer.text)
+                        return
+                    request = self.actions.execute(*request)
+                client_actions.run_action(self, request)
+                return
+        if action == "Discuss" and (command := playback_command(text, desktop=True)):
+            self.playback(command)
+            return
+        hint = ""
+        if action == "Discuss":
+            if request := self.coordinator.interpret(
+                text, self.speaker, self.speak.get()
+            ):
+                self.task(*request)
+                return
+            hint = self.coordinator.context(self.speaker)
+        if spoken:
+            self.interrupt()
+        else:
+            self.stop(keep_work=True)
+        turn = self.session.begin()
+        attachment, image = None, None
+        if action == "Discuss" and self.frame.current() > 0:
+            attachment = self.frame_ids[self.frame.current() - 1]
+            try:
+                image = self.session.resolve(attachment)
+                if self.cloud:
+                    self.frame.current(0)
+                    self.start_message(text)
+                    result = context.snapshot_ready(attachment, text)
+                    client_actions.run_action(self, result)
+                    return
+            except ValueError as exc:
+                self.status.set(str(exc))
+                return
+        voice = bool(spoken) or text == self.dictated
+        note = Observation(
+            session_id=self.session.id,
+            turn_id=turn.id,
+            text=text,
+            attachment=attachment,
+            origin="local-whisper" if voice else "keyboard",
+            modality="voice" if voice else "text",
+            retention="save" if action == "Save" else "session",
+            kind=self.kind.get() if action == "Save" else "note",
+        )
+        if (
+            action == "Save"
+            and self.draft
+            and self.draft.text == text
+            and self.draft.kind == note.kind
+        ):
+            note = note.model_copy(update={"event_id": self.draft.event_id})
+        if not self.session.accept(note):
+            return
+        if action in ("Save", "Find"):
+            self.actions.pending = None
+            self.action_text = text
+            self.write("", clear=True)
+            if action == "Save":
+                self.draft = note
+                request = (
+                    "capture_memory",
+                    {"body": text, "kind": note.kind, "locator": f"live:{note.origin}"},
+                    False,
+                )
+            else:
+                request = ("recall", {"query": text}, False)
+            client_actions.run_action(
+                self, request, event_id=note.event_id, manual=True
+            )
+            return
+        self.last_user = text
+        self.actions.drop_discussion()
+        plan = None
+        if action == "Discuss":
+            try:
+                plan = self.conversation.plan(
+                    text, image=bool(image), adaptive=self.cloud
+                )
+            except (OSError, ValueError) as exc:
+                self.status.set(str(exc))
+                return
+            if plan.request:
+                if image and self.cloud:
+                    self.frame.current(0)
+                self.playback_status.set("")
+                self.coordinator.start_turn()
+                self.speaker.begin_reply(
+                    plan.request,
+                    plan=plan,
+                    waiting_cue=self.speak.get() and self.waiting_cue.get() == "Tone",
+                )
+                if not hint:
+                    hint = self.speaker.resume_hint(plan.request)
+        self.control_reply = bool(plan and plan.reply)
+        self.action_text = plan.request if plan else text
+        self.reply = ""
+        self.start_message(text)
+        chat = self.text_chat if self.text_chat and not image else self.chat
+        if (
+            self.cloud
+            and plan
+            and plan.request
+            and not image
+            and not self.add_memories.get()
+        ):
+            chat = chat.for_turn(plan.request)
+        label = (
+            "Local"
+            if plan and plan.instant
+            else chat.model
+            if self.cloud and plan and plan.request
+            else "Working"
+        )
+        self.status.set(f"{action} · {label}")
+        include_notes = self.add_memories.get()
+        configured = client_actions.model_turn(chat, plan, image, include_notes)
+        source = respond(
+            note,
+            self.service,
+            action,
+            turn.stopped,
+            chat=chat,
+            history=tuple(self.session.history),
+            image=image,
+            use_memories=include_notes,
+            playback=hint,
+            plan=configured,
+        )
+        if configured is not plan:
+            source = client_actions.contextual_turn(
+                source, copy(self.actions), text, turn.stopped
+            )
+        self.run(action, source)
+
+    def read_aloud(self, part, final):
+        if self.speak.get():
+            self.speaker.feed(part, final)
+        elif self.speaker.recording is not None:
+            self.speaker.feed(part, final, silent=True)
+
+    def remember_discussion(self, answer):
+        self.actions.discussion(self.action_text, answer, "Desktop conversation")
+        self.session.history.extend(
+            [
+                {"role": "user", "content": self.action_text},
+                {"role": "assistant", "content": answer},
+            ]
+        )
+
+    def tick(self):
+        if self.tick_id:
+            self.root.after_cancel(self.tick_id)
+            self.tick_id = None
+        self.context.tick()
+        if self.mode.current() > 0 and time.monotonic() - self.mic_activity > 900:
+            self.stop()
+            self.status.set("Inactive for 15 minutes. Microphone off.")
+        while not self.voice_events.empty():
+            self.voice_event(*self.voice_events.get_nowait())
+        while not self.results.empty():
+            self.task_result(self.results.get_nowait())
+        self.refresh_frames()
+        if (
+            self.session.window or self.frame_ids
+        ) and not self.end_capture.winfo_manager():
+            self.end_capture.pack(side="left", padx=6)
+        elif not self.session.window and not self.frame_ids:
+            self.end_capture.pack_forget()
+        self.sharing.set("Frame selected" if self.frame.current() > 0 else "")
+        while not self.messages.empty():
+            turn, action, part = self.messages.get_nowait()
+            if turn is not self.session.turn:
+                continue
+            if isinstance(part, Exception):
+                self.speaker.cancel()
+                self.status.set(f"{str(part)[:110]}")
+            elif part is None:
+                if action == "Discuss" and not self.control_reply:
+                    self.remember_discussion(self.reply)
+                elif action == "Evidence" and turn is self.context.active:
+                    self.actions.discussion(
+                        self.action_text, self.reply, self.context.locator
+                    )
+                self.read_aloud("", True)
+                if (
+                    action == "Discuss"
+                    and not self.control_reply
+                    and self.speak.get()
+                    and self.speaker.reply
+                    and self.speaker.reply.held
+                ):
+                    self.playback_status.set("Say “go on” or “read the rest”.")
+                self.status.set("Ready")
+            else:
+                if isinstance(part, client_actions.Completed):
+                    part = client_actions.show_result(self, part)
+                    if action == "Discuss" and self.reply.strip():
+                        self.remember_discussion(self.reply.rstrip())
+                self.reply += part
+                self.write(part)
+                self.read_aloud(part, False)
+        self.tick_id = self.root.after(50, self.tick)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model", help="Local Ollama model for Discuss")
+    parser.add_argument(
+        "--plan", action="store_true", help="Use the selected ChatGPT plan model"
+    )
+    parser.add_argument("--text-model", help="Optional local model for text-only turns")
+    parser.add_argument(
+        "--exclude", action="append", default=[], help="Excluded executable name"
+    )
+    args = parser.parse_args()
+    if os.name != "nt":
+        parser.error("Live desktop mode requires Windows.")
+    import tkinter as tk
+
+    from .mcp_server import DEFAULT_DB, DEFAULT_VAULT
+    from .memory import MemoryService
+
+    if args.plan:
+        from .plan_chat import selected
+
+        chat = selected()
+        if not chat or args.model or args.text_model:
+            parser.error(
+                "Select a ChatGPT model in Assistant Models and omit local model flags."
+            )
+    else:
+        chat = LocalChat(args.model) if args.model else None
+    service = MemoryService(
+        os.getenv("AI_TEACHER_VAULT_PATH", DEFAULT_VAULT),
+        os.getenv("AI_TEACHER_DB_PATH", DEFAULT_DB),
+        watch=True,
+    )
+    root = tk.Tk()
+    Client(
+        root,
+        service,
+        chat,
+        args.exclude,
+        LocalChat(args.text_model) if args.text_model else None,
+    )
+    try:
+        root.mainloop()
+    finally:
+        service.close()
+
+
+if __name__ == "__main__":
+    main()

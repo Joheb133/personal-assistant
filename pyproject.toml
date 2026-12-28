@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ai-teacher-brain"
+version = "1.0.0"
+requires-python = ">=3.11"
+dependencies = ["mcp>=1.12,<2", "fsrs>=6,<7", "PyYAML>=6", "pydantic>=2.10,<3", "watchdog>=5,<7", "httpx>=0.28,<1", "PyJWT[crypto]>=2.10,<3", "filelock>=3.18,<5", "pywin32>=307; sys_platform == 'win32'"]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+semantic = ["numpy>=2,<3", "tokenizers>=0.21,<1", "safetensors>=0.5,<1", "sqlite-vec>=0.1.6,<0.2"]
+live = [
+    "Pillow>=11.2.1", "pywin32>=307; sys_platform == 'win32'",
+    "capturekit==0.1.0; sys_platform == 'win32'",
+    "winrt-Windows.Media.Control>=3.2,<4; sys_platform == 'win32'",
+    "winrt-Windows.Media>=3.2,<4; sys_platform == 'win32'",
+    "winrt-Windows.Foundation.Collections>=3.2,<4; sys_platform == 'win32'",
+    "winrt-Windows.Foundation>=3.2,<4; sys_platform == 'win32'",
+]
+course = ["faster-whisper>=1.2,<2", "numpy>=2,<3"]
+voice = ["faster-whisper>=1.2,<2", "numpy>=2,<3", "kokoro-onnx==0.7.0", "sounddevice>=0.5,<1", "webrtcvad-wheels>=2.0.14,<3", "openwakeword==0.6.0", "onnx-asr==0.13.0"]
+browser-test = ["playwright>=1.51,<2"]
+
+[tool.setuptools]
+packages = ["brain"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

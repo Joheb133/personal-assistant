@@ -1,0 +1,100 @@
+# Study Along
+
+Watch or read normally. The assistant follows one invited source, keeps your place, and answers when asked. You can leave T3 and the desktop client closed.
+
+## First use on this PC
+
+1. Open `chrome://extensions` in Chrome or `edge://extensions` in Edge. Enable **Developer mode**, click **Load unpacked** and select `<checkout>\browser`. Pin **Study Along** if you prefer a button. Repeat only for other profiles you want to use.
+2. Open a YouTube course of your choice in a regular tab. Wait for the lesson itself. Turn on CC if available. Click the extension or press **Alt+Shift+J**, check the title and select **Follow along**.
+3. Keep the tab visible. Watch at 1.5×, pause or rewind. With the source tab focused, **Alt+Shift+Q** pauses and listens for one question. The panel also has **Speak**, a text box and **Read aloud**. Try “Why would the speaker think that?” or “Explain the diagram in simpler terms.” **Interrupt** cancels the current turn. **Play** resumes.
+4. Choose **Bookmark** to keep a particular explanation. Text in the question box becomes the label. Choose **Stop** or press Escape in the panel when finished. Returning to the page never starts capture by itself. Invite the assistant again and choose **Return there**.
+5. For a wiki or article, use the same invitation. Highlight a sentence in the article to focus the question. With no selection the assistant uses visible paragraphs and the nearest section heading. **Return there** needs a section ID. A detected revision change prompts you to check the section again.
+
+If the keys are taken, use the panel buttons or assign shortcuts at `chrome://extensions/shortcuts` or `edge://extensions/shortcuts`. Reload the unpacked extension and refresh the source page after updating the browser code.
+
+## Talking while watching
+
+Choose **Hey Jarvis** for a course. Say the wake phrase, wait for the player to pause and the listening indicator to appear, then ask. **Hands-free** also lets you interrupt a reply by speaking. Use headphones. Nearby people, speakers or the video can trigger the open mic and create discussion excerpts. **Interrupt** disarms it while leaving the course attached. **Stop** ends the invitation. Voice mode never grants access to a new tab.
+
+**Review speech before sending** pauses the microphone after recognition and shows an editable draft. **Send** submits it once. **Discard** clears it. Moving to a different moment discards a pending correction. Re-enable the mic when ready. With review off, recognized questions go straight to discussion and the temporary “I heard” line clears after eight seconds.
+
+The buttons below the answer control speech. Try **Pause speech**, **Resume**, **Restart** or **Repeat last**. Say “Resume speech” to continue the reply or “Resume” to play the video. Replaying a sentence uses the current session’s text and creates no new lesson question. **Audio settings** shares the pause length with the desktop. [Speech controls and timing](LIVE.md#speech-controls)
+
+Use **More options → Pronunciation hints** to choose names from the current material or enter up to eight comma-separated spellings. Apply the hints before speaking. Only your approved spellings bias microphone recognition. These hints end with the session. **Preload the text model on speech** can reduce first-reply delay, with [a temporary GPU cost](LIVE.md#onset-preloading).
+
+## Take this to T3
+
+After an answer, say or choose **Take this to T3**. The box shows the full text that **Copy for T3** will place on the system clipboard. It includes a one-use return code, the question, position, up to 900 characters of relevant text and up to 900 characters of the earlier answer. After a seek or restart only saved excerpts are available. No screen image, audio, transcript file or other note is attached. Check the visible text for personal details.
+
+Edit or remove anything before copying. Paste into a fresh T3 chat and send when ready. T3 controls the receiving model and its context. Keep Study Along open and the source visible alongside T3. On the same Windows PC, the `return_study_answer` MCP tool can deliver one reply through shared memory within ten minutes. You can paste the answer manually if the tool is unavailable or the code expires.
+
+**Save with this question** keeps the second opinion, stated source and uncertainty in the original activity alongside the earlier answer. The source is reported by the model or the person pasting it. Check it before relying on it. Closing the card or stopping clears the local draft and return slot. Your clipboard, clipboard history and T3 conversation are independent.
+
+## When an extra step helps
+
+| Situation | Useful action | What changes |
+| --- | --- | --- |
+| Technical terms or fast speech | Turn on CC in the player. | The assistant prefers available captions. With gaps, it can transcribe the isolated player's audio locally in English. |
+| Frequent jumps around a course | Before **Follow along**, expand **Optional** and paste timed lines from YouTube's **Show transcript**, if offered. Leave timestamps enabled. | It can look up the lead-in to the new time immediately. Only the matching passage goes to the selected model. The paste clears on stop. |
+| You rewound to a sentence | Pause at the end of the sentence. If speech is missing, play the preceding 10–20 seconds. | Short rewinds can reuse earlier speech. After a large jump, unheard content is unknown. A jump never marks the intervening section as watched. |
+| The diagram just changed | Choose **More options → Previous frame once**, or scrub back and choose **Current frame**. | A short in-memory history can supply an earlier frame. Protected or cross-origin media can prevent frame or audio access. |
+| You want to search exact material later | Tick **Keep a searchable transcript** before following. | Saves captured text from that session separately. The archive can have gaps and transcription errors. Pasted transcripts are excluded. |
+| A topic deserves practice | Type its name and choose **More options → Add topic to agenda**. | Links it to the teaching system. Watching, rewinding and chatting do not change mastery. |
+
+**Follow quietly** answers questions directly. **Study together** adds a check for understanding. **Teach this part** asks about prerequisites and gives a small exercise. **Build together** suggests an implementation step. These modes steer answers on request. They do not generate unsolicited interruptions. Player controls understand a few direct phrases such as “go back 10 seconds”, “jump to 1:02:30” and “bookmark this”. Questions are free-form.
+
+## Pick up a question, take a detour or try an idea
+
+**“Where were we?”** shows one question for this source. Its timestamp or section is independent of where you stopped watching. The assistant saves a candidate when you submit a question, even if the answer is interrupted. **Keep open** protects it through later questions. **Replay** starts five seconds before the question. **Try an example** asks the selected tutor for practice. **Later** hides it for this session, **Dismiss** rejects the suggestion and **Figured it out** retires it. These actions leave grades unchanged.
+
+**“Hang on. What’s a derivative?”** or asking in **Teach this part** pins the original lesson while you explore a prerequisite. Ask follow-ups or scrub around, then say **“OK, back to it”** or click **Back to lesson**. The player restores the prior speed and mode. It estimates the start of the last sentence from timed cues, falling back to an eight-second lead-in. Failed playback keeps the pin. **End here** clears it without jumping. If you changed sources, reopen the saved lesson and invite the assistant again. A changed article needs a fresh check of the section.
+
+**“What can I build with this?”** or **More options → Find a 10-minute experiment** looks for a saved idea or project related to this source. Try a Chinese Room article with a saved puzzle-game idea. The card shows the two excerpts, why they connect and what to try. **Build together** can offer a collapsed card after an answer. The desktop briefing can also offer one. A given experiment appears proactively at most once per day.
+
+Matching uses links, distinctive shared words and a small set of cross-topic rules. It can miss unusual connections. The proposal is an assistant note under `memories/Assistant` with references to both sources. The draft button sends both sources to the selected model for variations. The app keeps the result in the session. **Useful** and **Dismiss** suppress repeat offers. Dismissing a suggestion leaves your original notes intact.
+
+## Parallel questions
+
+“While you're thinking about that, what does attention mean?” opens a side answer while the main lesson explanation continues generating. **Back to answer** resumes the original speech. Use **Think in background** for a separate, standalone prompt. If you have enabled two ChatGPT models, **Brief + detail** uses two plan requests for one question. The detailed explanation waits in a separate card and never interrupts your lesson.
+
+**Research…** opens an editable Wikipedia search for explicit review. **Search Wikipedia** sends that topic to English Wikipedia. The main model receives the topic and retrieved introductions, without a new frame or lesson excerpt. An online lookup is optional with Ollama too. These tasks are session-only. **Interrupt**, seeking, closing the session or forgetting the activity cancels outstanding tasks. [Desktop and Study Along controls](LIVE.md#side-questions-and-background-tasks)
+
+## What runs and what stays
+
+- The toolbar action uses the browser's [active tab grant](https://developer.chrome.com/docs/extensions/develop/concepts/activeTab) to identify the source. **Follow along** starts a [native messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging) process. The extension requests no blanket website access. It never records the whole desktop or mixes computer audio into the lesson.
+- A player clock drives the timeline. While following, the extension can retain up to eight changed frames for 45 seconds. Raw frames and player audio stay transient. With captions missing and audio enabled, local Whisper runs on CPU in roughly eight-second chunks, flushing on pause. Some players require pressing Play on the page. A seek drops pending context from the old timeline.
+- [Assistant Models](LIVE.md#chatgpt-plan) selects ChatGPT or local discussion for new sessions. In ChatGPT mode, submitted questions send recent discussion, lesson excerpts, previous questions, topic hints and position to OpenAI. Frames require an explicit choice under **More options** for each turn. In local mode the conversational model starts on demand. The local runtime uses Qwen3 8B for text and Qwen3-VL 2B for visual questions. Automatic selection uses wording and available evidence. Override it under **More options**. The panel shows which inputs were supplied. A local model can misinterpret them. The default microphone uses local English Whisper. **Read aloud** streams sentences through local Kokoro. See [voice modes](LIVE.md) for microphone behaviour and measurements.
+- The host keeps up to 240 recent cues covering at most five minutes of advancing media, with up to 150 seconds of relevant text per question. It keeps recent dialogue, five-minute keyword hints and time ranges actually played. Hints are approximate. They do not establish understanding.
+- Managed Markdown under `memories/Activities` holds the title, source locator, progress, hints, bookmarks, up to 100 session entries and the latest 50 discussion excerpts (450 characters of each question and 400 of each answer). An excerpt may mention the source text. Checkpoints run about every 30 seconds during progress, on question submission, on completed answers, on bookmarks and on orderly stop. The optional archive lives under `memories/Transcripts`. Treat the vault and search index as private plaintext.
+- Hiding the source tab, changing pages, closing the panel or ending playback stops the session. After 15 minutes without relevant progress or interaction the host closes. Loss of source messages for 45 seconds also ends the session. Long buffering or interruptions can require a new invitation. Use **Stop** before closing the browser for a confirmed checkpoint.
+- **More options → Forget activity** deletes the managed activity and its associated transcript across sessions. Separately created study records, source material, backups and previously shared chat content remain. A new T3 session can consult `recent_activities`, including a timestamped YouTube link. T3's configured provider can receive information returned to it. The selected discussion provider also receives the context described above.
+
+## Setup and removal
+
+This PC already has the project environment, portable runtime, model files and per-user Windows registration. For a new Windows checkout, follow the [README](../README.md) and choose a ChatGPT model or provision the portable Ollama runtime and both models as described in [worker setup](WORKER.md). Run from the project root before loading the extension.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -e ".[course,live,semantic,voice]"
+.\.venv\Scripts\python.exe -m brain.course_audio
+.\.venv\Scripts\python.exe -m brain.voice
+.\.venv\Scripts\python.exe -m brain.course_host install
+.\.venv\Scripts\python.exe -m brain.desktop --check
+```
+
+The installer points the current user's Chrome, Edge and Chromium native messaging entries for `org.personal.study_along` to `data/study-host.json`. The host accepts the unpacked extension ID `icigdmfkoakehbblffgckbhnbkooeioj`. Keep the checkout in place. If the bridge is unavailable, check the ID and rerun the installer. To uninstall, remove the extension in the browser and run `.\.venv\Scripts\python.exe -m brain.course_host remove` from the original directory. This leaves saved activities and model weights in place.
+
+## Reproduce the checks
+
+Use disposable profiles and vaults. The browser checks require Windows speech synthesis, FFmpeg on PATH, the registered bridge, local weights and Playwright's Chromium. The test copy grants access to the fixture origin to simulate activation. Only the final command samples a public YouTube video and requires live playback. It uses a temporary signed-out profile.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -e ".[browser-test]"
+.\.venv\Scripts\python.exe -m playwright install chromium
+node --test tests/*.test.cjs
+.\.venv\Scripts\python.exe -m scripts.course_replay
+.\.venv\Scripts\python.exe -m scripts.course_smoke
+$env:STUDY_VIDEO_ID = Read-Host "Public YouTube video ID for the optional test"
+.\.venv\Scripts\python.exe -m scripts.course_smoke --youtube
+```
+
+The replay advances a synthetic clock. It exercises storage, interval accounting and bounded context. It does not measure continuous audio, graphics memory or battery usage over a real five-hour lesson.

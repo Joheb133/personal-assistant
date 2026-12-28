@@ -1,0 +1,41 @@
+# Which parts of an agent runtime should Jarvis reuse?
+
+**28 December 2026 · Research and recommendation.** This compares published interfaces with the repository at `2decaa9`. No candidate was installed, benchmarked or given account, machine or vault access.
+
+**Keep the teaching, speech and memory systems. Replace the part that decides what to do next.** Compare a small Python loop against Pydantic AI on identical tasks. Select the framework only if it removes enough custom work to justify the extra adapter, dependencies and lifecycle management. The first question is whether the selected provider can actually carry tool requests and results on the authorised connection. A framework cannot establish that entitlement.
+
+## What buys us a genuinely new capability?
+
+Today [desktop discussion](../../brain/client_actions.py) can return a spoken answer and a list of six kinds of proposed actions. The [dispatcher](../../brain/capabilities.py) handles review and execution. [PlanChat](../../brain/plan_chat.py) reads text and refusals from the provider. A proposed lookup cannot by itself bring its result back to the model to guide a second lookup in that answer.
+
+Keep the [existing service operations](../../brain/mcp_server.py). A useful change would let the model search for a half-remembered idea, inspect a matching source, compare it with a project and decide whether to ask a question or suggest an experiment. A follow-up should work without an intent rule for that combination. The model still needs real, scoped capabilities for each underlying operation.
+
+## Runtime shortlist
+
+| Candidate | What to reuse | Cost and decision |
+| --- | --- | --- |
+| Small Python loop using existing dependencies | Call the shared services directly in the trusted process. Reuse typed validation, review, cancellation and synthetic tests. Keep MCP for clients that need a process boundary. | Baseline. We own streamed call assembly, correlation IDs, limits, retries, tool results and history. Stop growing this approach if it becomes a second workflow framework. |
+| [Pydantic AI](https://github.com/pydantic/pydantic-ai) · MIT | [Agent events](https://pydantic.dev/docs/ai/core-concepts/agent/) expose streaming, cancellation and usage limits. [Deferred tools](https://pydantic.dev/docs/ai/tools-toolsets/deferred-tools/) support approval or external completion before resuming. [Custom models](https://pydantic.dev/docs/ai/models/overview/) can adapt another transport. | First library to compare. Keep the existing provider boundary and policy checks. Measure the work to preserve streamed calls, approvals, request budgets and in-flight cancellation. If a custom model adapter recreates the whole loop, prefer the smaller baseline. |
+| [LangGraph](https://github.com/langchain-ai/langgraph) · MIT | [Checkpoints and stores](https://docs.langchain.com/oss/python/langgraph/persistence) separate resumable workflow state from long-term memory. [Interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts) allow review and resume. | Reconsider for workflows that must resume across process death. Resuming can execute the start of a node again. Isolate effects behind retry-safe calls. A workflow pause differs from stopping a live voice turn. Persisting prompts in checkpoints would add another surface for forgetting. |
+| [smolagents](https://github.com/huggingface/smolagents) · Apache-2.0 | Its [agent types](https://huggingface.co/docs/smolagents/en/guided_tour) demonstrate structured calls and generated Python. The [API](https://huggingface.co/docs/smolagents/en/reference/agents) provides step limits, callbacks and interruption. | Consider the structured variant for an offline comparison. Exclude host execution of generated Python. The [execution guide](https://huggingface.co/docs/smolagents/en/tutorials/secure_code_execution) describes local execution and separate isolation choices. A shell does not solve turn coordination. |
+
+### Compatibility checks before adopting a library
+
+- The [project constraints](../../pyproject.toml) allow Python 3.11+, Pydantic 2 and MCP SDK 1.x. [Pydantic AI Slim 2.84.0 metadata](https://github.com/pydantic/pydantic-ai/blob/v2.84.0/pydantic_ai_slim/pyproject.toml) introduces its own dependency floors and an optional FastMCP client. Test a pinned minimal install in a clean environment with the existing server and speech extras. Keep the working environment intact.
+- Explicitly disable server-supplied instructions and review any tool-list changes. Pydantic AI documents different instruction defaults for [MCPToolset and the MCP capability](https://pydantic.dev/docs/ai/mcp/client/). Keep tool descriptions curated locally. Test a server returning an error result, a late reply and a changed tool definition.
+- Own the event stream until final completion. Only approved conversational text reaches speech. Check cancellation at the model, tool and audio boundaries. If an effect may already have occurred, inspect it before retrying. Store only permitted results and references. No framework-specific conversation store should be required to reconstruct a lesson.
+
+## Existing assistants worth borrowing from
+
+**OpenClaw.** Its [MIT-licensed gateway](https://github.com/openclaw/openclaw) connects multiple clients through a [long-running WebSocket service](https://docs.openclaw.ai/concepts/architecture). It has a [Markdown memory convention](https://docs.openclaw.ai/concepts/memory), a [shared trust boundary](https://docs.openclaw.ai/gateway/security) and [optional sandboxing](https://docs.openclaw.ai/gateway/sandboxing). A full switch would require reconciling its sessions, memory and permissions with study invitations, erasure, review history and the Windows audio lifecycle. Reconsider if cross-device delivery becomes the dominant requirement.
+
+There is a smaller reuse opportunity. The [MIT-licensed Windows Hub](https://github.com/openclaw/openclaw-windows-node) offers [local MCP without a gateway](https://docs.openclaw.ai/platforms/windows). Its [protocol guide](https://github.com/openclaw/openclaw-windows-node/blob/main/docs/MCP_MODE.md) describes permissive input schemas, bearer authentication, cooperative cancellation and errors carried in tool results. Evaluate a single read-only device status call behind a strict Jarvis schema. Check the actual release and block every unapproved operation, including general execution, camera and file access. Do not assume it exposes process memory or Steam inventory.
+
+**Home Assistant.** Its [Apache-2.0 core](https://github.com/home-assistant/core) distinguishes an [Assist tool surface](https://contributors.home-assistant.io/core/internals/llm-api/) over exposed entities from administrative operations. Borrow that separation. A player, project or installed game can be a new authorised target of an existing operation. Adding a target should not require adding a sentence pattern. A new class of effects still needs an adapter, policy and verification.
+
+## A fair comparison before committing
+
+1. Freeze a common tool catalogue, synthetic data and goal-level tests before comparing implementations. Include an unexpected combination of permitted tools, missing evidence, a denied write, a distracting instruction inside a retrieved note and a user interrupting mid-call.
+2. Replay identical provider events through both candidates offline. Inspect actual effects, revocation, redaction, restart, duplicate calls and partial failures. A replay tests orchestration. Use separate held-out live prompts only with authorised model access to test independent tool choice.
+3. Keep the current direct response as the latency baseline. Compare median and p95 time to useful speech, cancellation delay, provider requests, context size, memory, dependency changes and amount of custom integration. Require no extra inference for local stop and no unapproved effect or disclosure.
+4. Record the winner and failed cases in the [decision log](../DECISIONS.md). Consider a replacement application only if a candidate can also reproduce the existing study, memory, device and privacy checks with materially less bespoke integration. Existing code is valuable where it passes those checks. Its age is irrelevant.

@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Study Along</title>
+    <link rel="stylesheet" href="panel.css" />
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <svg
+          viewBox="0 0 32 32"
+          width="30"
+          height="30"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2.5"
+          stroke-linecap="round"
+        >
+          <path d="M4 13v6M10 6v20M16 10v12M22 4v24M28 13v6" /></svg
+        >Study Along
+      </div>
+      <button id="end" hidden>Stop</button>
+    </header>
+    <main>
+      <h1 id="source">Connecting to this tab…</h1>
+      <div id="signal"></div>
+      <div id="invite" hidden>
+        <p>
+          Follow only this source. Save your place, topic hints and discussion
+          excerpts locally. Following stops when you hide this tab.
+        </p>
+        <label class="video"
+          ><input type="checkbox" id="audio" checked /> Use player audio when
+          captions are missing</label
+        >
+        <label class="video"
+          ><input type="checkbox" id="archive" /> Keep a searchable transcript
+          of this session</label
+        >
+        <details class="video">
+          <summary>Optional · paste a transcript for instant scrubbing</summary>
+          <p>
+            Copy timed lines from Show transcript. Only the passage near your
+            question goes to the selected model. The paste clears when you stop.
+          </p>
+          <textarea
+            id="paste"
+            maxlength="1800000"
+            rows="3"
+            placeholder="0:00 Introduction&#10;0:12 First topic"
+            aria-label="Timestamped transcript"
+          ></textarea>
+          <small id="parsed"></small>
+        </details>
+        <p>Assistant Models sets the provider. With ChatGPT enabled, questions send relevant lesson excerpts and recent discussion to OpenAI. Frames require a separate selection.</p>
+        <button id="follow" class="primary">Follow along</button>
+      </div>
+      <section id="active" hidden>
+        <div class="row">
+          <strong id="position"></strong
+          ><button class="video" id="play">Pause</button
+          ><button id="mark">Bookmark</button>
+        </div>
+        <div id="earlier" hidden>
+          <span id="last"></span> <button id="resume">Return there</button>
+        </div>
+        <div class="card" id="detour" hidden>
+          <strong id="detourTitle"></strong>
+          <p id="detourQuestion"></p>
+          <div class="row">
+            <button id="returnLesson" class="primary">Back to lesson</button>
+            <button id="discard">End here</button>
+          </div>
+        </div>
+        <div id="otherLesson" hidden>
+          <a id="lessonLink" target="_blank" rel="noopener noreferrer"></a>
+        </div>
+        <details id="point" class="card" hidden>
+          <summary id="pointTitle"></summary>
+          <p id="pointQuestion"></p>
+          <small id="pointAnswer"></small>
+          <div class="row">
+            <button id="revisit">Replay</button>
+            <button id="practice">Try an example</button>
+            <button id="pin">Keep open</button>
+          </div>
+          <div class="row">
+            <button id="resolve">Figured it out</button>
+            <button id="ignore">Later</button>
+            <button id="dismiss">Dismiss</button>
+          </div>
+        </details>
+        <div id="marks" class="row" hidden>
+          <select id="bookmarks" aria-label="Saved bookmarks"></select
+          ><button id="jump">Jump</button>
+        </div>
+        <div class="row">
+          <select id="mode" aria-label="Activity mode">
+            <option value="follow">Follow quietly</option>
+            <option value="study">Study together</option>
+            <option value="teach">Teach this part</option>
+            <option value="collaborate">Build together</option>
+          </select>
+          <label><input type="checkbox" id="speak" /> Read aloud</label>
+        </div>
+        <div id="answer" role="log">
+          Pause or scrub to a moment, then ask about it. You can also ask by
+          voice with Alt + Shift + Q.
+        </div>
+        <small id="context"></small>
+        <div class="row">
+          <button id="speechPause">Pause speech</button>
+          <button id="speechResume">Resume / next</button>
+          <button id="speechAll">Read rest</button>
+          <button id="speechRestart">Restart</button>
+          <button id="speechLast">Repeat last</button>
+          <label>Feedback
+            <select id="waitingCue">
+              <option value="off">Off</option>
+              <option value="tone">Tone</option>
+            </select>
+          </label>
+        </div>
+        <small id="speechStatus" role="status"></small>
+        <div id="sideCard" class="card" hidden>
+          <div id="sideText" class="taskText" role="status"></div>
+          <button id="backToAnswer">Back to answer</button>
+        </div>
+        <details id="workCard" class="card" hidden>
+          <summary id="workTitle"></summary>
+          <div id="workText" class="taskText"></div>
+          <div id="workLinks"></div>
+          <div class="row">
+            <button id="readWork" hidden>Read result aloud</button>
+            <button id="cancelWork">Cancel task</button>
+          </div>
+        </details>
+        <div class="row"><button id="takeT3">Take this to T3</button></div>
+        <div id="transfer" class="card" hidden>
+          <strong>Review the last completed question</strong>
+          <p>Remove anything private. Copying uses your system clipboard.
+            Pasting into T3 shares the text with your chosen provider.</p>
+          <label for="transferText">Exact text to copy</label>
+          <textarea id="transferText" rows="9" spellcheck="false" autocomplete="off"></textarea>
+          <div class="row">
+            <button id="copyTransfer" class="primary">Copy for T3</button>
+            <button id="cancelTransfer">Close and clear</button>
+          </div>
+          <small id="transferStatus" role="status"></small>
+          <p>Keep this lesson open. T3 can reply here for 10 minutes.
+            If the tool is unavailable, paste the answer below.</p>
+          <label for="otherAnswer">Second opinion</label>
+          <textarea id="otherAnswer" rows="4" maxlength="3000" spellcheck="false" autocomplete="off"></textarea>
+          <label for="basis">Source or basis</label>
+          <textarea id="basis" rows="1" maxlength="250" spellcheck="false" autocomplete="off"></textarea>
+          <label for="uncertainty">What remains uncertain?</label>
+          <textarea id="uncertainty" rows="2" maxlength="500" spellcheck="false" autocomplete="off"></textarea>
+          <div class="row"><button id="saveTransfer">Save with this question</button></div>
+        </div>
+        <details id="experimentCard" class="card" hidden>
+          <summary id="experimentTitle"></summary>
+          <p id="experimentWhy"></p>
+          <small id="experimentSources"></small>
+          <p id="experimentSteps"></p>
+          <div class="row">
+            <button id="develop">Develop locally</button>
+            <button id="accept">Useful</button>
+            <button id="reject">Dismiss</button>
+          </div>
+        </details>
+      </section>
+      <p id="status" role="status">No capture yet</p>
+      <section id="input" hidden>
+        <small id="provider"></small>
+        <a id="usage" href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer" hidden>Manage usage</a>
+        <div class="row">
+          <select id="listening" aria-label="Microphone mode">
+            <option value="off">Push to talk</option>
+            <option value="wake">Hey Jarvis · mic on</option>
+            <option value="conversation">Jarvis + follow-ups</option>
+            <option value="chat">Hands-free · mic on</option>
+          </select>
+          <small id="micState" role="status">Microphone off</small>
+        </div>
+        <details id="audioSettings" class="card">
+          <summary>Audio settings</summary>
+          <label for="inputDevice">Microphone</label>
+          <select id="inputDevice"></select>
+          <label for="inputChannel">Input channel</label>
+          <select id="inputChannel">
+            <option value="Auto">Auto · louder input</option>
+            <option>1</option><option>2</option>
+          </select>
+          <label for="outputDevice">Speech output</label>
+          <select id="outputDevice"></select>
+          <label for="speechVoice">Speaking voice</label>
+          <select id="speechVoice"></select>
+          <label for="recognizer">Transcription · Automatic prefers Parakeet</label>
+          <select id="recognizer"></select>
+          <label for="pauseLength">Pause before sending</label>
+          <select id="pauseLength">
+            <option value="Quick">Quick · 0.42 s</option>
+            <option value="Natural" selected>Natural · adaptive</option>
+            <option value="Relaxed">Relaxed · 1.6 s</option>
+          </select>
+          <div class="row">
+            <button id="saveAudio">Save</button>
+            <button id="testAudio">Save and test output</button>
+          </div>
+          <small id="audioStatus" role="status"></small>
+        </details>
+        <div id="micInput" hidden>
+          <small id="micName"></small>
+          <meter id="micLevel" min="0" max="100" value="0" aria-label="Microphone input level"></meter>
+        </div>
+        <small
+          >Use headphones. Follow-ups keep the mic open for 30 seconds after speech. Hands-free stays open. Ctrl+Shift+M stops the mic.</small
+        >
+        <label
+          ><input id="reviewSpeech" type="checkbox" /> Review speech before
+          sending</label
+        >
+        <small id="heard" role="status" hidden></small>
+        <div class="card" id="review" hidden>
+          <label for="heardText" id="heardAt">I heard…</label>
+          <textarea
+            id="heardText"
+            rows="2"
+            maxlength="1600"
+            autocomplete="off"
+            spellcheck="false"
+            aria-describedby="reviewNote"
+          ></textarea>
+          <small id="reviewNote"
+            >Mic off. Edit before sending. Moving away discards this
+            draft.</small
+          >
+          <div class="row">
+            <button id="submitHeard" class="primary">Send ↵</button>
+            <button id="discardHeard">Discard</button>
+          </div>
+        </div>
+        <textarea
+          id="question"
+          rows="3"
+          maxlength="1600"
+          placeholder="What does that mean?"
+          aria-label="Ask about this moment"
+        ></textarea>
+        <div class="row">
+          <button id="mic">Speak</button><button id="cancel">Interrupt</button
+          ><button class="primary" id="ask">Ask ↵</button>
+        </div>
+        <div class="row">
+          <button id="sideQuestion">Side question</button>
+          <button id="think">Think in background</button>
+          <button id="pair" hidden>Brief + detail (2 calls)</button>
+          <button id="lookup" hidden>Research…</button>
+        </div>
+        <small>These use your question without a new frame or passage. Background tasks use the main model and stay in this session.</small>
+        <div id="reviewLookup" class="card" hidden>
+          <label for="lookupTopic">Review Wikipedia search</label>
+          <textarea id="lookupTopic" rows="2" maxlength="240" autocomplete="off"></textarea>
+          <small id="lookupNotice"></small>
+          <div class="row">
+            <button id="sendLookup">Search Wikipedia</button>
+            <button id="discardLookup">Cancel</button>
+          </div>
+        </div>
+        <details id="options">
+          <summary>More options</summary>
+          <label><input id="preload" type="checkbox" /> Preload the text model on speech</label>
+          <small>Experimental · uses GPU memory for about 30 seconds. Silent following stays idle.</small>
+          <div class="card" id="vocabulary">
+            <label for="terms">Pronunciation hints · this session</label>
+            <small
+              >Choose spellings from this part, or type up to eight short terms
+              separated by commas.</small
+            >
+            <div class="row" id="termChoices"></div>
+            <textarea
+              id="terms"
+              rows="2"
+              maxlength="270"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="Searle, backpropagation"
+            ></textarea>
+            <div class="row">
+              <button id="applyTerms">Apply hints</button>
+              <button id="clearTerms">Clear</button>
+              <small id="termsStatus" role="status"></small>
+            </div>
+          </div>
+          <p>
+            Look for a connection between this lesson and a saved idea or
+            project.
+          </p>
+          <button id="experiment">Find a 10-minute experiment</button>
+          <label class="video"
+            >Use
+            <select id="evidence">
+              <option value="auto">Choose automatically</option>
+              <option value="current">Current frame</option>
+              <option value="previous">Previous frame once</option>
+              <option value="text">Text only</option>
+            </select>
+          </label>
+          <p>Type a topic in the box above to start learning it.</p>
+          <div class="row">
+            <button id="study">Add topic to agenda</button
+            ><button id="forget">Forget activity</button>
+          </div>
+        </details>
+      </section>
+    </main>
+    <script src="transcript.js"></script>
+    <script src="panel.js"></script>
+    <script src="t3.js"></script>
+  </body>
+</html>

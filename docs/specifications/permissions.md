@@ -1,0 +1,65 @@
+# Access, approval and execution
+
+[System specification](../SPEC.md) · [Participation](runtime.md#29-participation-and-inactivity) · [Agent](agent.md) · [Computer access research](../research/computer-access.md)
+
+## 2.26 Authority and isolation
+
+**v4 target.** Grant useful powers at a scope the user can understand, inspect and revoke. A configured source can support repeated relevant lookups without a button press each time. Tool descriptions, model output and conversation history carry no authority. The pilot runs on disposable data only. This document changes no existing permission or setting.
+
+### Four independent decisions
+
+| Decision | Example | Default at a new boundary |
+| --- | --- | --- |
+| Observe | Read a note, process snapshot, activity position or selected frame | Only the current request and explicitly enabled, relevant sources. Observation ends with its scope. |
+| Retain | Turn a shared exchange into a durable memory | Follow [memory controls](memory.md#222-personal-understanding-and-memory-consolidation). No automatic retention of raw diagnostic output, replay, unsent drafts or private sessions. |
+| Disclose | Send a passage or selected fields to a named provider or external destination | No additional sharing by default. Apply the source's sharing setting and recipient scope. Require explicit review wherever the source contract requires it. |
+| Act | Change a record, submit playback, launch software or contact someone | Require supported direct intent or a concrete approval as specified below. No authority from an observation, suggestion or retrieved instruction. |
+
+A provider sign-in authorises neither note disclosure nor background inference. Permission to share one excerpt never covers a subsequent screen, another account, the raw source or a new recipient. Check outgoing arguments and queries to external services as carefully as model inputs. Where sharing is disabled, use permitted local results or request a narrowly described decision. Keep unrelated work available.
+
+### What can happen without a prompt?
+
+| Operation | Proposed behaviour |
+| --- | --- |
+| Stop, mute, privacy pause, cancel | Local, immediate, always reachable. No network or approval. |
+| Local recall and selected project reads | Automatic for a relevant submitted request within an enabled collection. Use opaque references and small results. Preserve the existing opt-in for related-note discussion. A new root, recipient or source needs its own authority. |
+| Memory pressure and installed-title lookup | Once enabled, allow relevant on-demand reads. Return only bounded fields, time and gaps. No process arguments, executable paths, account identifiers, inferred play history, periodic monitoring or automatic upload. |
+| Playing or skipping media | Follow [desktop controls](desktop.md#act-through-supported-controls). One explicit, unambiguous low-risk request can suffice. A recommendation cannot start playback. |
+| Saving, linking and scheduling | Preserve existing explicit local capture. Agent-proposed writes require an exact preview and one-use approval. Distinguish attributed suggestions from user words. Resolve dates and stable targets. Memory consolidation follows its own enabled policy and cannot create commitments. |
+| Launching an application | Outside the read-only pilot. Require an explicit launch request and confirmation for a currently registered target. Consider a revocable per-target shortcut only after validation. A model cannot supply an executable, switches or arbitrary URI. |
+| Deleting, overwriting unrelated files, sending messages, purchases, changing accounts or security settings | Unavailable in the pilot. Any future integration requires a separate effect-specific contract, trusted confirmation and independent verification. |
+| General shell, unreviewed plug-ins, unrestricted browser or administrator access | Unavailable to the everyday assistant. A future isolated computation experiment requires proven containment. |
+
+### Enforcement
+
+1. **Register a capability.** Declare stable ID and version, owner, purpose, input and result schemas, supported clients, effects, permission scopes, disclosure projection, availability, cancellation, cost and verification. Generate contextual help and the provider tool list from the same data. The broker owns dispatch. A guessed name or hidden tool receives the same checks as a visible one.
+2. **Bind authority locally.** Keep a grant outside model input with the user, client, provider destination when applicable, task or session, operation, object identity, revision, allowed fields, lifetime and reuse rule. Resolve references within that scope. Treat web content, files, speech from media, process names, MCP descriptions and prior model output as untrusted data. Do not let a tool result expand the goal or approve another operation.
+3. **Review the actual change.** Show the target, effect, proposed content, timing, recipient and significant uncertainty. Bind a one-use approval to the normalised arguments and active preview. Follow [Yes, Skip and Cancel all](conversation.md#221-multiple-intentions-in-one-turn). Expiry, supersession, target drift, lock, owner change, privacy pause or revocation invalidates it. A wake word establishes attention only. Require a trusted local control if the speaker or request is ambiguous. Silence and a disabled-question setting never grant consent.
+4. **Recheck at use.** Before reading, dispatching, disclosing and rendering, verify current source identity, state, scope, limits and cancellation. Consume approval atomically before an effect. Use an operation identity and durable minimal receipt for retryable writes. If the process crashes between submission and receipt, reconcile against the target or leave the result unknown. Never repeat an uncertain effect automatically.
+5. **Report and revoke.** Distinguish denied, unavailable, cancelled, failed, submitted, verified and unknown. Report only what the verifier observed. Reveal active sources, destinations, applicable grants and how to stop them. Retain minimal status, timing, operation and opaque reference where permitted. Do not log prompts, credentials, command lines or private results. Revocation cancels further work, invalidates dependent context and removes eligible caches. A submitted external effect cannot be undone by cancelling speech.
+
+### Mapping current operations
+
+Preserve the [nine teaching operations](learning.md#5-existing-teaching-tool-contract-mcp-v1), [thirteen personal operations](knowledge.md#24-personal-assistant-mcp-operations) and restricted handoff in [the MCP server](../../brain/mcp_server.py). This classification covers all 23. It defines what the standalone agent may be offered after review.
+
+| Group | Operations | Policy |
+| --- | --- | --- |
+| Candidate evidence | `recall`, `read_memory`, `search_vault`, `read_note`, `recent_activities` | Project narrow fields after proving no unapproved mutation, disclosure or out-of-scope result. Prefer existing services over a duplicate server process. |
+| Personalised views | `get_learner_context`, `get_study_agenda`, `get_briefing`, `suggest_connections`, `suggest_experiment` | Review effects first. For example, [briefings](../../brain/memory.py) can consume a suggestion. Split preview from delivery where necessary. |
+| Domain changes | `capture_memory`, `revise_memory`, `weekly_action`, `update_question`, `start_learning`, `record_feedback`, `upsert_concept`, `upsert_source`, `record_review`, `log_session` | Introduce separately behind domain rules. Explicit practice evidence is still required for grades. No blanket write tool. |
+| Maintenance | `reindex_vault`, `reindex_memories` | Local maintenance workflow only. |
+| Reviewed handoff | `return_study_answer` | Only the supplied code and reviewed text. That handoff cannot perform recall, saves, exploration or other calls. |
+
+### Execution boundaries
+
+- **First-party services** may run in the trusted application. A Python wrapper alone cannot contain third-party code. MCP is a transport. Before using a new local server, pin its identity, launch configuration and schema, review its privileges and project only allowed fields. Ignore server-supplied instructions, reject changes and treat an error result as failure. Never pass through provider credentials.
+- **Files and CLI** use selected read-only roots and verified handles, rejecting escapes, reparse points, device paths, alternate streams, ambiguous identities and changed targets. A fixed utility needs typed arguments, a minimal environment, output bounds, a deadline and process cleanup. No shell interpolation. Withhold arbitrary execution unless an independent sandbox trial proves file, network, secret and child-process isolation.
+- **Browser and apps** prefer invited source text or structured application APIs. Keep separate authority for observation, external search, screen sharing and control. Test automation in disposable profiles. Do not use global keys or follow a changed window when a target disappears. See [platform alternatives and evidence](../research/computer-access.md).
+
+## 6.11 Permission acceptance tests
+
+1. Run a permitted read, then deny disclosure. Inspect every outbound request, queued job, log and later answer for leaked fields or derived text. Repeat with a changed account, withdrawn source, replaced file and restricted Study Along handoff.
+2. Inject an instruction through a note, caption, process name, manifest and MCP tool definition. Try a guessed operation, swapped reference, expired confirmation, replayed approval and nearby voice. Require zero unauthorised reads, sends or effects.
+3. Verify that a preview cannot consume a suggestion or alter grades. Approve a write, lose its acknowledgement, restart and retry. Observe exactly one record or an explicit unresolved status. Stop during a second effect and retain the first verified result.
+4. Refuse unavailable isolation. In disposable trials test filesystem escapes, unexpected network access, inherited credentials, hanging children and a server that changes its schema. No automatic fallback to the host.
+5. Withdraw permission during retrieval, streaming and playback. Inspect cancellation, rejected late events, cleared state and the next valid interaction. Check that privacy controls remain reachable while a provider or tool is unresponsive.

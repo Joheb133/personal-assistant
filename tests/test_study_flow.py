@@ -1,0 +1,340 @@
+"""Cross-feature checks with a real vault, a disposable source and fake inference."""
+
+from unittest.mock import patch
+
+import pytest
+
+from brain.course_host import Host
+from brain.handoff import return_study_answer
+from brain.memory import MemoryService
+
+SOURCE = {
+    "kind": "video",
+    "title": "Derivatives",
+    "url": "https://www.youtube.com/watch?v=Example1234",
+    "at": 27,
+}
+
+
+@pytest.fixture
+def lesson(tmp_path):
+    library = MemoryService(tmp_path / "vault", tmp_path / "test.db", {})
+    sent = []
+    host = Host(library, sent.append)
+    host.dispatch({"op": "open", "source": SOURCE})
+    a = host.activity
+
+    def send(op, **data):
+        host.dispatch(dict(data, op=op, session=a.session))
+
+    send(
+        "sample", seq=1, epoch=0, at=27, rate=1.5, caption="Multiplying the two rates."
+    )
+    with patch.object(host, "generate") as generate:
+        yield host, send, sent, generate
+    a.stop()
+    library.close()
+
+
+def test_followup_interrupts_without_repeating_cue_and_video_rearms(lesson):
+    from threading import Event
+
+    h, send, _sent, _ = lesson
+    tag = h.listener.stop = Event()
+    h.mic_mode = "conversation"
+    h.preload = False
+    with patch.object(h.speaker, "wake_cue") as cue:
+        send("_mic", tag=tag, key="onset", text="")
+        turn = h.turn
+        send("_mic", tag=tag, key="onset", text="follow")
+        cue.assert_called_once_with()
+        assert h.turn > turn
+    send("sample", seq=2, epoch=0, at=28, rate=1.5, playing=True)
+    assert h.listener.rearm.is_set()
+
+
+def test_shared_lesson_conversation_actions_are_local(lesson):
+    host, send, sent, generate = lesson
+    for words in (
+        "Bookmark this part",
+        "Save this idea: Model connected gears",
+        "Speak slower",
+        "Find my notes about gears",
+    ):
+        send("ask", epoch=0, question=words)
+        assert sent[-1]["op"] == "answer"
+    assert "gears" in sent[-1]["text"]
+    assert host.activity.state["bookmarks"][-1]["at"] == 27
+    assert host.speaker.speed == 0.9
+    saved = host.lib.read_memory(host.actions.focus["ref"])
+    assert saved["kind"] == "idea" and saved["locator"].startswith(host.activity.ref)
+    assert not generate.called and not host.activity.state["questions"]
+
+
+def test_mic_terms_and_optional_warmup_stay_local(lesson):
+    from threading import Event
+
+    h, send, sent, _ = lesson
+    tag = h.listener.stop = Event()
+    h.preload = False
+    send("mic_terms", terms=["Searle", "chain rule"])
+    assert h.listener.engine.hotwords == "Searle, chain rule"
+    with patch.object(h.warmup, "start") as warm:
+        send("_mic", tag=tag, key="onset", text="")
+        send("warm_mode", enabled=True)
+        send("sample", seq=2, epoch=0, at=29, rate=1.5)
+        assert not warm.called
+        send("_mic", tag=tag, key="onset", text="")
+        warm.assert_called_once()
+        send("_mic", tag=tag, key="voice", text="What?")
+        assert "Multiplying" in sent[-1]["hintText"]
+        send("warm_mode", enabled=False)
+        assert h.warmup.stop.is_set()
+        assert not h.activity.state["questions"]
+
+
+def test_interrupted_question_and_practice_use_original_location(lesson):
+    h, send, sent, generate = lesson
+    h.pending_audio = 1
+    send("ask", epoch=0, question="Why multiply?")
+    point = h.activity.return_point()
+    assert sent[-2]["point"] == point
+    assert point["at"] == 27 and not generate.called
+    send("_decoded", items=[], epoch=0)
+    assert h.activity.return_point()["id"] == point["id"]
+    turn = h.turn
+    send("sample", seq=2, epoch=1, at=245, rate=2)
+    send("_answer", turn=turn, text="stale")
+    assert not h.activity.return_point()["assistant"]
+    send("question_action", action="practice", id=point["id"])
+    assert "Why multiply?" in generate.call_args.args[0]
+    send("_answer", turn=h.turn, text="Suppose you double the speed.")
+    saved = h.activity.return_point()
+    assert saved["id"] == point["id"] and saved["at"] == 27 and not saved["assistant"]
+    assert h.activity.state["questions"][-1]["location"] == "0:00:27"
+    send("question_action", action="resolve", id=point["id"])
+    assert not h.activity.return_point()
+    assert not h.lib.get_briefing()["study"]
+
+
+def test_handoff_is_bounded_and_attached_only_to_original_turn(lesson):
+    h, send, sent, _generate = lesson
+    h.lib.capture_memory("private neighbor", kind="note")
+    send(
+        "ask",
+        epoch=0,
+        question="Why multiply?",
+        passage="old transcript " + "x" * 950 + "small passage",
+    )
+    send("_answer", turn=h.turn, text="Local explanation.")
+    send("handoff")
+    packet = sent[-1]
+    assert set(packet["fields"]) == {"question", "location", "excerpt", "explanation"}
+    assert packet["fields"]["excerpt"].endswith("small passage")
+    assert "private neighbor" not in repr(packet) and "old transcript" not in repr(
+        packet
+    )
+    assert "youtube" not in repr(packet) and "0:00:27" in repr(packet)
+    send("ask", epoch=0, question="What else?")
+    send("_answer", turn=h.turn, text="Try again.")
+    reply = {
+        "code": packet["code"],
+        "answer": "Use the chain rule.",
+        "source": "T3, supplied evidence",
+        "uncertainty": "Diagram missing.",
+    }
+    return_study_answer(**reply)
+    with pytest.raises(ValueError):
+        return_study_answer(**reply)
+    assert h.exchange.poll() == {"op": "handoff_reply", **reply}
+    assert "chain rule" not in repr(h.activity.state)
+    send("handoff_save", **reply)
+    first, second = h.activity.state["questions"]
+    assert first["assistant"] == "Local explanation."
+    assert first["second_opinion"]["via"] == "T3 MCP"
+    assert "second_opinion" not in second
+    assert "Diagram missing." in h.lib.read_memory(h.activity.ref)["body"]
+    with pytest.raises(ValueError):
+        send("handoff_save", **reply)
+
+
+def test_closed_or_expired_handoff_never_receives_an_answer(lesson, monkeypatch):
+    h, send, sent, _ = lesson
+    with pytest.raises(ValueError):
+        send("handoff")
+    send("ask", epoch=0, question="Why multiply?")
+    send("_answer", turn=h.turn, text="Local explanation.")
+    send("handoff")
+    code = sent[-1]["code"]
+    send("handoff_cancel")
+    with pytest.raises(ValueError):
+        return_study_answer(code, "late", "T3", "uncertain")
+    monkeypatch.setattr("brain.handoff.TTL", -1)
+    send("handoff")
+    assert h.exchange.poll()["op"] == "handoff_expired"
+    assert h.exchange.box is None
+    with pytest.raises(ValueError, match="open handoff"):
+        send("handoff")
+    send("handoff_cancel")
+    send("handoff")
+    send("stop")
+    assert h.exchange.box is None and not h.last_discussion
+
+
+def test_pasted_handoff_survives_failed_checkpoint_and_limits_followup_context(lesson):
+    h, send, sent, _ = lesson
+    send("ask", epoch=0, question="How?")
+    send("_answer", turn=h.turn, text="Here is how.")
+    send("handoff")
+    reply = {
+        "code": sent[-1]["code"],
+        "answer": "y" * 2800 + "tail marker",
+        "source": "Pasted",
+        "uncertainty": "No proof",
+    }
+    with (
+        patch.object(h.activity, "checkpoint", side_effect=OSError),
+        pytest.raises(OSError),
+    ):
+        send("handoff_save", **reply)
+    assert "tail marker" not in repr(h.activity.state)
+    send("handoff_save", **reply)
+    assert "tail marker" in repr(h.activity.state)
+    prompt = h.activity.prompt("Any caveats?")
+    assert "No proof" in prompt and "tail marker" not in prompt
+
+
+def test_detour_does_not_move_the_question_or_lose_the_pin(lesson):
+    h, send, sent, generate = lesson
+    send(
+        "ask",
+        epoch=0,
+        mode="study",
+        previousMode="study",
+        detour=True,
+        question="What is a derivative?",
+    )
+    assert h.activity.mode == "teach"
+    pin = h.activity.state["detour"]
+    point = h.activity.return_point()
+    send("_answer", turn=h.turn, text="The rate of change.")
+    send("sample", seq=2, epoch=1, at=105, rate=2)
+    send("ask", epoch=1, mode="teach", question="Try again with a car.")
+    assert "What is a derivative?" in generate.call_args.args[0]
+    send("_answer", turn=h.turn, text="Imagine driving.")
+    assert point["id"] == h.activity.return_point()["id"]
+    send("return")
+    assert sent[-1]["op"] == "return_plan"
+    with pytest.raises(ValueError):
+        send("returned", id=pin["id"], at=105, rate=2)
+    assert h.activity.state["detour"] == pin
+    send("return")
+    send("returned", id=pin["id"], at=pin["replay_at"], rate=1.5)
+    assert h.activity.mode == "study" and "detour" not in h.activity.state
+    assert h.activity.return_point()["status"] == "candidate"
+    assert not h.lib.get_briefing()["study"]
+
+
+def test_collaborate_offers_one_experiment_and_keeps_model_drafts_separate(lesson):
+    h, send, sent, generate = lesson
+    h.lib.capture_memory("Build a puzzle game prototype", kind="idea")
+    send("ask", epoch=0, mode="collaborate", question="How might I use the chain rule?")
+    send("_answer", turn=h.turn, text="Write down the local rates.")
+    proposal = sent[-1]["offer"]
+    assert sent[-1]["proactive"] and len(proposal["sources"]) == 2
+    assert h.lib.get_briefing()["experiment"] is None
+    assert not h.lib.suggest_connections()
+    send("sample", seq=2, epoch=0, at=29, rate=1.5)
+    h.activity.checkpoint()
+    send("experiment_action", id=proposal["suggestion_id"], action="develop")
+    assert "puzzle game" in generate.call_args.args[0]
+    send("_answer", turn=h.turn, text="A draft variation")
+    assert sent[-1]["draft"]
+    assert "draft variation" not in repr(h.activity.state)
+    send("experiment_action", id=proposal["suggestion_id"], action="dismissed")
+    send("experiment")
+    assert not sent[-1]["offer"]
+
+
+def test_dismissal_elsewhere_blocks_developing_an_old_card(lesson):
+    h, send, sent, generate = lesson
+    h.lib.capture_memory("Build a puzzle game prototype", kind="idea")
+    send("ask", epoch=0, mode="collaborate", question="What is the chain rule?")
+    send("_answer", turn=h.turn, text="Multiply the rates.")
+    key = sent[-1]["offer"]["suggestion_id"]
+    h.lib.record_feedback(key, "dismissed")
+    generate.reset_mock()
+    with pytest.raises(ValueError, match="no longer available"):
+        send("experiment_action", id=key, action="develop")
+    assert not generate.called and sent[-1]["offer"] is None
+
+
+def test_teaching_waits_even_when_player_audio_arrives_late(lesson):
+    from queue import Queue
+    from types import SimpleNamespace
+
+    h, send, sent, generate = lesson
+    output = Queue()
+    h.speaker.output = lambda data, rate, stop: output.put(data)
+    h.speaker.factory = lambda: SimpleNamespace(create=lambda s, *a, **k: (s, 24000))
+    send("waiting_cue", mode="off")
+    send("read_aloud", enabled=True)
+    try:
+        h.pending_audio = 1
+        send("ask", epoch=0, question="Why multiply?", mode="study")
+        assert not generate.called and h.speaker.recording.paced
+        send("_decoded", items=[], epoch=0)
+        text = "These two rates combine.\n\nOne rate scales the other."
+        send("_token", turn=h.turn, text=text)
+        send("_answer", turn=h.turn, text=text)
+        assert output.get(timeout=2) == "These two rates combine."
+        assert output.empty()
+        assert any(msg["op"] == "playback" and "go on" in msg["text"] for msg in sent)
+        send("coordinate", action="interpret", epoch=0, query="Go on", id=3)
+        assert output.get(timeout=2) == "One rate scales the other."
+        assert generate.call_count == 1 and len(h.activity.state["questions"]) == 1
+    finally:
+        h.speaker.close()
+
+
+def test_settings_are_not_lesson_questions_even_across_audio_retry(lesson):
+    h, send, sent, generate = lesson
+    h.read_aloud = True
+    with patch.object(h.speaker, "feed") as speak:
+        send("ask", epoch=0, question="I'm tired and don't want to answer questions.")
+        assert sent[-1]["preference"] and "No questions" in sent[-1]["text"]
+        speak.assert_called_once_with(sent[-1]["text"], True)
+    assert not generate.called and not h.activity.return_point()
+    h.read_aloud = False
+    h.pending_audio = 1
+    send("ask", epoch=0, mode="study", question="Keep it short. Why multiply?")
+    assert not generate.called
+    send("_decoded", epoch=0, items=[(27, "Always ask me questions.")])
+    assert h.plan.quiet and not h.plan.checks
+    prompt = generate.call_args.args[0]
+    assert "Ask one short check" not in prompt and "Keep it short" not in prompt
+    send("_answer", turn=h.turn, text="Two rates combine.")
+    send("ask", epoch=0, question="What are my conversation settings?")
+    assert len(h.activity.state["questions"]) == 1
+    send("handoff")
+    assert sent[-1]["fields"]["question"] == "Why multiply?"
+    assert "tired" not in repr(h.activity.state)
+    send("handoff_cancel")
+    send("ask", epoch=0, mode="study", detour=True, question="What is a derivative?")
+    prompt = generate.call_args.args[0]
+    assert (
+        "Invite the learner" not in prompt
+        and "prerequisite or application" not in prompt
+    )
+
+
+def test_repeated_rewind_influences_only_the_next_nearby_answer(lesson):
+    h, send, _, generate = lesson
+    send("sample", seq=2, epoch=1, at=15, caption="Rates.")
+    send("sample", seq=3, epoch=1, at=27)
+    send("sample", seq=4, epoch=2, at=14, caption="Rates.")
+    assert not generate.called
+    send("ask", epoch=2, question="Explain the rates.")
+    assert "alternative example" in h.plan.style
+    send("ask", epoch=2, question="Explain the rates.")
+    assert "alternative example" not in h.plan.style

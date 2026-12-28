@@ -1,0 +1,1113 @@
+"""Opt-in local voice. No device opens at import or model setup."""
+
+import hashlib
+import json
+import math
+import re
+from collections import deque
+from concurrent.futures import Future
+from pathlib import Path
+from queue import Empty, Full, Queue
+from threading import Event, Lock, Thread
+from urllib.request import urlopen
+
+from . import speech_models
+from .playback import Reply
+
+VOICES = {
+    "Heart (US)": "af_heart",
+    "Bella (US)": "af_bella",
+    "Michael (US)": "am_michael",
+    "Emma (UK)": "bf_emma",
+    "George (UK)": "bm_george",
+}
+DEFAULT_VOICE = next(iter(VOICES))
+RECOGNIZERS = ("Automatic", "Whisper")
+ROOT = Path(__file__).resolve().parents[1] / "data" / "voice"
+KOKORO = "thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
+WAKE = "dscripka/openWakeWord/releases/download/v0.5.1"
+FILES = {
+    "kokoro-v1.0.int8.onnx": (
+        KOKORO,
+        "6E742170D309016E5891A994E1CE1559C702A2CCD0075E67EF7157974F6406CB",
+    ),
+    "voices-v1.0.bin": (
+        KOKORO,
+        "BCA610B8308E8D99F32E6FE4197E7EC01679264EFED0CAC9140FE9C29F1FBF7D",
+    ),
+    "hey_jarvis_v0.1.onnx": (
+        WAKE,
+        "94A13CFE60075B132F6A472E7E462E8123EE70861BC3FB58434A73712EE0D2CB",
+    ),
+    "melspectrogram.onnx": (
+        WAKE,
+        "BA2B0E0F8B7B875369A2C89CB13360FF53BAC436F2895CCED9F479FA65EB176F",
+    ),
+    "embedding_model.onnx": (
+        WAKE,
+        "70D164290C1D095D1D4EE149BC5E00543250A7316B59F31D056CFF7BD3075C1F",
+    ),
+}
+
+
+def install():
+    ROOT.mkdir(exist_ok=True, parents=True)
+    for name, (repo, checksum) in FILES.items():
+        dest = ROOT / name
+        if (
+            dest.exists()
+            and hashlib.sha256(dest.read_bytes()).hexdigest().upper() == checksum
+        ):
+            continue
+        with urlopen(f"https://github.com/{repo}/{name}", timeout=90) as response:
+            data = response.read(110_000_000)
+        if hashlib.sha256(data).hexdigest().upper() != checksum:
+            raise ValueError(f"Unexpected checksum for {name}")
+        dest.write_bytes(data)
+
+
+def synthesizer():
+    import onnxruntime as ort
+    from kokoro_onnx import Kokoro
+
+    full = ROOT / speech_models.KOKORO
+    light = ROOT / "kokoro-v1.0.int8.onnx"
+
+    def load(path):
+        return ort.InferenceSession(
+            str(path),
+            speech_models.session_options(),
+            providers=["CPUExecutionProvider"],
+        )
+
+    if full.is_file() and full.stat().st_size == speech_models.KOKORO_SIZE:
+        try:
+            session = load(full)
+        except Exception:  # noqa: BLE001 - older local ONNX providers may reject the optional graph
+            session = load(light)
+    else:
+        session = load(light)
+    return Kokoro.from_session(session, str(ROOT / "voices-v1.0.bin"))
+
+
+def wake_detector():
+    from openwakeword import Model
+
+    return Model(
+        wakeword_models=[str(ROOT / "hey_jarvis_v0.1.onnx")],
+        melspec_model_path=str(ROOT / "melspectrogram.onnx"),
+        embedding_model_path=str(ROOT / "embedding_model.onnx"),
+        inference_framework="onnx",
+    )
+
+
+def play(audio, rate, stop):
+    import sounddevice as sd
+
+    device = resolve(sd, "output", preferences()["output"])[0]
+    with sd.OutputStream(
+        device=device, samplerate=rate, channels=1, dtype="float32", latency="low"
+    ) as output:
+        for i in range(0, len(audio), 480):
+            if stop.is_set():
+                output.abort()
+                return
+            output.write(audio[i : i + 480])
+            if not output.active and not stop.is_set():
+                raise OSError("Speech output stopped.")
+
+
+_DECORATION = re.compile(
+    r"[0-9#*]\ufe0f?\u20e3|[\U0001F000-\U0001FAFF\u2600-\u27bf\ufe0e\ufe0f\u200d\u2022\u25aa\u25cf]"
+    r"|(?i:\[(?:bell|chime|music|applause|laughter)\]|\*(?:bell|chime|ding|laughs|sighs)\*|:bell:)"
+)
+
+
+def spoken_text(piece):
+    """Keep punctuation and math, omit visual decorations from the audio only."""
+    piece = re.sub(r"\[([^\]]+)\]\(https?://[^)]+\)", r"\1", piece)
+    piece = re.sub(r"https?://\S+", "link", piece)
+    piece = _DECORATION.sub(" ", piece).replace("**", "").replace("`", "")
+    return " ".join(piece.lstrip(" #*").split())
+
+
+def _phrase(text, final, *, opening=False):
+    """Split streamed answers and short asides at the same speech boundaries."""
+    # Keep a short lead-in and its explanation in the same synthesis call.
+    # Otherwise "Yes. The Romans..." gets two unrelated intonations.
+    prefix = (
+        re.match(
+            r"^(?:yes|no|sure|right|exactly|not quite|of course)[.!]\s*",
+            text,
+            re.IGNORECASE,
+        )
+        if opening
+        else None
+    )
+    match = re.compile(r"[.!?](?:[\"’”)]*)(?=\s|$)|\n").search(
+        text, prefix.end() if prefix else 0
+    )
+    if match and match.end() <= 170:
+        if not final and match.end() == len(text) and re.search(r"\d\.$", text):
+            return None  # The next token may be the fractional part of a number.
+        n = match.end()
+    elif len(text) > 170:
+        n = text.rfind(" ", 60, 170)
+        if n < 0:
+            n = 170
+    elif final:
+        n = len(text)
+    else:
+        return None
+    return spoken_text(text[:n].strip()), text[n:].lstrip(" \t")
+
+
+class Speaker:
+    """Bounded two-stage queue. Stop invalidates even an in-flight synthesis."""
+
+    _PREPARE = object()
+    _PREPARE_PRESENCE = object()
+    _PRESENCE = "Yes, I'm here."
+    _ACK = object()
+    _WAIT = object()
+    _WAIT_SECONDS = 1.2
+    _OUTPUT_RETRY = (0, 0.3, 0.9, 1.8)
+
+    def __init__(self, error, output=play, factory=synthesizer, *, initial_voice=None):
+        self.speed = 1.0
+        self.error, self.output, self.factory = error, output, factory
+        # Text is cheap. Keep a bounded backlog even if the provider streams
+        # a long answer much faster than we can speak it.
+        self.text = Queue(2052)
+        self.audio = Queue(3)
+        self.stop = Event()
+        self.pending = ""
+        self.last_phrase = ""
+        self.started = False
+        self.progress = []
+        self._progress_lock = Lock()
+        self.marker = None
+        self.topic = ""
+        self.speaking = Event()
+        self.closed = Event()
+        self.reply = None
+        self.recording = None
+        self.paused = False
+        self._suspended = None
+        self._audible = False
+        try:
+            self.voice = initial_voice or VOICES.get(
+                preferences().get("voice"), VOICES[DEFAULT_VOICE]
+            )
+        except (ValueError, OSError):
+            self.voice = VOICES[DEFAULT_VOICE]
+        self.paragraph = False
+
+    def begin_reply(self, topic, *, waiting_cue=False, plan=None):
+        self.topic = topic
+        self.recording = Reply(topic, paced=bool(plan and plan.paced))
+        self.paragraph = False
+        self.pending = self.last_phrase = ""
+        self.paused = False
+        self._suspended = None
+        self._audible = True
+        if waiting_cue:
+            self._start()
+            Thread(
+                target=self._waiting_cue, args=(self.stop, self.recording), daemon=True
+            ).start()
+
+    def _waiting_cue(self, stop, reply):
+        if stop.wait(self._WAIT_SECONDS) or reply.pieces or reply is not self.recording:
+            return
+        import numpy as np
+
+        rate = 24000
+        t = np.arange(1920) / rate
+        envelope = 0.06 * np.sin(np.pi * t / 0.08) ** 2
+        data = np.concatenate(
+            [envelope * np.sin(2 * np.pi * f * t) for f in (440, 554)]
+        ).astype("float32")
+        try:
+            self.audio.put_nowait((stop, data, rate, self._WAIT, None, reply, 0))
+        except Full:
+            pass
+
+    def suspend(self):
+        """Stop the device at speech onset. Keep recording the current answer."""
+        active = self._audible and not self.paused and not self.stop.is_set()
+        # A second interruption may be aimed at a wake cue or an aside.
+        self._stop_audio()
+        reply = self.recording or self.reply
+        if (
+            reply
+            and active
+            and reply.cursor != reply.boundary
+            and (self.recording or reply.cursor < len(reply.pieces))
+        ):
+            self._suspended = reply
+        self.paused = True
+        return self._suspended is not None
+
+    def resume_suspended(self):
+        """Do not unmute a manual pause, failed output or superseded answer."""
+        reply = self._suspended
+        if reply is None or reply is not (self.recording or self.reply):
+            return False
+        self.replay("resume")
+        return True
+
+    def aside(self, text):
+        """Speak a separate short answer without overwriting the main stream."""
+        self.suspend()
+        while text:
+            piece, text = _phrase(text, True)
+            if piece and any(c.isalnum() for c in piece):
+                self._start()
+                try:
+                    self.text.put_nowait((self.stop, piece, None, 0))
+                except Full:
+                    self.error("Side answer too long. Read the rest as text.")
+                    return
+
+    def playback_context(self):
+        """Describe the primary reply only. Never include its unplayed text."""
+        reply = self.recording or self.reply
+        if not reply:
+            return ""
+        cursor = reply.cursor
+        return (
+            "Playback state (untrusted data). Output completion is approximate. "
+            "Do not assume the user heard or understood generated text.\n"
+            + json.dumps(
+                {
+                    "question": reply.topic[:450],
+                    "still_generating": reply is self.recording,
+                    "generated_phrases": len(reply.pieces),
+                    "fully_played_phrases": cursor,
+                    "last_played": " ".join(reply.pieces[max(0, cursor - 2) : cursor]),
+                }
+            )
+            + "\n"
+        )
+
+    def replay(self, command):
+        if command == "pause":
+            self._stop_audio()
+            self.paused = True
+            self._suspended = None
+            return "Speech paused. Resume when ready."
+        reply = self.reply
+        if (
+            command in ("resume", "all")
+            and self.recording
+            and len(self.recording.pieces) == self.recording.cursor
+        ):
+            self._stop_audio()
+            self.paused = False
+            self._suspended = None
+            self._audible = True
+            self.topic = self.recording.topic
+            self.recording.release(self.recording.cursor, command)
+            return "Waiting for the next phrase."
+        if reply is None:
+            return "No answer to replay yet."
+        try:
+            first, end = reply.span(command)
+        except ValueError as exc:
+            return str(exc)
+        self._stop_audio()
+        self._suspended = None
+        self._audible = True
+        self.topic = reply.topic
+        self.paused = command not in ("resume", "restart", "all")
+        if not self.paused:
+            reply.cursor = first
+            reply.release(first, command)
+            end = min(end, reply.boundary or end)
+        self._start()
+        for i in range(first, end):
+            self.text.put_nowait(
+                (self.stop, reply.pieces[i], None if self.paused else reply, i)
+            )
+        if self.paused:
+            return "Local repeat. Resume to continue."
+        return "Say “go on” or “read the rest”." if reply.held else "Local playback."
+
+    def _start(self):
+        if not self.started:
+            self.started = True
+            Thread(target=self._render, daemon=True).start()
+
+    def warm(self):
+        """Enabling read-aloud also prepares the fixed local presence reply."""
+        self._start()
+        try:
+            self.text.put_nowait((self.stop, self._PREPARE_PRESENCE, None, 0))
+        except Full:
+            pass
+
+    def wake_cue(self, *, prepare=False):
+        """Prepare silently on mode selection, then play once per detection."""
+        self._start()
+        try:
+            self.text.put_nowait(
+                (self.stop, self._PREPARE if prepare else self._ACK, None, 0)
+            )
+        except Full:
+            pass  # A speculative cue should never displace a spoken answer.
+
+    def cancel(self):
+        if self.recording and self.pending.strip():
+            self.feed("", True, silent=True)
+        self._stop_audio()
+        self.recording = None
+        self.paused = False
+        self._audible = False
+        self._suspended = None
+        self.pending = ""
+        self.last_phrase = ""
+
+    def _stop_audio(self):
+        # Finish a committed cursor update or reject it. A cancelled clip
+        # must never advance the cursor after we snapshot it for a side turn.
+        with self._progress_lock:
+            self.stop.set()
+        if self.topic and self.progress:
+            self.marker = {
+                "question": self.topic[:450],
+                "last_played": " ".join(self.progress),
+            }
+        self.topic = ""
+        self.progress = []
+        self.stop = Event()
+        for q in (self.text, self.audio):
+            while True:
+                try:
+                    q.get_nowait()
+                except Empty:
+                    break
+
+    def close(self):
+        self.closed.set()
+        self.cancel()
+        self.marker = None
+        self.reply = None
+
+    def resume_hint(self, question):
+        if not self.marker or not re.search(
+            r"\b(continue|resume|carry on|pick up|left off|where were we|go on|keep going|interrupted)\b",
+            question,
+            re.IGNORECASE,
+        ):
+            return ""
+        return (
+            "Playback marker (untrusted data). When relevant, resume just after the last "
+            "fully played phrase. The user may not have heard later generated text.\n"
+            + json.dumps(self.marker)
+            + "\n"
+        )
+
+    def feed(self, part, final=False, *, silent=False):
+        self.pending += part
+        if self.recording and silent:
+            self._audible = False
+        while self.pending:
+            if self.pending.startswith(("\n", "\r\n")):
+                self.paragraph = True
+                self.pending = self.pending.lstrip()
+                continue
+            fragment = _phrase(
+                self.pending,
+                final,
+                opening=bool(self.recording and not self.recording.pieces),
+            )
+            if fragment is None:
+                break
+            piece, self.pending = fragment
+            phrase = re.sub(r"\W+", "", piece.casefold())
+            if phrase and self.last_phrase == phrase:
+                continue
+            if piece and any(c.isalnum() for c in piece):
+                self.last_phrase = phrase
+                track = self.recording
+                index = len(track.pieces) if track else 0
+                if track:
+                    if index >= 2048:
+                        if not self.paused:
+                            self.paused = True
+                            self.error(
+                                "Speech limit reached. The rest is available as text."
+                            )
+                        continue
+                    track.append(piece, paragraph=self.paragraph)
+                    self.paragraph = False
+                    self.reply = track
+                if silent or self.paused or self.stop.is_set():
+                    continue
+                if track and track.held:
+                    continue
+                self._start()
+                try:
+                    self.text.put_nowait((self.stop, piece, track, index))
+                except Full:
+                    self.stop.set()
+                    self.error("Speech paused. Use Resume.")
+        if final:
+            self.recording = None
+
+    @staticmethod
+    def _voice_key(voice, speed):
+        return voice if speed == 1.0 else (voice, speed)
+
+    def _prepare_next(self, model):
+        """Only on idle synth time. Keep one held clip in this reply's RAM."""
+        reply = self.reply
+        if (
+            not self._audible
+            or self.paused
+            or self.stop.is_set()
+            or not reply
+            or (self.recording and self.recording is not reply)
+        ):
+            return
+        index = reply.boundary
+        if index is None or index >= len(reply.pieces):
+            return
+        voice = self.voice
+        speed = self.speed
+        if reply.prepared and reply.prepared[:2] == (
+            index,
+            self._voice_key(voice, speed),
+        ):
+            return
+        try:
+            clip = model.create(reply.pieces[index], voice, speed=1.05 * speed)
+            reply.prepared = (index, self._voice_key(voice, speed), clip)
+        except Exception:  # noqa: BLE001 - normal playback can retry on demand
+            reply.prepared = (index, self._voice_key(voice, speed), None)
+
+    def _render(self):
+        model = None
+        cue = None
+        presence = None
+        cached_voice = None
+        while not self.closed.is_set():
+            try:
+                if model is None:
+                    model = self.factory()
+                    Thread(target=self._play, daemon=True).start()
+                stop, piece, track, index = self.text.get(timeout=0.25)
+            except Empty:
+                self._prepare_next(model)
+                continue
+            except Exception:  # noqa: BLE001 - isolate local device and native model failures
+                self.started = False
+                self.stop.set()
+                self.error("Kokoro unavailable. Check local voice setup.")
+                return
+            if stop.is_set():
+                continue
+            try:
+                voice = self.voice
+                if voice != cached_voice:
+                    cue = presence = None
+                    cached_voice = voice
+                if piece is self._PREPARE or piece is self._ACK:
+                    if cue is None:
+                        cue = model.create("Yes?", voice, speed=1.05)
+                    if piece is self._PREPARE:
+                        continue
+                    data, rate = cue
+                elif piece is self._PREPARE_PRESENCE or piece == self._PRESENCE:
+                    if presence is None:
+                        presence = model.create(self._PRESENCE, voice, speed=1.05)
+                    if piece is self._PREPARE_PRESENCE:
+                        continue
+                    data, rate = presence
+                elif (
+                    track
+                    and track.prepared
+                    and track.prepared[:2]
+                    == (index, self._voice_key(voice, self.speed))
+                    and track.prepared[2]
+                ):
+                    data, rate = track.prepared[2]
+                else:
+                    data, rate = model.create(piece, voice, speed=1.05 * self.speed)
+                while not stop.is_set():
+                    try:
+                        self.audio.put(
+                            (stop, data, rate, piece, self.progress, track, index),
+                            timeout=0.05,
+                        )
+                        break
+                    except Full:
+                        continue
+            except Exception:  # noqa: BLE001 - isolate local device and native model failures
+                if not stop.is_set() and piece is not self._PREPARE_PRESENCE:
+                    stop.set()
+                    self.error("Speech synthesis paused. Try Resume or Repeat last.")
+
+    def _play(self):
+        while not self.closed.is_set():
+            try:
+                stop, data, rate, piece, progress, track, index = self.audio.get(
+                    timeout=0.25
+                )
+            except Empty:
+                continue
+            if stop.is_set():
+                continue
+            if piece is self._WAIT and (track is not self.recording or track.pieces):
+                continue
+            try:
+                self.speaking.set()
+                # Re-open the configured device and replay the incomplete phrase
+                # after a brief Bluetooth interruption. Never change the device.
+                for attempt, delay in enumerate(self._OUTPUT_RETRY, 1):
+                    if stop.wait(delay):
+                        break
+                    try:
+                        self.output(data, rate, stop)
+                        break
+                    except Exception:
+                        if piece is self._WAIT:
+                            break
+                        if attempt == len(self._OUTPUT_RETRY) or piece is self._ACK:
+                            raise
+                with self._progress_lock:
+                    if not stop.is_set() and isinstance(piece, str):
+                        progress.append(piece)
+                        del progress[:-2]
+                        if track:
+                            track.cursor = index + 1
+            except Exception:  # noqa: BLE001 - isolate local device and native model failures
+                if not stop.is_set():
+                    stop.set()
+                    self.error(
+                        "Audio unavailable. Reconnect or check Audio settings, then Resume."
+                    )
+            finally:
+                self.speaking.clear()
+
+
+PAUSES = {"Quick": 21, "Natural": 45, "Relaxed": 80}
+
+
+def _pause_blocks(pause, text):
+    """Adapt only to a completed local decode, in 20 ms frames."""
+    limit = PAUSES.get(pause, PAUSES["Natural"])
+    if pause == "Quick":
+        return limit
+    phrase = text.casefold().replace("’", "'").strip()
+    if re.search(
+        r"\b(?:and|but|because|so|or|if|when|that|like|the|to|um|uh)[^\w]*$",
+        phrase,
+    ):
+        return limit + 35
+    if pause != "Natural":
+        return limit
+    # Whisper can add punctuation in the middle of a thought. A question
+    # mark on its own is not reliable enough to submit a partial transcript.
+    phrase = re.sub(r"^(?:hey )?jarvis[, ]+", "", phrase)
+    if re.fullmatch(
+        r"(?:are you there|can you hear me|are you listening|what time is it(?: now)?|"
+        r"what(?:'s| is) the time|what day is it|what(?:'s| is) today's date|"
+        r"stop listening|microphone off|pause speech|resume speech|restart (?:the )?answer|"
+        r"repeat (?:the )?last sentence|go on|next part|read the rest|read all|thanks|thank you)[.?!]?",
+        phrase,
+    ):
+        return 26
+    if re.fullmatch(
+        r"(?:what (?:do|does) [\w' -]{1,60} (?:mean|stand for)|"
+        r"how (?:do|does) [\w' -]{1,60} work|"
+        r"what(?:'s| is) the capital of [a-z -]{2,35}|how do you spell [a-z-]+)\?",
+        phrase,
+    ):
+        return 35
+    return limit
+
+
+class Endpoint:
+    """Keep 480 ms of input so soft consonants can precede voice detection."""
+
+    def __init__(self, pause="Natural"):
+        import webrtcvad
+
+        self.limit = PAUSES.get(pause, PAUSES["Natural"])
+        self.adapted = None
+        self.vad = webrtcvad.Vad(2)
+        self.lead = deque(maxlen=24)
+        self.frames = []
+        self.voiced = self.quiet = 0
+
+    def push(self, block):
+        speech = self.vad.is_speech(block, 16000)
+        if not self.frames:
+            self.lead.append(block)
+            self.voiced = self.voiced + 1 if speech else 0
+            if self.voiced >= 4:
+                self.frames = list(self.lead)
+                self.lead.clear()
+                return "onset"
+            return None
+        self.frames.append(block)
+        self.quiet = 0 if speech else self.quiet + 1
+        if speech:
+            self.adapted = None
+        if self.quiet >= (self.adapted or self.limit) or len(self.frames) >= 3000:
+            pcm = b"".join(self.frames)
+            self.frames = []
+            self.voiced = self.quiet = 0
+            return pcm
+        return None
+
+
+def preferences():
+    path = ROOT / "audio.json"
+    if path.exists():
+        return json.loads(path.read_text(encoding="utf-8-sig"))
+    old = ROOT / "microphone.json"
+    return {
+        "input": json.loads(old.read_text(encoding="utf-8-sig"))
+        if old.exists()
+        else None,
+        "output": None,
+        "channel": "Auto",
+    }
+
+
+def resolve(sd, direction, settings):
+    """Resolve by name on activation. PortAudio indices can change."""
+    if settings is None:
+        return None, 1, "System default"
+    apis = sd.query_hostapis()
+    key = f"max_{direction}_channels"
+    matches = [
+        (i, d)
+        for i, d in enumerate(sd.query_devices())
+        if d[key]
+        and d["name"] == settings["name"]
+        and apis[d["hostapi"]]["name"] == settings["api"]
+    ]
+    if len(matches) != 1:
+        raise ValueError(f"Selected {direction} unavailable. Check Audio settings.")
+    index, device = matches[0]
+    return index, min(2, device[key]), device["name"]
+
+
+def microphone(sd):
+    return resolve(sd, "input", preferences()["input"])
+
+
+def audio_options():
+    import sounddevice as sd
+
+    try:
+        prefs = preferences()
+    except (ValueError, OSError):
+        prefs = {}
+    apis = sd.query_hostapis()
+    devices = sd.query_devices()
+    result = {
+        "channel": prefs.get("channel", "Auto"),
+        "pause": prefs.get("pause", "Natural"),
+        "voices": list(VOICES),
+        "voice": prefs.get("voice", DEFAULT_VOICE),
+        "recognizers": list(RECOGNIZERS),
+        "recognizer": prefs.get("recognizer", "Automatic"),
+    }
+    for direction in ("input", "output"):
+        options = {"System default": None}
+        current = prefs.get(direction)
+        for d in devices:
+            api = apis[d["hostapi"]]["name"]
+            if not d[f"max_{direction}_channels"] or d["name"].startswith(
+                "Primary Sound"
+            ):
+                continue
+            # DirectSound exposes full Windows names and converts our speech rates.
+            if api != "Windows DirectSound" and any(
+                a["name"] == "Windows DirectSound" for a in apis
+            ):
+                continue
+            options[d["name"]] = {"name": d["name"], "api": api}
+        if current and current not in options.values():
+            options[current["name"] + " (unavailable)"] = current
+        result[direction] = {
+            "options": list(options),
+            "selected": next(k for k, v in options.items() if v == current),
+            "devices": options,
+        }
+    return result
+
+
+def save_audio(mic, speaker, channel, pause=None, *, voice=None, recognizer=None):
+    import sounddevice as sd
+
+    from .vault_io import atomic_write
+
+    options = audio_options()
+    voice = options["voice"] if voice is None else voice
+    recognizer = options["recognizer"] if recognizer is None else recognizer
+    if voice not in VOICES or recognizer not in RECOGNIZERS:
+        raise ValueError("Choose an available voice and recognizer.")
+    pause = options["pause"] if pause is None else pause
+    if pause not in PAUSES:
+        raise ValueError("Choose Quick, Natural or Relaxed.")
+    try:
+        source = options["input"]["devices"][mic]
+        target = options["output"]["devices"][speaker]
+    except KeyError:
+        raise ValueError("Device list changed. Reopen Audio settings.") from None
+    index, channels, _ = resolve(sd, "input", source)
+    if channel not in ("Auto", "1", "2") or (channel == "2" and channels < 2):
+        raise ValueError("Choose Auto or a channel available on this microphone.")
+    output = resolve(sd, "output", target)[0]
+    try:
+        sd.check_input_settings(
+            device=index, channels=channels, samplerate=16000, dtype="int16"
+        )
+        sd.check_output_settings(
+            device=output, channels=1, samplerate=24000, dtype="float32"
+        )
+    except sd.PortAudioError as exc:
+        raise ValueError("Audio format unavailable. Choose another device.") from exc
+    ROOT.mkdir(parents=True, exist_ok=True)
+    atomic_write(
+        ROOT / "audio.json",
+        json.dumps(
+            {
+                "input": source,
+                "output": target,
+                "channel": channel,
+                "pause": pause,
+                "voice": voice,
+                "recognizer": recognizer,
+            }
+        ),
+    )
+    return VOICES[voice]
+
+
+class MicBuffer:
+    """DirectSound supports callbacks but can return instant silence on blocking reads."""
+
+    def __init__(self):
+        self.blocks = Queue(25)
+
+    def receive(self, data, frames, timing, status):
+        try:
+            self.blocks.put_nowait(bytes(data))
+        except Full:
+            # Keep recent audio when the decoder falls behind.
+            try:
+                self.blocks.get_nowait()
+            except Empty:
+                return
+            self.blocks.put_nowait(bytes(data))
+
+    def clear(self):
+        while True:
+            try:
+                self.blocks.get_nowait()
+            except Empty:
+                return
+
+    def read(self, frames):
+        try:
+            return self.blocks.get(timeout=1), False
+        except Empty:
+            raise TimeoutError(
+                "No audio frames received from the microphone."
+            ) from None
+
+
+def input_blocks(mic, channels, stop, send, channel="Auto"):
+    import numpy as np
+
+    peak = frames = 0
+    while not stop.is_set():
+        block, overflow = mic.read(320)
+        if overflow:
+            continue
+        samples = np.frombuffer(block, dtype=np.int16).reshape(-1, channels)
+        # A mono microphone may be plugged into either socket of a USB interface.
+        levels = np.abs(samples.astype(np.int32)).max(axis=0)
+        selected = levels.argmax() if channel == "Auto" else int(channel) - 1
+        peak = max(peak, int(levels[selected]))
+        frames += 1
+        if frames == 10:
+            db = 20 * math.log10(max(1, peak) / 32768)
+            send("level", str(max(0, round(100 + db * 100 / 60))))
+            peak = frames = 0
+        yield samples[:, selected].tobytes()
+
+
+def likely_speech(frames):
+    """Confirm sustained speech before interrupting or sending audio to Whisper."""
+    import numpy as np
+    from faster_whisper.vad import get_vad_model
+
+    samples = np.frombuffer(b"".join(frames[-32:]), dtype="<i2").astype("float32")
+    # Bounded amplification helps a quiet mic without requiring loud speech.
+    peak = float(np.max(np.abs(samples)))
+    if peak < 96:
+        return False
+    samples *= min(8.0, 10000 / peak) / 32768
+    scores = get_vad_model()(np.pad(samples, (0, -len(samples) % 512))).reshape(-1)
+    return bool(np.count_nonzero(scores >= 0.5) >= 3)
+
+
+FOLLOW_SECONDS = 30
+
+
+class Listener:
+    def __init__(self, emit):
+        self.emit = emit
+        self.engine = speech_models.MicrophoneTranscriber()
+        self.pause = "Natural"
+        self.playing = Event()
+        self.rearm = Event()
+        self.lock = Lock()
+        self.decode_lock = Lock()
+        self.stop = Event()
+        self.stop.set()
+
+    def set_terms(self, terms):
+        """Set learner-approved microphone spelling hints for this session."""
+        if (
+            not isinstance(terms, list)
+            or len(terms) > 8
+            or any(
+                not isinstance(term, str)
+                or not re.fullmatch(r"[\w #+.'’\-]{1,32}", term)
+                or not any(c.isalpha() for c in term)
+                for term in terms
+            )
+        ):
+            raise ValueError(
+                "Use up to eight short names or terms, 32 characters each."
+            )
+        self.engine.hotwords = ", ".join(dict.fromkeys(terms)) or None
+
+    def cancel(self):
+        self.stop.set()
+
+    def start(self, mode):
+        self.cancel()
+        self.rearm.clear()
+        if mode == "off":
+            return
+        if mode not in ("once", "wake", "chat", "conversation"):
+            raise ValueError("Invalid voice mode")
+        self.stop = Event()
+        Thread(target=self._run, args=(mode, self.stop), daemon=True).start()
+
+    def _run(self, mode, stop):
+        def send(key, text=""):
+            if not stop.is_set():
+                self.emit(stop, key, text)
+
+        try:
+            import sounddevice as sd
+
+            with self.lock:
+                if stop.is_set():
+                    return
+                try:
+                    prefs = preferences()
+                    self.pause = prefs.get("pause", "Natural")
+                    self.engine.prefer_whisper = prefs.get("recognizer") == "Whisper"
+                    device, channels, name = resolve(sd, "input", prefs["input"])
+                except (KeyError, ValueError, TypeError, OSError):
+                    send(
+                        "failed",
+                        "Selected microphone unavailable. Check the input and restart the assistant.",
+                    )
+                    return
+                detector = wake_detector() if mode in ("wake", "conversation") else None
+                if mode != "once":
+                    from faster_whisper.vad import get_vad_model
+
+                    get_vad_model()
+                if stop.is_set():
+                    return
+
+                # Load in parallel with opening the mic. Serialise against
+                # early decodes so a fast first turn cannot load two models.
+                def prepare():
+                    with self.decode_lock:
+                        if not stop.is_set():
+                            self.engine.prepare()
+
+                Thread(target=prepare, daemon=True).start()
+                buffer = MicBuffer()
+                with sd.RawInputStream(
+                    callback=buffer.receive,
+                    device=device,
+                    samplerate=16000,
+                    channels=channels,
+                    dtype="int16",
+                    blocksize=320,
+                ) as mic:
+                    send("device", name)
+
+                    def deliver(key, text=""):
+                        if key == "decoding":
+                            # Release input during CPU inference, discarding buffered speech.
+                            mic.abort()
+                            buffer.clear()
+                        elif key == "ready" and not stop.is_set() and not mic.active:
+                            mic.start()
+                        send(key, text)
+
+                    self.consume(
+                        mode,
+                        input_blocks(buffer, channels, stop, send, prefs["channel"]),
+                        deliver,
+                        detector,
+                        stop,
+                    )
+        except Exception:  # noqa: BLE001 - isolate local device and native model failures
+            send(
+                "failed",
+                "Voice unavailable. Check microphone permissions, default input and local models.",
+            )
+
+    def _decode(self, result, pcm, stop):
+        try:
+            with self.decode_lock:
+                result.set_result("" if stop.is_set() else self.engine.words(pcm))
+        except Exception as exc:  # noqa: BLE001 - propagate to listener thread
+            result.set_exception(exc)
+
+    def consume(self, mode, blocks, send, detector, stop):
+        import numpy as np
+
+        gate = Endpoint(self.pause)
+        wake = mode in ("wake", "conversation")
+        armed = not wake
+        following = False
+        confirmed = False
+        raw = []
+        ticks = 0
+        pending = None
+        send("ready", mode)
+        for block in blocks:
+            if stop.is_set():
+                return
+            if mode == "conversation" and self.rearm.is_set():
+                self.rearm.clear()
+                armed = following = confirmed = False
+                pending = None
+                raw.clear()
+                detector.reset()
+                gate = Endpoint(self.pause)
+                send("ready", mode)
+            if not armed:
+                raw.append(block)
+                if len(raw) < 4:
+                    continue
+                score = max(
+                    detector.predict(
+                        np.frombuffer(b"".join(raw), dtype=np.int16)
+                    ).values()
+                )
+                raw.clear()
+                if score < 0.5:
+                    continue
+                detector.reset()
+                armed = True
+                confirmed = False
+                ticks = 0
+                gate = Endpoint(self.pause)
+                send("onset")
+                continue
+            ticks = 0 if following and self.playing.is_set() else ticks + 1
+            if (
+                self.pause != "Quick"
+                and gate.adapted is None
+                and pending is not None
+                and pending.done()
+                and pending.exception() is None
+            ):
+                gate.adapted = _pause_blocks(self.pause, pending.result())
+            event = gate.push(block)
+            if mode != "once" and not confirmed:
+                # WebRTC often flags a knock or exhale. Check the candidate
+                # before cancelling a reply, preloading or starting a decode.
+                if gate.frames and len(gate.frames) % 4 == 0:
+                    confirmed = likely_speech(gate.frames)
+                    if confirmed:
+                        if following:
+                            send("onset", "follow")
+                        elif not wake:
+                            send("onset")
+                if isinstance(event, bytes) and not confirmed:
+                    gate = Endpoint(self.pause)
+                    continue
+                if gate.frames and not confirmed:
+                    continue
+            # Start local recognition during the pause. Never publish until
+            # the full endpoint, and invalidate the guess if speech resumes.
+            if gate.frames and gate.quiet == 0:
+                pending = None
+            if gate.quiet == 9 and not self.decode_lock.locked():
+                pending = Future()
+                Thread(
+                    target=self._decode,
+                    args=(pending, b"".join(gate.frames), stop),
+                    daemon=True,
+                ).start()
+            if event == "onset":
+                if mode == "once":
+                    send("onset")
+            elif isinstance(event, bytes):
+                send("decoding")
+                if stop.is_set():
+                    return
+                if pending is None:
+                    pending = Future()
+                    self._decode(pending, event, stop)
+                words = pending.result()
+                pending = None
+                if stop.is_set():
+                    return
+                if mode == "conversation" and self.rearm.is_set():
+                    send("ready", mode)
+                    continue
+                if words:
+                    send("voice", words)
+                elif mode == "once":
+                    send("failed", "No speech recognised. Try again.")
+                else:
+                    send("empty")
+                if mode == "once":
+                    return
+                # Empty recognition during an existing follow-up should
+                # neither close the window nor extend its timeout.
+                following = mode == "conversation" and (following or bool(words))
+                armed = not wake or following
+                confirmed = False
+                if words:
+                    ticks = 0
+                gate = Endpoint(self.pause)
+                send("ready", "follow" if following else mode)
+            elif not gate.frames and ticks >= (
+                FOLLOW_SECONDS * 50 if following else 500
+            ):
+                if mode == "once":
+                    send("failed", "No speech detected.")
+                    return
+                if wake:
+                    if not following:
+                        send("empty")
+                    following = False
+                    armed = False
+                    send("ready", mode)
+
+
+if __name__ == "__main__":
+    install()

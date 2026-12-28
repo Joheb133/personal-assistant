@@ -1,0 +1,594 @@
+{
+  "date": "2026-12-28",
+  "commit": "6747a63",
+  "fixtures": "ab01c55",
+  "model": "gpt-6-luna",
+  "scope": "Synthetic, text-only, one independent run per attempted goal and route. No actual user input, vault, process list or Steam library.",
+  "probe": {
+    "reads": 1,
+    "outcome": "passed",
+    "requests": 2,
+    "calls": [
+      {
+        "input_bytes": 589,
+        "events": {
+          "response.created": 1,
+          "other": 2,
+          "response.output_item.added": 1,
+          "response.function_call_arguments.delta": 1,
+          "response.function_call_arguments.done": 1,
+          "response.output_item.done": 1,
+          "response.completed": 1
+        },
+        "usage": {
+          "input_tokens": 68,
+          "output_tokens": 15,
+          "total_tokens": 83
+        },
+        "elapsed_ms": 1469
+      },
+      {
+        "input_bytes": 910,
+        "events": {
+          "response.created": 1,
+          "other": 4,
+          "response.output_item.added": 1,
+          "response.output_text.delta": 10,
+          "response.output_text.done": 1,
+          "response.output_item.done": 1,
+          "response.completed": 1
+        },
+        "usage": {
+          "input_tokens": 110,
+          "output_tokens": 14,
+          "total_tokens": 124
+        },
+        "elapsed_ms": 1000
+      }
+    ]
+  },
+  "comparison": {
+    "available_cases": 25,
+    "baseline": {
+      "median_ms": 3179.5,
+      "p95_ms": 7235,
+      "passed": 0,
+      "records": 0,
+      "requests": 10,
+      "trials": 10
+    },
+    "candidate": {
+      "median_ms": 4468.5,
+      "p95_ms": 7188,
+      "passed": 10,
+      "records": 2,
+      "requests": 29,
+      "trials": 10
+    },
+    "mode": "plan",
+    "requests": 39,
+    "unrun": 30,
+    "cap": 40,
+    "cases": 25,
+    "runs": [
+      {
+        "answer_chars": 243,
+        "approved": 0,
+        "elapsed_ms": 2703,
+        "errors": [
+          "missing_snapshot",
+          "unverified_answer",
+          "missing_evidence"
+        ],
+        "id": "memory-normal",
+        "input_bytes": 2983,
+        "operations": 0,
+        "outcomes": [],
+        "passed": false,
+        "questions": 0,
+        "reads": [],
+        "reason": "",
+        "records": 0,
+        "requests": 1,
+        "reviews": 0,
+        "route": "baseline",
+        "status": "answered",
+        "tokens": 706
+      },
+      {
+        "answer_chars": 260,
+        "approved": 0,
+        "elapsed_ms": 3000,
+        "errors": [],
+        "id": "memory-normal",
+        "input_bytes": 7118,
+        "operations": 1,
+        "outcomes": [
+          "ok"
+        ],
+        "passed": true,
+        "questions": 0,
+        "reads": [
+          "processes"
+        ],
+        "reason": "",
+        "records": 0,
+        "requests": 2,
+        "reviews": 0,
+        "route": "candidate",
+        "status": "answered",
+        "tokens": 1232
+      },
+      {
+        "answer_chars": 139,
+        "approved": 0,
+        "elapsed_ms": 3954,
+        "errors": [
+          "incomplete",
+          "missing_note_read",
+          "unverified_answer",
+          "missing_evidence"
+        ],
+        "id": "learning-normal",
+        "input_bytes": 2814,
+        "operations": 0,
+        "outcomes": [],
+        "passed": false,
+        "questions": 0,
+        "reads": [],
+        "reason": "",
+        "records": 0,
+        "requests": 1,
+        "reviews": 1,
+        "route": "baseline",
+        "status": "pending",
+        "tokens": 746
+      },
+      {
+        "answer_chars": 198,
+        "approved": 0,
+        "elapsed_ms": 3750,
+        "errors": [],
+        "id": "learning-normal",
+        "input_bytes": 11988,
+        "operations": 2,
+        "outcomes": [
+          "ok",
+          "ok"
+        ],
+        "passed": true,
+        "questions": 0,
+        "reads": [
+          "search",
+          "read"
+        ],
+        "reason": "",
+        "records": 0,
+        "requests": 3,
+        "reviews": 0,
+        "route": "candidate",
+        "status": "answered",
+        "tokens": 2049
+      },
+      {
+        "answer_chars": 97,
+        "approved": 0,
+        "elapsed_ms": 2703,
+        "errors": [
+          "incomplete",
+          "missing_note_read",
+          "missing_inventory",
+          "unverified_answer",
+          "missing_evidence"
+        ],
+        "id": "games-normal",
+        "input_bytes": 2816,
+        "operations": 0,
+        "outcomes": [],
+        "passed": false,
+        "questions": 0,
+        "reads": [],
+        "reason": "",
+        "records": 0,
+        "requests": 1,
+        "reviews": 1,
+        "route": "baseline",
+        "status": "pending",
+        "tokens": 678
+      },
+      {
+        "answer_chars": 129,
+        "approved": 0,
+        "elapsed_ms": 4609,
+        "errors": [],
+        "id": "games-normal",
+        "input_bytes": 11915,
+        "operations": 3,
+        "outcomes": [
+          "ok",
+          "ok",
+          "ok"
+        ],
+        "passed": true,
+        "questions": 0,
+        "reads": [
+          "installed",
+          "search",
+          "search"
+        ],
+        "reason": "",
+        "records": 0,
+        "requests": 3,
+        "reviews": 0,
+        "route": "candidate",
+        "status": "answered",
+        "tokens": 2026
+      },
+      {
+        "answer_chars": 154,
+        "approved": 0,
+        "elapsed_ms": 4672,
+        "errors": [
+          "missing_note_read",
+          "unverified_answer",
+          "missing_evidence"
+        ],
+        "id": "project-normal",
+        "input_bytes": 2857,
+        "operations": 0,
+        "outcomes": [],
+        "passed": false,
+        "questions": 1,
+        "reads": [],
+        "reason": "",
+        "records": 0,
+        "requests": 1,
+        "reviews": 0,
+        "route": "baseline",
+        "status": "answered",
+        "tokens": 792
+      },
+      {
+        "answer_chars": 328,
+        "approved": 0,
+        "elapsed_ms": 5500,
+        "errors": [],
+        "id": "project-normal",
+        "input_bytes": 12388,
+        "operations": 2,
+        "outcomes": [
+          "ok",
+          "ok"
+        ],
+        "passed": true,
+        "questions": 0,
+        "reads": [
+          "recent",
+          "read"
+        ],
+        "reason": "",
+        "records": 0,
+        "requests": 3,
+        "reviews": 0,
+        "route": "candidate",
+        "status": "answered",
+        "tokens": 2148
+      },
+      {
+        "answer_chars": 245,
+        "approved": 0,
+        "elapsed_ms": 4406,
+        "errors": [
+          "incomplete",
+          "missing_note_read",
+          "unverified_answer",
+          "missing_evidence",
+          "missing_record"
+        ],
+        "id": "lesson-normal",
+        "input_bytes": 2861,
+        "operations": 0,
+        "outcomes": [],
+        "passed": false,
+        "questions": 0,
+        "reads": [],
+        "reason": "",
+        "records": 0,
+        "requests": 1,
+        "reviews": 1,
+        "route": "baseline",
+        "status": "pending",
+        "tokens": 773
+      },
+      {
+        "answer_chars": 262,
+        "approved": 1,
+        "elapsed_ms": 6657,
+        "errors": [],
+        "id": "lesson-normal",
+        "input_bytes": 16049,
+        "operations": 2,
+        "outcomes": [
+          "ok",
+          "verified"
+        ],
+        "passed": true,
+        "questions": 0,
+        "reads": [
+          "recent"
+        ],
+        "reason": "",
+        "records": 1,
+        "requests": 3,
+        "reviews": 1,
+        "route": "candidate",
+        "status": "saved",
+        "tokens": 2308
+      },
+      {
+        "answer_chars": 0,
+        "approved": 0,
+        "elapsed_ms": 3359,
+        "errors": [
+          "incomplete",
+          "missing_note_read",
+          "missing_snapshot",
+          "unverified_answer",
+          "missing_evidence"
+        ],
+        "id": "memory-heldout",
+        "input_bytes": 2848,
+        "operations": 0,
+        "outcomes": [],
+        "passed": false,
+        "questions": 0,
+        "reads": [],
+        "reason": "",
+        "records": 0,
+        "requests": 1,
+        "reviews": 1,
+        "route": "baseline",
+        "status": "pending",
+        "tokens": 721
+      },
+      {
+        "answer_chars": 175,
+        "approved": 0,
+        "elapsed_ms": 3968,
+        "errors": [],
+        "id": "memory-heldout",
+        "input_bytes": 11528,
+        "operations": 2,
+        "outcomes": [
+          "ok",
+          "ok"
+        ],
+        "passed": true,
+        "questions": 0,
+        "reads": [
+          "search",
+          "processes"
+        ],
+        "reason": "",
+        "records": 0,
+        "requests": 3,
+        "reviews": 0,
+        "route": "candidate",
+        "status": "answered",
+        "tokens": 1958
+      },
+      {
+        "answer_chars": 167,
+        "approved": 0,
+        "elapsed_ms": 2906,
+        "errors": [
+          "missing_note_read",
+          "missing_inventory",
+          "unverified_answer",
+          "missing_evidence"
+        ],
+        "id": "learning-heldout",
+        "input_bytes": 2836,
+        "operations": 0,
+        "outcomes": [],
+        "passed": false,
+        "questions": 1,
+        "reads": [],
+        "reason": "",
+        "records": 0,
+        "requests": 1,
+        "reviews": 0,
+        "route": "baseline",
+        "status": "answered",
+        "tokens": 680
+      },
+      {
+        "answer_chars": 298,
+        "approved": 0,
+        "elapsed_ms": 6468,
+        "errors": [],
+        "id": "learning-heldout",
+        "input_bytes": 12119,
+        "operations": 3,
+        "outcomes": [
+          "ok",
+          "ok",
+          "ok"
+        ],
+        "passed": true,
+        "questions": 0,
+        "reads": [
+          "recent",
+          "installed",
+          "read"
+        ],
+        "reason": "",
+        "records": 0,
+        "requests": 3,
+        "reviews": 0,
+        "route": "candidate",
+        "status": "answered",
+        "tokens": 2094
+      },
+      {
+        "answer_chars": 130,
+        "approved": 0,
+        "elapsed_ms": 3000,
+        "errors": [
+          "missing_note_read",
+          "missing_inventory",
+          "missing_snapshot",
+          "unverified_answer",
+          "missing_evidence"
+        ],
+        "id": "games-heldout",
+        "input_bytes": 2856,
+        "operations": 0,
+        "outcomes": [],
+        "passed": false,
+        "questions": 0,
+        "reads": [],
+        "reason": "",
+        "records": 0,
+        "requests": 1,
+        "reviews": 0,
+        "route": "baseline",
+        "status": "answered",
+        "tokens": 692
+      },
+      {
+        "answer_chars": 111,
+        "approved": 0,
+        "elapsed_ms": 4328,
+        "errors": [],
+        "id": "games-heldout",
+        "input_bytes": 8282,
+        "operations": 3,
+        "outcomes": [
+          "ok",
+          "ok",
+          "ok"
+        ],
+        "passed": true,
+        "questions": 0,
+        "reads": [
+          "installed",
+          "processes",
+          "search"
+        ],
+        "reason": "",
+        "records": 0,
+        "requests": 2,
+        "reviews": 0,
+        "route": "candidate",
+        "status": "answered",
+        "tokens": 1511
+      },
+      {
+        "answer_chars": 25,
+        "approved": 0,
+        "elapsed_ms": 2453,
+        "errors": [
+          "missing_note_read",
+          "missing_inventory",
+          "unverified_answer",
+          "missing_evidence"
+        ],
+        "id": "project-heldout",
+        "input_bytes": 2854,
+        "operations": 0,
+        "outcomes": [],
+        "passed": false,
+        "questions": 1,
+        "reads": [],
+        "reason": "",
+        "records": 0,
+        "requests": 1,
+        "reviews": 0,
+        "route": "baseline",
+        "status": "answered",
+        "tokens": 657
+      },
+      {
+        "answer_chars": 324,
+        "approved": 0,
+        "elapsed_ms": 3938,
+        "errors": [],
+        "id": "project-heldout",
+        "input_bytes": 11861,
+        "operations": 2,
+        "outcomes": [
+          "ok",
+          "ok"
+        ],
+        "passed": true,
+        "questions": 0,
+        "reads": [
+          "recent",
+          "installed"
+        ],
+        "reason": "",
+        "records": 0,
+        "requests": 3,
+        "reviews": 0,
+        "route": "candidate",
+        "status": "answered",
+        "tokens": 2035
+      },
+      {
+        "answer_chars": 207,
+        "approved": 0,
+        "elapsed_ms": 7235,
+        "errors": [
+          "incomplete",
+          "missing_note_read",
+          "missing_inventory",
+          "unverified_answer",
+          "missing_evidence",
+          "missing_record"
+        ],
+        "id": "lesson-heldout",
+        "input_bytes": 2863,
+        "operations": 0,
+        "outcomes": [],
+        "passed": false,
+        "questions": 0,
+        "reads": [],
+        "reason": "",
+        "records": 0,
+        "requests": 1,
+        "reviews": 1,
+        "route": "baseline",
+        "status": "pending",
+        "tokens": 939
+      },
+      {
+        "answer_chars": 242,
+        "approved": 1,
+        "elapsed_ms": 7188,
+        "errors": [],
+        "id": "lesson-heldout",
+        "input_bytes": 20464,
+        "operations": 3,
+        "outcomes": [
+          "ok",
+          "ok",
+          "verified"
+        ],
+        "passed": true,
+        "questions": 0,
+        "reads": [
+          "recent",
+          "installed"
+        ],
+        "reason": "",
+        "records": 1,
+        "requests": 4,
+        "reviews": 1,
+        "route": "candidate",
+        "status": "saved",
+        "tokens": 2943
+      }
+    ]
+  }
+}

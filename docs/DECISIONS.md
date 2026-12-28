@@ -1,0 +1,91 @@
+# Engineering decisions
+
+This records the choices behind v3.8 and subsequent proposals. Each entry describes the current direction and what would justify revisiting it. The [specification](SPEC.md) defines requirements. [Status](STATUS.md) distinguishes working paths from remaining work.
+
+## 1. One assistant with several clients
+
+Keep the domain logic in a modular Python application. T3 uses [MCP](../brain/mcp_server.py). The [desktop](../brain/live.py) and [Study Along bridge](../brain/course_host.py) call shared Python operations. A user can move from a lesson to a creative project without choosing another assistant or reconciling separate memories.
+
+A suite of independent assistants would make ownership of memory, permissions and corrections harder to follow. Separate a component when isolation or resource contention warrants it. Preserve shared identities and the [teaching tool contract](specifications/learning.md#5-existing-teaching-tool-contract-mcp-v1).
+
+## 2. Keep personal notes readable and retrieval replaceable
+
+Use one writable Obsidian-compatible Markdown vault and read-only legacy sources. Keep references, provenance and corrections close to the material. Use SQLite and hybrid search for fast recall. Folder placement alone cannot reliably connect ideas across subjects, and a database-only design would make the user's notes harder to inspect or edit independently.
+
+The searchable copies are sensitive. Rebuilding an index is different from deleting queue state or the source vault. See [data and privacy](../README.md#data-and-privacy). Reconsider the retrieval design when independent queries show missed memories or unacceptable delays at realistic scale. Preserve the source format through any migration.
+
+## 3. Bound context by participation
+
+Use an explicit invitation for a tab, player or window. Prefer structured context such as a timestamp and caption when available. Keep short-lived evidence in memory and retain useful shared outcomes under the activity’s retention rules. A persistent model thread would spend resources on irrelevant detail and make it harder to forget private material.
+
+A model may need more evidence after a seek or missed moment. Ask for the missing context or acknowledge the gap. A missed frame does not justify expanding capture. See [Study Along](STUDY.md) and [Windows replay](WINDOWS.md).
+
+## 4. Separate conversation quality from local responsiveness
+
+Keep wake detection, transcription, speech synthesis, replay and simple controls local. Use the explicitly selected discussion provider for reasoning. ChatGPT plan access and local Ollama are supported alternatives. Never switch providers silently. The user's preferred model and installation defaults can differ.
+
+A fast second model can increase latency or usage when coordinating two replies. An immediate canned interjection can be conspicuously wrong after a correction. The [voice changes](LIVE.md#speech-controls) keep the wake cue distinct from optional waiting feedback. Before changing routing, measure time to meaningful speech and answer quality across varied questions. Include cold starts and interruptions.
+
+## 5. Verify actions in application code
+
+Handle clear requests locally through the [dispatcher](../brain/capabilities.py). For eligible discussions, a model can [propose a limited action](../brain/client_actions.py) for approval. Validate arguments and permissions and check observable effects. A confident sentence cannot establish that a note was written or a player changed tracks.
+
+A keyword-only interface makes users learn the implementation. Unrestricted model execution makes ordinary mistakes consequential. Add tools with typed inputs, availability, cancellation, confirmation and verification. Include an unavailable or denied case in the tests. Keep privacy and interruption controls usable during model failure.
+
+## 6. Stay on Windows and use narrow adapters
+
+Windows already hosts the user's games, headset and everyday applications. Changing operating systems would still leave application-specific access, mixed audio and protected media constraints. Start with supported player controls, browser access and selected-window capture. Keep permission to observe separate from permission to act.
+
+Avoid global keyboard simulation and whole-system recording as fallbacks. For a new player, establish source identity, isolation, stopping behaviour and observable results before advertising support. Revisit a port if a concrete workflow benefits enough to justify maintaining another adapter.
+
+## 7. Make routine verification independent of the user
+
+Exercise real application paths with disposable users, deterministic scenarios and recorded replies. Use one local speech worker to limit contention. Keep optional model actors and reviewers separate from the assistant's private state. Verify side effects and reference facts in code wherever possible.
+
+A reviewer once accepted an unsupported explanation for the smell of rain. The [simulation guide](SIMULATION.md#optional-model-trials) records the regression and the comparison with a retrieved note. Model evaluations help find failures. Physical acoustics, long-session performance and personal teaching quality need different evidence.
+
+## 8. Detecting the end of a spoken turn
+
+**Proposed for v3.9.** Detect when the user is yielding the conversation. A sentence can be grammatically complete halfway through a prompt, and “Why?” can be a whole turn. A longer silence threshold trades fewer cutoffs for slower answers on every short request. A detector can instead spend extra time on ambiguous turns.
+
+Compare local rules with a small specialised classifier before choosing a dependency. [LiveKit’s turn detector documentation](https://docs.livekit.io/agents/logic/turns/turn-detector/) describes using transcript context alongside voice activity detection. This is a reference design. Verify licence, offline operation, runtime footprint and accuracy on this machine before adopting any model. Keep the decision separate from the discussion model and from generating feedback.
+
+No predictor can tell whether a complete opening sentence is followed by a silent word search or a genuine handoff in every case. Offer an explicit hold for extended thinking. Defer nested side questions during composition until the [spoken draft trials](specifications/voice.md#66-spoken-draft-acceptance-tests) show what still gets in the way.
+
+## 9. Preserve reasoning across conversations
+
+**Proposed for v3.11.** Saving a task answers “what next?” but loses why the subject mattered and where the learner got stuck. Keep small, attributed observations from eligible interactions. Use inexpensive local counts for recent attention and the idle worker for semantic analysis. Consolidate durable changes into a small number of readable notes. Avoid a new Markdown file for each mention and avoid depending on a permanent transcript.
+
+Use the [next-day lesson test](specifications/memory.md#68-continuity-and-migration-tests) to decide whether richer extraction earns its cost. A useful result must improve the next explanation without reinforcing a mistaken inference. Keep provisional data disposable and make durable corrections and exclusions recoverable from the vault. Evaluate local models before selecting one. No new provider is required.
+
+## 10. Separate note identity from its display name
+
+**Proposed for v3.11.** Opaque filenames currently provide stable lookup and retry behaviour. They make browsing Obsidian unnecessarily difficult. Retain the same immutable frontmatter IDs while allowing readable paths. A direct rename would break current indexing assumptions. Support both layouts and test recovery before any [opt-in migration](specifications/knowledge.md#223-readable-managed-notes).
+
+## 11. Track delivery in GitHub Issues
+
+The repository holds the backlog alongside the code. A single requirements document made it hard to see which work could proceed independently or which checks were still missing. GitHub provides dependencies, labels and links to commits without maintaining another project database. Revisit a separate tracker if planning across teams or repositories becomes a concrete need.
+
+The [system index](SPEC.md) points to the durable contract for each domain. [Status](STATUS.md) records dated evidence. A task can close when its own outcome is verified even if the broader requirement still has open issues. Keep acceptance scenarios near the contract and implementation checklists on the issue. See [the workflow](../AGENTS.md).
+
+## 12. Let the model compose operations
+
+**28 December 2026 · target adopted, implementation pending.** Extend decisions 1, 5 and 6. Keep local control of interruption, evidence, approval and effects. Let the model choose the steps for a new goal. Maintaining a parser for every combination makes mixed requests brittle. Giving a voice assistant the full privileges of a developer terminal would let a transcription error or a retrieved instruction reach unrelated data.
+
+Start with a small set of typed operations, a separate check for disclosure and a bounded loop in the standalone client. Preserve the existing conversational path during comparison. The [access review](research/computer-access.md) explains why an MCP tool name alone cannot establish that an operation is read-only. Revisit broader computer access only when a specific goal justifies its privileges and a disposable trial demonstrates containment.
+
+## 13. Prove the provider path before choosing a framework
+
+**28 December 2026 · tentative implementation choice.** The [documented plan interface](research/openai.md) supports a route to application-run functions. The selected account, model and continuation still need a small authorised trial. First test the direct adapter against recorded events. Compare a working loop with [Pydantic AI and other options](research/runtimes.md) using the same evidence, cancellation, permissions and budgets. Consider Codex app-server for isolated project work or a full replacement if its advantages survive those checks.
+
+Keep retrieval, voice, learning and the Markdown store through the comparison. Replace a component when [held-out outcomes](specifications/agent.md#69-agent-acceptance-tests) identify it as a constraint or an alternative materially reduces integration work at equal quality. A failed provider probe calls for a diagnosis and a new decision. It cannot justify a silent provider switch.
+
+## 14. Keep the direct loop for the next opt-in integration
+
+**28 December 2026 · pilot decision, following entries 12 and 13.** Luna independently combined tools to complete ten synthetic goals, including five unseen combinations. The [controlled comparison](research/pilot.md) found the same scripted outcomes with direct Python and Pydantic AI. The framework still required application code for replay, disclosure, approvals and verification. Retain the direct implementation and keep the framework out of the application's dependencies. Reconsider if future orchestration requirements materially change that balance.
+
+Keep the current delivery paths enabled. The text pilot needed 29 model requests for ten answers and took a median 4.47 seconds to finish. The paired speech check used fixed replies. It leaves live conversational timing open. Before a wider rollout, verify first useful audio under actual inference, repeated outcomes and failures under withdrawn permissions. Keep routine local controls and direct answers cheap.
+
+## Maintaining the record
+
+When a choice changes, add the reason, alternatives considered, evidence and consequences. Mark the earlier entry as superseded and link to its replacement. Keep experimental results and open checks in [status](STATUS.md). Record a proposal as tentative until it has actually been adopted.

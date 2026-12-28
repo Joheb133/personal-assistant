@@ -1,0 +1,248 @@
+import json
+from io import BytesIO
+from queue import Queue
+from unittest.mock import patch
+
+import pytest
+
+from brain.activity import Activity, source_key
+from brain.course_host import Host, read_messages
+from brain.memory import MemoryService
+
+SOURCE = {
+    "kind": "video",
+    "title": "Test",
+    "url": "https://www.youtube.com/watch?v=Example1234&t=10s",
+    "at": 10,
+}
+
+
+@pytest.fixture
+def service(tmp_path):
+    return MemoryService(tmp_path / "vault", tmp_path / "test.db", {})
+
+
+def sample(a, i, pos, epoch=0, **fields):
+    return {
+        "op": "sample",
+        "seq": i,
+        "at": pos,
+        "session": a.session,
+        "epoch": epoch,
+        **fields,
+    }
+
+
+def test_player_chapter_must_contain_saved_moment_and_clears_on_seek(service):
+    a = Activity(service, SOURCE)
+    a.observe(sample(a, 1, 50, duration=100, chapter={"start": 10, "end": 75}))
+    assert a.state["chapter"] == {"origin": "player", "start": 10, "end": 75}
+    a.stop()
+    b = Activity(service, SOURCE)
+    b.observe(sample(b, 1, 10, duration=100, chapter={"start": 0, "end": 11}))
+    assert b.state["chapter"]["end"] == 75
+    b.observe(sample(b, 2, 79, epoch=1, duration=100))
+    assert "chapter" not in b.state
+    b.observe(sample(b, 3, 80, epoch=1, duration=100, chapter={"start": 0, "end": 120}))
+    assert "chapter" not in b.state
+    b.observe(sample(b, 4, 80, epoch=1, duration="nan"))
+    assert "duration" not in b.state
+    b.stop()
+
+
+def test_watch_seek_sleep_and_resume(service):
+    time = [0]
+    a = Activity(service, SOURCE, timer=lambda: time[0])
+    a.observe(sample(a, 1, 10, rate=1.5, playing=True, caption="partial derivatives"))
+    time[0] = 4
+    a.observe(sample(a, 2, 16, rate=1.5, playing=True))
+    assert "partial derivatives" in a.prompt("What does that mean?")
+    time[0] = 5
+    a.observe(sample(a, 3, 2000, 1, rate=1.5, playing=True))
+    a.cue(16, "late fragment", "speech", 0)
+    assert not a.evidence()
+    assert not a.observe(sample(a, 4, 0, 0))
+    with pytest.raises(ValueError):
+        a.prompt("what?")
+    time[0] = 7
+    a.observe(
+        sample(a, 5, 2003, 1, rate=1.5, playing=False, caption="a computational graph")
+    )
+    time[0] = 105
+    a.observe(sample(a, 6, 2003, 1, rate=1.5, playing=False))
+    assert a.state["covered"] == [[10, 16], [2000, 2003]]
+    assert a.position == 2003
+    a.record_question("Why?", "To scale the value.")
+    a.bookmark("return here")
+    a.stop()
+    assert not a.recent and not a.turns
+    with pytest.raises(ValueError):
+        a.observe(sample(a, 9, 3010, 1))
+    service.catalog.unlink()
+    new = Activity(service, dict(SOURCE, url=SOURCE["url"].split("&")[0]))
+    assert new.saved == 2003 and new.session != a.session
+    assert new.resume_info()["questions"][0]["question"] == "Why?"
+    new.stop()
+    (resumed,) = service.recent_activities()
+    assert resumed["position"] == 2003
+    assert resumed["resume_url"].endswith("Example1234&t=2003s")
+    assert resumed["covered_seconds"] == 9
+    assert not service.recall(kind="transcript")["results"]
+
+
+def test_reading_revision_and_boundaries(service):
+    source = {
+        "kind": "article",
+        "url": "https://study.invalid/wiki/Topic#first",
+        "title": "Reading",
+        "revision": "7",
+    }
+    a = Activity(service, source)
+    a.observe(
+        sample(a, 1, 0, heading="Section", anchor="anchor", text="Original sentence")
+    )
+    assert "Original sentence" in a.prompt("Please explain")
+    a.stop()
+    assert "Original sentence" not in service.read_memory(a.ref)["body"]
+    a = Activity(service, dict(source, revision="8"))
+    assert a.revised and not a.resume_info()["anchor"]
+    assert a.context_text == ""
+    assert source_key("https://study.invalid/a?private=123").find("private") == -1
+    with pytest.raises(ValueError):
+        source_key("file:///private.txt")
+
+
+def test_rewind_reuses_only_earlier_speech_from_same_source(service):
+    a = Activity(service, SOURCE)
+    a.observe(sample(a, 1, 23, caption="use the chain rule"))
+    a.observe(sample(a, 2, 34, caption="now simplify"))
+    a.observe(sample(a, 3, 25, epoch=1))
+    a.cue(24, "arrived after a seek", "speech", 0)
+    evidence = a.evidence()
+    assert "use the chain rule" in evidence
+    assert "simplify" not in evidence and "arrived" not in evidence
+    a.prompt("What is visible?", visual=True, frame_at=25)
+    assert "frame at 0:00:25" in a.context_label
+    a.observe(sample(a, 4, 420, epoch=2))
+    assert not a.evidence()
+    a.stop()
+
+
+def test_archive_and_forget_while_in_progress(service):
+    a = Activity(service, SOURCE, archive=True)
+    a.observe(sample(a, 1, 12, caption="A uniquely identifiable sentence"))
+    a.checkpoint()
+    assert len(service.recall(kind="transcript")["results"]) == 1
+    assert "uniquely identifiable sentence" not in service.read_memory(a.ref)["body"]
+    a.observe(sample(a, 2, 900, epoch=1))
+    with pytest.raises(ValueError, match="replay"):
+        a.prompt("What is here?")
+    a.observe(sample(a, 3, 13, epoch=2))
+    assert "[archive] A uniquely identifiable sentence" in a.prompt("What is here?")
+    assert "private pasted text" in a.prompt("Explain", passage="private pasted text")
+    assert "private pasted text" not in service.read_memory(a.ref)["body"]
+    service.revise_memory(a.ref, "forget")
+    with pytest.raises(KeyError):
+        a.stop()
+    assert not a.active and not a.recent
+    assert service.reindex_memories()["documents"] == 0
+    assert not list((service.root / "memories").rglob("*.md"))
+
+
+def test_concurrent_session_cannot_overwrite(service):
+    a = Activity(service, SOURCE)
+    b = Activity(service, SOURCE)
+    with pytest.raises(ValueError, match="changed"):
+        a.checkpoint()
+    b.stop()
+
+
+def test_detour_does_not_grade(service):
+    events = []
+    h = Host(service, events.append)
+    h.dispatch({"op": "open", "source": SOURCE})
+    a = h.activity
+    h.dispatch(sample(a, 1, 50, caption="Chain rule"))
+    h.dispatch({"op": "study", "topic": "Chain rule", "session": a.session})
+    h.dispatch({"op": "study", "topic": "Chain rule", "session": a.session})
+    assert len(service.read_memory(a.ref)["teaching"]) == 1
+    assert service.get_briefing()["study"][0]["mastery"] == 0
+    assert a.position == 50
+    h.dispatch({"op": "stop", "session": a.session})
+
+
+def test_stale_reply_and_cancellation(service):
+    h = Host(service, lambda _: None)
+    h.dispatch({"op": "open", "source": SOURCE})
+    a = h.activity
+    h.dispatch(sample(a, 1, 45, caption="Example"))
+    h.dispatch({"op": "cancel", "session": a.session})
+    h.dispatch({"op": "_answer", "text": "late answer", "turn": 0})
+    assert not a.state["questions"]
+    h.dispatch({"op": "forget", "session": a.session})
+    assert not a.active and not service.recent_activities()
+
+
+def test_choose_evidence_and_reject_empty_generation(service):
+    events = []
+    h = Host(service, events.append)
+    h.dispatch({"op": "open", "source": SOURCE})
+    a = h.activity
+    h.dispatch(sample(a, 1, 25, caption="How to think clearly"))
+    h.models = ["qwen3:8b", "qwen3-vl:2b"]
+    event = {"op": "ask", "image": "YQ==", "epoch": 0, "session": a.session}
+    with patch("brain.course_host.LocalChat") as chat:
+        chat.return_value.stream.return_value = iter(())
+        h.dispatch(dict(event, question="What was the speaker explaining?"))
+        h.inference.join(timeout=3)
+        chat.assert_called_with("qwen3:8b")
+        h.dispatch(h.queue.get(timeout=1))
+        assert events[-1]["op"] == "error" and not a.state["questions"]
+        chat.return_value.stream.return_value = iter(["A chart."])
+        h.dispatch(dict(event, question="Explain the diagram"))
+        h.inference.join(timeout=3)
+        chat.assert_called_with("qwen3-vl:2b")
+        h.dispatch(h.queue.get(timeout=1))
+        h.dispatch(h.queue.get(timeout=1))
+        assert a.state["questions"][0]["assistant"] == "A chart."
+    h.dispatch({"op": "stop", "session": a.session})
+
+
+def test_activity_records_require_structured_capture(service):
+    for kind in ("activity", "transcript"):
+        with pytest.raises(ValueError, match="Study Along"):
+            service.capture_memory("freeform", kind=kind)
+
+
+def test_timeout_and_host_framing(service):
+    h = Host(service, lambda _: None)
+    h.dispatch({"op": "open", "source": SOURCE})
+    h.activity.last_active -= 1000
+    with patch("socket.create_connection", side_effect=AssertionError):
+        h.run()
+    assert not h.activity.active
+    q = Queue()
+    data = json.dumps({"op": "stop"}).encode()
+    read_messages(BytesIO(len(data).to_bytes(4, "little") + data), q)
+    assert q.get()["op"] == "stop"
+    assert q.get()["op"] == "disconnect"
+
+
+def test_audio_endpoints_and_sizes():
+    from brain.course_audio import Transcriber
+
+    pytest.importorskip("faster_whisper")
+    import base64
+    from types import SimpleNamespace
+
+    audio = Transcriber()
+
+    class Fake:
+        def transcribe(self, samples, **kwargs):
+            return [SimpleNamespace(end=2.0, text="spoken", no_speech_prob=0.1)], None
+
+    audio.model = Fake()
+    assert audio.decode(base64.b64encode(b"\0\1" * 64000), 20, 26) == [(23.0, "spoken")]
+    assert not audio.decode(base64.b64encode(b"\0\0" * 64000), 20, 26)
+    with pytest.raises(ValueError):
+        audio.decode("", 20, 1)

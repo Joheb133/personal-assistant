@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "Study Along",
+  "description": "Follow a selected lesson or article with your local personal assistant.",
+  "version": "0.1.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAnjFf5neBcbtBbM9eR5AnvZLpoOMK+7OyCjNqeX5scjbtIlI7anT6HoKzOuKzbyk4IfdZvingEwOOIdriyi9Chd294+0rjILwQreGmgQj8nI2qDbnyc+MgYWw6wvYlwRnbalU1Y+YMNMeT2uTaniLW7hCLhN45t7rmvhESR3vdhy4ky+leZg7mNmyjLsnAXyNQ/G5x48pXmYFJ150zYwm7T2fA4f+Fz4iMlXQkO6AeIzJM6BgY7SlO/QM8lpNEEVXtHjGnqzDkjh+uAAyG9s00eHBaQR9eGhjftC8l4cfXKCHT2Q1cPqyO1x16fFbvuNIqiLD7mKHHjv0Lhs/33GXlwIDAQAB",
+  "permissions": ["activeTab", "scripting", "nativeMessaging"],
+  "background": { "service_worker": "action.js" },
+  "action": { "default_title": "Study Along · select this source" },
+  "commands": {
+    "_execute_action": { "suggested_key": { "default": "Alt+Shift+J" } },
+    "mute": {
+      "suggested_key": { "default": "Alt+Shift+M" },
+      "description": "Turn off the Study Along microphone and interrupt speech"
+    },
+    "ask": {
+      "suggested_key": { "default": "Alt+Shift+Q" },
+      "description": "Pause the selected lesson and ask by voice",
+      "global": false
+    }
+  }
+}
