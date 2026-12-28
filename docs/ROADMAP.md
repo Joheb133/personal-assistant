@@ -4,6 +4,16 @@
 
 **Success means a new goal can often be solved with the tools Jarvis already has.** A learner should be able to ask for a project that practises an idea from yesterday without waiting for someone to add that command. A new source of evidence, application privilege or kind of real-world effect can still require engineering.
 
+## Teaching comes first
+
+The next milestone is a lesson someone can finish and pick up again. Start with an invited article or video. Explain a confusing passage using current evidence. Let the learner try a short exercise, give feedback on their attempt and return to the same place. On reopening, recover what they understood and the question still worth pursuing. Verify this in the client before expanding desktop access.
+
+1. Keep earlier article versions out of the current explanation ([#3](https://github.com/Joheb133/personal-assistant/issues/3)).
+2. Connect explicit practice to the learner's gaps and review history ([#24](https://github.com/Joheb133/personal-assistant/issues/24)). A retry or restart must never count one attempt twice. Watching, skipping and replaying carry no grade.
+3. Test whether a learner can continue across sessions with grounded topic summaries ([#25](https://github.com/Joheb133/personal-assistant/issues/25)) and eventually their own analogy and unresolved question ([#9](https://github.com/Joheb133/personal-assistant/issues/9)).
+
+Keep general OS access and app integrations on hold. Existing T3 tools can handle occasional computer tasks separately. The assistant experiments below can wait while the teaching workflow is being proven.
+
 ## How the goal evolved
 
 | Direction | What we learned | What we keep |
@@ -29,7 +39,7 @@ These phases describe the move to a tool-using assistant. The [original release 
 
 **Phase 4 decision · 28 December 2026.** The [disposable pilot](research/pilot.md) demonstrated independent tool choice on ten signed-in goals. Retain the direct Python loop for a future opt-in integration. Keep the existing application active while live speech and repeated safety checks remain open. No automatic rollout or ongoing provider grant follows from the trial.
 
-## What to prove first
+## Evaluation plan for the standalone assistant when work resumes
 
 1. **Can one lookup work?** Start with offline provider events. Then, if authorised, use the [two-request probe](research/openai.md#first-experiment-after-authorisation) with a single disposable value. If the route fails, diagnose it before building around it.
 2. **Can the assistant choose?** Freeze the [five goals and evaluation method](specifications/agent.md#69-agent-acceptance-tests) before tuning. Hold the model, tools, grants, fixtures and budgets constant across candidate loops. Keep examples and expected plans out of production routing code.

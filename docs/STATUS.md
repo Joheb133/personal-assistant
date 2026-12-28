@@ -4,7 +4,13 @@ The current release is a personal assistant with a T3 MCP interface, a Windows c
 
 ## Handoff for the next session
 
-**Phase 5 recovery, 28 December 2026.** The local desktop integration at `0de2839` includes the [note fixes](specifications/knowledge.md#standalone-read-only-previews) at `01d4f5b` and [Windows sampling fixes](specifications/desktop.md#sample-windows-memory-once) at `aba2662`. Preserve these commits when publishing. [PR #66](https://github.com/Joheb133/personal-assistant/pull/66) was checked at `cb91f6e`, before the fixes. Require fresh review and Windows verification at each published head. Pause feature development here. [Steam discovery and launch](DECISIONS.md) are deferred. The synthetic pilot example can run without either.
+**Teaching first, 28 December 2026.** Follow the [learning workflow](ROADMAP.md#teaching-comes-first). The article revision fix for [#3](https://github.com/Joheb133/personal-assistant/issues/3) keeps earlier answers and second opinions out of reopened prompts and new teaching detours. Historical questions remain visible in the activity record. Legacy turns without individual revision evidence stay historical. Offline checks passed 317 targeted Python tests and 49 JavaScript tests. Live Chromium and model behaviour remain unverified.
+
+**Next study milestone.** [Explicit practice](https://github.com/Joheb133/personal-assistant/issues/24) currently offers a worked example and optional ungraded exercise from a saved question. Connect it to prior understanding, record one verified attempt through the review service even across retries and restart, and demonstrate return to the same lesson, mode and playback speed. Use a disposable lesson before a live trial.
+
+**Desktop work on hold.** Recovery PRs [#66](https://github.com/Joheb133/personal-assistant/pull/66), [#67](https://github.com/Joheb133/personal-assistant/pull/67) and [#68](https://github.com/Joheb133/personal-assistant/pull/68) merged through `bc48f10`. The additional opt-in Luna UI is preserved separately on `feature/47-desktop-luna` at `e4c6601`. Its live checks remain open. Leave it parked along with Windows and app integrations. See the [decision log](DECISIONS.md).
+
+### Earlier recovery verification
 
 The [opt-in desktop turn](LIVE.md#offline-tool-turn) searched a disposable study note and read the selected passage using an opaque reference. The recording provider received neither the unapproved title nor the permanent reference. A withdrawal during source validation stopped the first playback poll. The shared broker also blocked a recipient change during the last grant lookup. Neither the launcher nor the ordinary Send path enables these trials. The note adapter still performs file identity checks synchronously. Keep it out of live playback until authority checks can meet the nonblocking client contract.
 
