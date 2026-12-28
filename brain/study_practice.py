@@ -215,9 +215,11 @@ def practice_request(context, exercise="", reasoning=""):
     else:
         data.update(Exercise=exercise, Attempt=reasoning)
         instruction = (
-            f"First solve the Exercise independently of the {target}. A sentence may "
+            f"Check the Exercise independently of the {target} before replying. A sentence may "
             "contain several claims with different roles. Evaluate each separately and "
-            "distinguish correct and incorrect parts of the Attempt. For an error, "
+            "distinguish correct and incorrect parts of the Attempt. Speak directly "
+            "to the learner as 'you'. Start with their reasoning before giving the result. "
+            "Never read out field names such as 'the Attempt' or 'the lesson summary'. For an error, "
             "identify the first mistaken step, show what that step actually gives, "
             "and explain one correction. "
             "For a correct answer, cite one specific step that makes it work. "
@@ -225,9 +227,13 @@ def practice_request(context, exercise="", reasoning=""):
             "units throughout and check which units remain in the result. "
             f"Only in a separate final sentence, relate the idea to the {target}. "
             "Keep invented exercise details distinct from lesson evidence. "
-            "If the exercise is flawed or the answer is not assessable, say so and recommend "
-            "skipping the review. Do not ask another question."
+            "If the exercise is flawed or the answer is not assessable, explain why. "
+            "Do not ask another question."
         )
+        if "Topic" in context:
+            instruction += (
+                " Recommend skipping the review if you cannot assess the answer."
+            )
     style = (
         instruction + " Use plain text suitable for speech, with no LaTeX delimiters. "
         "Keep it under 120 words. Do not assign a grade, infer mastery, or claim "

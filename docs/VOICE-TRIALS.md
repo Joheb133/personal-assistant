@@ -71,6 +71,12 @@ An accelerated compatibility replay also loaded the Python playback parser from 
 
 Headset output, microphone capture, Bluetooth reconnect and multipoint handover are untested. The trial leaves system routing untouched. Natural learner pauses, comprehension, live provider latency and a physical player's exact return position still need separate evidence.
 
+### Integrated replay · 28 December 2026
+
+The full paced run with the shared listener, both clients and the playback fix passed all 13 cases with seed 41. It used the merged voice code at `13501ed`. The real-time worker took 263 seconds and peaked at 1,980 MiB. The recogniser added one word in 254. No question was sent early or lost, and no nuisance sound interrupted a reply. All three printing-press pauses produced one request each. Both simulated reconnects resumed locally, including the recognised “Resume speech, yeah.”
+
+Five ordinary course replies reached the silent output in a median 1,270 ms and a p95 of 1,294 ms. Three held replies took a median 1,337 ms and a p95 of 1,338 ms from the last word. These measurements include recognition and synthesis with fixed tutor replies. The [Chromium exercise](STUDY.md#reproduce-the-checks) separately checks live model responses and the pause and return commands. Neither run measures a physical headset.
+
 ### Optional human samples
 
 With permission to use a recording, add `--fixtures PATH` to a real voice trial. Choose a directory of 1–12 paired WAV and UTF-8 text files, such as `clip01.wav` and `clip01.txt`. Each WAV must contain one 0.2–30 second mono 16 kHz, 16-bit PCM utterance and stay under 1 MB. Each reference transcript is limited to 4,096 bytes and 200 words. The worker scores recognition only. It never submits these utterances as commands. The report excludes audio, transcripts and original filenames. Temporary copies are removed with the sandbox.

@@ -1234,10 +1234,13 @@ class Host:
             if op == "_answer":
                 if self.read_aloud:
                     cue = ""
-                    if self.guided and self.guided.stage == "asking":
-                        cue = " Start with “My answer is” when you’re ready."
-                    elif self.guided and self.guided.stage == "checking":
-                        cue = " Say “Back to the lesson” to continue."
+                    if self.guided and self.mic_mode != "off":
+                        if self.guided.stage == "asking":
+                            cue = " Start with “My answer is” when you’re ready."
+                        elif self.guided.stage == "checking" and self.guided.quick:
+                            pin = detour.info(a)
+                            if pin and pin["available"]:
+                                cue = " Say “Back to the lesson” to continue."
                     self.speaker.feed(cue, True)
                     if self.speaker.reply and self.speaker.reply.held:
                         self.send_reply(

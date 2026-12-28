@@ -531,6 +531,22 @@ def test_ignored_question_stays_out_of_practice(lesson):
     assert not s.generate.called and not detour.info(s.a)
 
 
+@pytest.mark.parametrize("listening", [False, True])
+def test_spoken_quick_practice_cues_only_when_listening(lesson, listening):
+    s = lesson
+    s.host.mic_mode = "chat" if listening else "off"
+    s.host.read_aloud = True
+    with patch.object(s.host.speaker, "feed") as feed:
+        quick(s)
+        s.reply(EXERCISE)
+        assert ("My answer is" in feed.call_args.args[0]) == listening
+        s.action("check", answer=ANSWER)
+        assert "Speak directly" in s.host.plan.style
+        assert "skipping the review" not in s.host.plan.style
+        s.reply(FEEDBACK)
+        assert ("Back to the lesson" in feed.call_args.args[0]) == listening
+
+
 def test_long_practice_attempt_keeps_the_correction_at_the_end(lesson):
     s = lesson
     quick(s)
