@@ -1,8 +1,9 @@
 """Local selection for an opt-in standalone submission. No provider or storage access."""
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from time import monotonic
 from typing import Literal
 
 from .agent_policy import ContextPermission, ContextSource, Scope, _digest, compact
@@ -80,6 +81,7 @@ class Selection:
     scope: Scope
     prompt_digest: str
     contents: tuple[str, ...]
+    expires: float | None = None
 
     def items(self):
         return tuple({"role": "user", "content": text} for text in self.contents)
@@ -91,6 +93,7 @@ class Selection:
                 prompt_digest=self.prompt_digest,
                 item_digests=tuple(_digest(item) for item in self.items()),
                 reuse=reuse,
+                expires=self.expires,
             )
 
 
@@ -217,13 +220,16 @@ def select_context(
     source_ref: str | None = None,
     alternatives: tuple[Scope, ...] = (),
     idle_seconds: int = 900,
+    clock: Callable[[], float] = monotonic,
 ) -> Selection | Clarification:
     """Resolve a trusted client cue before issuing a grant for this exact submission.
 
     Records can be lazy. Supply only local, observation-authorised projections.
     Alternative scopes are fresh candidates for the same resume request.
     Task and source references are independent filters. Omit an unused filter.
+    Pair a fresh observation time with the same monotonic clock as ClientBroker.
     """
+    started = clock()
     if not scope.supported() or not prompt.strip() or now.utcoffset() is None:
         raise ValueError("Invalid submission")
     digest = _digest(prompt)
@@ -268,7 +274,7 @@ def select_context(
                 if kind == "goal":
                     break
 
-    contents = []
+    contents, deadlines = [], []
     # Ordinary duplicates compete only after eligibility and targeting.
     seen_keys, seen_text = set(), set()
     excerpts = 0
@@ -289,6 +295,9 @@ def select_context(
             seen_keys.add(entry.key)
         seen_text.add(text)
         contents.append(entry.render(reason))
+        if entry.activation:
+            remaining = idle_seconds - (now - entry.at).total_seconds()
+            deadlines.append(started + remaining)
         if len(contents) == 6:
             break
-    return Selection(scope, digest, tuple(contents))
+    return Selection(scope, digest, tuple(contents), min(deadlines, default=None))

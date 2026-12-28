@@ -11,6 +11,7 @@ from brain.agent_policy import (
     ClientBroker,
     ClientGrant,
     ContextSource,
+    Decision,
     Permission,
     Scope,
     compact,
@@ -62,12 +63,16 @@ class Client:
     def __init__(self, scope=SCOPE):
         self.scope = scope
         self.recipient = scope.recipient
+        self.now = 1.0
         self.sent = []
         self.reads = []
         self.rows = [{"title": "Hull"}]
 
     def active(self):
         return self.scope
+
+    def clock(self):
+        return self.now
 
     def invoke(self, scope, action, projection, args, fields, stopped):
         self.reads.append(args)
@@ -87,7 +92,9 @@ class Client:
         reply = next(self.replies)
         return reply(stopped) if callable(reply) else reply
 
-    def turn(self, prompt, context, *replies, permissions=(), reuse="once"):
+    def turn(
+        self, prompt, context, *replies, permissions=(), reuse="once", review=None
+    ):
         self.replies = iter(replies or (Reply("Answer"),))
         grant = ClientGrant(
             scope=self.scope,
@@ -96,13 +103,17 @@ class Client:
             permissions=permissions,
             context=context.permission(reuse=reuse),
         )
-        broker = ClientBroker(self, lambda: grant, provider=self, clock=lambda: 1)
+        broker = ClientBroker(
+            self, lambda: grant, provider=self, clock=self.clock, review=review
+        )
         return Turn(
-            prompt, self, broker, context=context, today=NOW.date(), clock=lambda: 1
+            prompt, self, broker, context=context, today=NOW.date(), clock=self.clock
         )
 
     def send(self, prompt, entries, **options):
-        context = select_context(self.scope, prompt, entries, now=NOW, **options)
+        context = select_context(
+            self.scope, prompt, entries, now=NOW, clock=self.clock, **options
+        )
         if isinstance(context, Clarification):
             return context
         assert self.turn(prompt, context).run().status == "answered"
@@ -322,10 +333,11 @@ def test_detour_restart_and_return_only_use_freshly_authorised_checkpoints():
     assert len(f.sent) == 3 and not f.reads
 
 
-def test_same_task_and_source_label_on_different_objects_needs_a_local_choice():
+@pytest.mark.parametrize("age", [0, 20])
+def test_same_task_and_source_label_on_different_objects_needs_a_local_choice(age):
     other = replace(SCOPE, object_id="second-library-id")
     records = [
-        passage("Return to the first model", "checkpoint", COURSE, age=20),
+        passage("Return to the first model", "checkpoint", COURSE, age=age),
         passage("Return to the second model", "checkpoint", COURSE, scope=other),
     ]
     for current, alternative in ((SCOPE, other), (other, SCOPE)):
@@ -526,6 +538,10 @@ PROMPT = "  Recall the hull.\nKeep all my words 🙂  "
 
 def ask(*queries, text=""):
     calls = tuple(Call(query, "search", {"query": query}) for query in queries)
+    return batch(*calls, text=text)
+
+
+def batch(*calls, text=""):
     return Reply(
         text,
         calls,
@@ -565,6 +581,198 @@ def recall(prompt=PROMPT):
         dependencies=(COURSE, ARTICLE),
     )
     return select_context(SEARCH_SCOPE, prompt, [summary], now=NOW, purpose="recall")
+
+
+@pytest.mark.parametrize("delay", ["lookup", "grant", "turn", "snapshot"])
+def test_context_expiry_stops_even_the_first_one_use_send(delay):
+    f = Client()
+
+    def records():
+        if delay == "lookup":
+            f.now += 1
+        yield passage(SECRET, "exchange", CHAT, age=899, activation=SCOPE.activation)
+
+    context = select_context(
+        f.scope, PROMPT, records(), now=NOW, purpose="follow_up", clock=f.clock
+    )
+    if delay == "grant":
+        f.now += 1
+    turn = f.turn(PROMPT, context)
+    if delay == "turn":
+        f.now += 1
+    if delay == "snapshot":
+        before_send = turn.broker.before_send
+
+        def delayed(*args):
+            payload = before_send(*args)
+            f.now += 1
+            return payload
+
+        turn.broker.before_send = delayed
+    result = turn.run()
+    assert not f.sent and not result.requests and not f.reads
+    assert result.status == "cancelled" and not result.answer
+    assert not turn.context and not turn.broker.valid()
+
+
+@pytest.mark.parametrize("when", ["first_reply", "continuation"])
+def test_first_expiring_item_stops_all_reuse_and_discards_partial_output(when):
+    f = Client(SEARCH_SCOPE)
+    records = [
+        passage("Current goal", "goal", CHAT, activation=f.scope.activation),
+        passage(SECRET, "exchange", CHAT, age=899, activation=f.scope.activation),
+    ]
+    context = select_context(
+        f.scope, PROMPT, records, now=NOW, purpose="follow_up", clock=f.clock
+    )
+
+    def first_reply(stopped):
+        if when == "first_reply":
+            f.now += 2
+        return ask("keel", text=SECRET)
+
+    t = f.turn(
+        PROMPT,
+        context,
+        first_reply,
+        Reply("Late"),
+        permissions=allow("keel"),
+        reuse="turn",
+    )
+
+    def drive(turn):
+        turn.execute(turn.next_reply().calls[0])
+        f.now += 2
+        turn.next_reply()
+
+    result = t.run(drive)
+    assert len(f.sent) == 1 and SECRET.encode() in f.sent[0]
+    assert len(f.reads) == int(when == "continuation")
+    assert result.status == "cancelled" and not result.answer
+    assert not t.context and not t.continuation and not t.partial
+
+
+def test_context_deadline_is_pinned_to_the_grant_and_only_shortens_it():
+    f = Client()
+    exchange = passage(SECRET, "exchange", CHAT, age=9, activation=SCOPE.activation)
+    selected = select_context(
+        SCOPE,
+        PROMPT,
+        [exchange],
+        now=NOW,
+        purpose="follow_up",
+        idle_seconds=10,
+        clock=f.clock,
+    )
+    turn = f.turn(PROMPT, selected)
+    assert turn.broker.grant.expires == 2
+    turn.context = replace(selected, expires=None)
+    f.now = 2
+    assert turn.run().status == "cancelled" and not f.sent
+
+    f = Client()
+    context = select_context(
+        SCOPE,
+        PROMPT,
+        [exchange],
+        now=NOW,
+        purpose="follow_up",
+        clock=f.clock,
+    )
+    valid = f.turn(PROMPT, context)
+    assert valid.broker.grant.expires == 60
+    assert valid.run().status == "answered"
+    assert (
+        f.turn(PROMPT, replace(context, expires=float("nan"))).run().status
+        == "cancelled"
+    )
+    assert len(f.sent) == 1
+
+
+def save_turn(f, review):
+    tool = TOOLS["save_record"]
+    call = Call(
+        "save", tool.name, {"title": "Hull", "body": "Fold paper", "due": "2026-03-06"}
+    )
+    permission = Permission(
+        operation=CAPABILITIES[tool.operation].id,
+        projection=tool.id,
+        arguments=call.arguments,
+        retain=True,
+        act=True,
+        disclose=frozenset({"status"}),
+    )
+    f.scope = replace(f.scope, available=frozenset({permission.operation}))
+    prior = passage(
+        "Draft the hull plan",
+        "exchange",
+        CHAT,
+        scope=f.scope,
+        activation=f.scope.activation,
+        age=899,
+    )
+    prompt = "Save that plan for tomorrow."
+    context = select_context(
+        f.scope, prompt, [prior], now=NOW, purpose="follow_up", clock=f.clock
+    )
+    return f.turn(
+        prompt,
+        context,
+        batch(call),
+        Reply("Done."),
+        permissions=(permission,),
+        reuse="turn",
+        review=review,
+    )
+
+
+def test_pending_write_approval_ends_when_its_context_expires():
+    f = Client()
+    approvals = []
+
+    def review(preview):
+        approvals.append(preview.expires)
+        f.now = 2
+        return Decision(preview.token, "yes")
+
+    result = save_turn(f, review).run()
+    assert approvals == [2] and result.status == "cancelled"
+    assert len(f.sent) == 1 and not f.reads and not result.answer
+    assert b"Draft the hull plan" in f.sent[0]
+
+
+@pytest.mark.parametrize("revision", ["v1", "v2"])
+def test_nonempty_context_keeps_one_receipt_across_reconciliation(revision):
+    receipts = {}
+
+    def persist(scope, action, projection, args, fields, stopped):
+        assert not stopped()
+        key = args["operation_id"]
+        if key not in receipts:
+            receipts[key] = scope.revision
+            raise OSError("Lost acknowledgement")
+        return {
+            "status": "verified",
+            "ref": "local",
+            "due": args["due"],
+            "receipt_revision": receipts[key],
+        }
+
+    def submit(f):
+        f.invoke = persist
+        return save_turn(f, lambda p: Decision(p.token, "yes")).run()
+
+    first = Client()
+    assert submit(first).outcomes == ("unknown",) and len(first.sent) == 1
+    retry = Client(replace(SCOPE, activation="new", revision=revision))
+    result = submit(retry)
+    assert len(receipts) == 1 and result.reviews == 1
+    assert result.outcomes == (("verified",) if revision == "v1" else ("unknown",))
+    assert len(retry.sent) == (2 if revision == "v1" else 1)
+    assert all(
+        b"Draft the hull plan" in wire and b"receipt_revision" not in wire
+        for wire in first.sent + retry.sent
+    )
 
 
 @pytest.mark.parametrize(
@@ -753,7 +961,9 @@ def test_projection_and_total_evidence_limits_trim_optional_items_but_never_cut_
     ]
     entries.insert(0, passage("hull " + "x" * 596))
     entries.append(passage("hull secret quotation", played_chars=4))
-    context = select_context(f.scope, PROMPT, entries, purpose="recall", now=NOW)
+    context = select_context(
+        f.scope, PROMPT, entries, purpose="recall", now=NOW, clock=f.clock
+    )
     assert isinstance(context, Selection) and len(context.contents) == 3
     assert all(entries[i + 1].text in v for i, v in enumerate(context.contents))
     f.rows = [

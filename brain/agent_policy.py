@@ -344,6 +344,10 @@ class Scope:
         )
 
 
+def _finite_time(value):
+    return type(value) in (float, int) and isfinite(value)
+
+
 @dataclass(frozen=True, kw_only=True, repr=False)
 class ContextPermission:
     """Exact ordered projections approved by the issuer, bound to one submission."""
@@ -352,6 +356,7 @@ class ContextPermission:
     prompt_digest: str
     item_digests: tuple[str, ...]
     reuse: Literal["once", "turn"] = "once"
+    expires: float | None = None
 
     def matches(self, scope, prompt_digest):
         return (
@@ -360,6 +365,7 @@ class ContextPermission:
             and bool(scope.context_sources)
             and self.prompt_digest == prompt_digest
             and self.reuse in ("once", "turn")
+            and (self.expires is None or _finite_time(self.expires))
             and type(self.item_digests) is tuple
             and 0 < len(self.item_digests) <= 6
             and all(type(d) is str for d in self.item_digests)
@@ -456,14 +462,21 @@ class ClientGrant:
             object.__setattr__(self, "_issued_to", ref(self))
         digest = _digest(prompt) if type(prompt) is str and prompt.strip() else None
         object.__setattr__(self, "prompt_digest", digest)
+        # All existing checks, including provider polls and approval deadlines,
+        # must stop at the first expiry. Invalid times still fail claim().
+        if (
+            type(self.context) is ContextPermission
+            and _finite_time(self.context.expires)
+            and _finite_time(self.expires)
+        ):
+            object.__setattr__(self, "expires", min(self.expires, self.context.expires))
 
     def claim(self):
         return (
             self._issued_to() is self
             and type(self.scope) is Scope
             and self.scope.supported()
-            and type(self.expires) in (float, int)
-            and isfinite(self.expires)
+            and _finite_time(self.expires)
             and type(self.permissions) is tuple
             and all(type(p) is Permission for p in self.permissions)
             and len({p.fingerprint for p in self.permissions}) == len(self.permissions)
