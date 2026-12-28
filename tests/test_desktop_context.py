@@ -287,6 +287,21 @@ def test_desktop_buffered_audio_requires_display_before_capture(app, captured_ye
     assert not ui.current_review() and not app.calls
 
 
+def test_desktop_lost_correction_cannot_authorise_deletion(
+    app, interrupted_confirmation
+):
+    ui = app.ui
+    ref = _deletion(app)
+    ui.root.update_idletasks()
+    ui.mode.current(2)
+    events = interrupted_confirmation(ui.listener)
+    ui.tick()
+    assert "voice" not in events and "empty" in events
+    assert not app.calls and not ui.current_review()
+    assert ui.service.read_memory(ref)["body"].strip() == "Keep this"
+    assert ui.mode.current() == 2 and not ui.listener.stop.is_set()
+
+
 @pytest.mark.parametrize("second", ["please", "unrelated", "new draft"])
 def test_appending_fresh_dictation_cannot_authorise_an_earlier_yes(app, second):
     ui = app.ui

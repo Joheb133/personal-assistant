@@ -95,6 +95,104 @@ def test_lost_audio_cannot_advance_onset_and_clear_restores_fresh_capture(loss, 
     assert onsets[1] == pytest.approx(14.98)
 
 
+@pytest.mark.parametrize("mode", ["once", "chat", "wake", "conversation", "follow"])
+@pytest.mark.parametrize("quiet", [0, 10, 20])
+def test_capture_gap_discards_the_whole_utterance_and_recovers(
+    mode, quiet, monkeypatch
+):
+    # Quick ends on block 21. Exercise loss during speech, after speculative
+    # recognition has started, and on the block which finishes the turn.
+    listener = Listener(None)
+    listener.pause = "Quick"
+    events = []
+    started = Event()
+    detector = Mock()
+    detector.predict.side_effect = lambda samples: {"wake": int(bool(samples[0]))}
+    silence = bytes(640)
+    wake = [b"W" * 640] * 4 if mode in ("wake", "conversation", "follow") else []
+    calls = []
+
+    def words(pcm):
+        if b"C" in pcm:
+            return "Fresh."
+        calls.append("stale")
+        started.set()
+        return "Yes."
+
+    def blocks():
+        yield from wake
+        if mode == "follow":
+            yield from [b"C" * 640] * 12 + [silence] * 21
+        yield from [b"A" * 640] * 12 + [silence] * quiet
+        if quiet:
+            assert started.wait(2)
+        yield voice._CapturedBlock(silence, float("-inf"))
+        yield from [silence] * (20 - quiet)
+        if mode != "once":
+            if mode != "follow":
+                yield from wake
+            yield from [b"C" * 640] * 12 + [silence] * 21
+
+    monkeypatch.setattr(listener.engine, "words", words)
+    monkeypatch.setattr("webrtcvad.Vad.is_speech", lambda _, b, rate: bool(b[0]))
+    monkeypatch.setattr(voice, "likely_speech", lambda frames: True)
+    listener.consume(
+        "conversation" if mode == "follow" else mode,
+        blocks(),
+        lambda k, v="": events.append((k, v)),
+        detector,
+        Event(),
+    )
+    expected = 0 if mode == "once" else 2 if mode == "follow" else 1
+    assert [v for k, v in events if k == "voice"] == ["Fresh."] * expected
+    assert calls == (["stale"] if quiet else [])
+    if mode == "once":
+        assert events[-1][0] == "failed"
+    else:
+        assert ("empty", "") in events and events[-1][0] == "ready"
+
+
+def test_capture_gap_retires_a_decode_still_running(monkeypatch):
+    listener = Listener(None)
+    started, release, finished = Event(), Event(), Event()
+    events = []
+    silence = bytes(640)
+
+    def words(pcm):
+        started.set()
+        try:
+            assert release.wait(3)
+            return "Yes."
+        finally:
+            finished.set()
+
+    def blocks():
+        yield from [b"A" * 640] * 12 + [silence] * 10
+        assert started.wait(2)
+        yield voice._CapturedBlock(silence, float("-inf"))
+        yield from [silence] * 44
+
+    monkeypatch.setattr(listener.engine, "words", words)
+    monkeypatch.setattr("webrtcvad.Vad.is_speech", lambda _, b, rate: bool(b[0]))
+    monkeypatch.setattr(voice, "likely_speech", lambda frames: True)
+    try:
+        listener.consume(
+            "chat", blocks(), lambda k, v="": events.append(k), None, Event()
+        )
+        assert events[-2:] == ["empty", "ready"] and not finished.is_set()
+    finally:
+        release.set()
+    assert finished.wait(2) and "voice" not in events
+
+
+def test_read_overflow_before_silence_still_invalidates_the_recording():
+    # Some inputs report the overrun on a block they cannot deliver.
+    mic = Mock()
+    mic.read.side_effect = [(bytes(640), True), (bytes(640), False)]
+    stream = voice.input_blocks(mic, 1, Event(), Mock())
+    assert next(stream).captured_at == float("-inf")
+
+
 def test_direct_consumption_keeps_pre_roll_before_vad_and_clears_on_error(clock):
     listener = Listener(None)
     assert listener.onset_at is None
