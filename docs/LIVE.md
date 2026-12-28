@@ -122,20 +122,34 @@ The optional `brain.speech_models` installer adds about 986 MB of weights, inclu
 ## Lessons from saved tasks
 
 1. Discuss an example in the desktop app. You might finish with “I want to learn about KV cache tomorrow, can you add that to my vault as a task?” Check the task and date on the preview before approving. You can also use an existing task.
-2. Open **Lessons**. Find the task by title or text. Due reminders appear first. Select the entry and check its full wording. A task alone is enough to start.
+2. Open **Lessons**. Choose **Tasks**, **Interests** or **Notes** and search by title or text. Due reminders appear first. Check the short ID when titles match. A task alone is enough to start. For an interest or note you wrote, attach an explanation first. Only the title and approved lesson fields appear in that preview.
 3. Before the next discussion, choose **Use last discussion…** to attach context. Highlight your explanation and choose **My explanation**. You can also select your question separately and choose **My open question**. If the tutor finished answering, highlight the relevant part and choose **Keep selected tutor feedback**. Check that the quote makes sense in context. The app verifies the words against the reply. You decide whether the advice is sound.
-4. Review the chosen text. **Save with task** replaces any earlier lesson context. It has no effect on your study agenda. **Pause all** clears the current exchange from the app. A new session can still use the excerpts you saved.
-5. When you return, open **Lessons**, select the task and check the preview. For a model explanation, enable **Send only this preview once**. With sharing off, **Start lesson** opens the local preview. Either choice adds the task to your study agenda, preserves its reminder and leaves mastery and review dates alone.
+4. Review the chosen text. Choose **Save selection** to keep the highlighted text with this subject. This leaves your study agenda unchanged. **Pause all** clears the current exchange from the app. A new session can still use the excerpts you saved.
+5. When you return, open **Lessons**, select the subject and check the preview. For a model explanation, enable **Send only this preview once**. With sharing off, **Start lesson** opens the local preview. Either choice adds the subject to your study agenda, preserves any reminder and leaves mastery and review dates alone.
 
-The one-use choice resets when you switch tasks. It is separate from **Discuss with related notes**. The opening uses only the displayed task and lesson fields. It omits previous chat, frames, other notes, local IDs and the rest of the original exchange. When you select ChatGPT the preview goes to OpenAI. The opening stays out of later ordinary chat history. Turn off **Allow a follow-up question** to request a short explanation without a quiz. Your existing no-question setting takes precedence.
+The one-use choice resets when you switch subjects or open the history. It is separate from **Discuss with related notes**. The opening uses only the displayed subject and lesson fields. It omits previous chat, frames, other notes, local IDs and the rest of the original exchange. When you select ChatGPT the preview goes to OpenAI. The opening stays out of later ordinary chat history. Turn off **Allow a follow-up question** to request a short explanation without a quiz. Your existing no-question setting takes precedence.
 
-The task holds the selected text locally, with source and time information. The limits are 500 characters for the task, 1,600 for the explanation, 400 for a separate question and 600 for tutor feedback. The preview can focus on a shorter passage from a long explanation. Review it before sharing. [Idle preparation](WORKER.md) is optional. A separate T3 session can read the checkpoint through `read_memory`. Its provider can receive that result under T3's own permissions.
+The note holds the selected text locally, with source and time information. The limits are 500 characters for the task or subject title, 1,600 for the explanation, 400 for a separate question and 600 for tutor feedback. The preview can focus on a shorter passage from a long explanation. Review it before sharing. [Idle preparation](WORKER.md) is optional. A separate T3 session can read the checkpoint through `read_memory`. Its provider can receive that result under T3's own permissions.
 
-**Mark resolved** removes the old question and feedback. **Remove context…** clears all three excerpts. Correcting the task clears its saved lesson context. Forgetting the task deletes its local record. Previously shared messages, backups and independent teaching records remain separate.
+### Follow a change of mind
+
+Choose the same subject after another discussion, then **Use last discussion…**. Highlight the new passages and choose how to save them.
+
+| Choice | What stays |
+| --- | --- |
+| **Add to history** | The earlier discussions and this update. An open question and a useful comparison can carry forward. |
+| **I changed my mind** | The dated history. Your new view takes precedence and previous questions and feedback become historical. |
+| **Replace all context** | Only the new selection. Check the confirmation before removing earlier selections and their analysis. |
+
+Each subject can hold 12 reviewed discussions. At the limit the app leaves the history intact. Choose replacement only if you want to discard it. An older selection without speaker records can be read or replaced.
+
+Choose **History** to inspect the local timeline. A prepared entry shows a date, speaker, excerpt and the reason for its label. An earlier tutor reply stays with its own attempt. Possible conflicts stay unsettled. These labels come from simple English wording rules and can miss a change or group statements incorrectly. **Back to preview** shows the smaller selection eligible for sharing. While preparation is pending or unavailable, **History** shows the approved words in order without inferred labels. You can start from the latest selection. For a local account of the saved evidence, select the subject and ask “Why do you think that?”
+
+**Mark resolved** removes all saved questions and feedback and records that you resolved the question. **Remove context…** clears the full lesson history. Correcting the underlying note clears its lesson context. Forgetting the note deletes its local record. Previously shared messages, backups and independent teaching records remain separate.
 
 ### Review a new task with your explanation
 
-The desktop starts in **Saved tasks only**. To try the local pilot, open **Lessons**, choose **Review new tasks** and close the window. This applies to future discussions in this session. Nothing is saved automatically. To submit locally without a discussion provider, launch `.\.venv\Scripts\python.exe -m brain.live` with no model flags.
+The desktop starts in **Saved subjects only**. To try the local pilot, open **Lessons**, choose **Review new tasks** and close the window. This applies to future discussions in this session. Nothing is saved automatically. To submit locally without a discussion provider, launch `.\.venv\Scripts\python.exe -m brain.live` with no model flags.
 
 1. Submit your explanation followed by one request for tomorrow. For example, “I picture a phone directory. Can I rule out half the names if they are shuffled? I want to study binary search tomorrow, can you add that to my vault?”
 2. Open **Lessons · Review task** and choose **Review tomorrow’s task…**. Opening Lessons interrupts any reply still in progress and clears the ordinary approval prompt. You can proceed even if the answer failed. Only a finished reply offers tutor feedback. Saying “yes” at the ordinary prompt saves the reminder alone.
@@ -155,20 +169,20 @@ Type **Memory status** in the desktop chat to see the current session mode and t
 | “Resume memory” | Allows deliberate selection again. New task reviews stay off until you choose them. |
 | “Start a private session” | Blocks new discussion excerpts and related note lookup in this desktop session only. |
 | “End private session” | Starts a fresh standard session. A vault pause still applies. |
-| “What have I been interested in lately?” or “What did we leave unresolved?” | Shows recent saved interests or questions, including open questions on tasks. The first result is selected. |
+| “What have I been interested in lately?” or “What did we leave unresolved?” | Shows recent saved interests or questions, including open questions on saved subjects. The first result is selected. |
 | “What do you remember about caching?” or “What changed in my understanding of caching?” | Looks for that wording in saved material. Shows up to five dated matches. A corrected explanation alone cannot prove progress. |
 | “Why do you think that?” | Shows the selected record, the approved passages and their speakers, or the sources behind an assistant interpretation. |
 
 Changing either setting clears the current chat, drafts, pending actions and microphone session. Type or review speech to resume memory, end a private session or submit a correction to an explanation. You can still deliberately save a note, open an earlier lesson and send a request to the configured model. Private mode does not turn off that model or change other apps’ permissions.
 
-Choose the task under **Lessons** or find a note in chat. Check the title and short identifier in the confirmation. Say **yes** within one minute to approve that exact change or **cancel** to keep the record. A different selection or an edit invalidates the approval.
+Choose the subject under **Lessons** or find a note in chat. Check the title and short identifier in the confirmation. Say **yes** within one minute to approve that exact change or **cancel** to keep the record. A different selection or an edit invalidates the approval.
 
 | Request | Scope |
 | --- | --- |
-| “Forget tutor feedback” | Keeps the explanation and open question. |
-| “Forget my open question” | Removes that question and its feedback. It makes no claim that you resolved it. |
-| “Correct my explanation to Only fresh pages can be reused.” | Saves the new statement as your correction and clears the previous question and feedback. |
-| “Forget lesson context” | Removes all three excerpts. The task and reminder remain. |
+| “Forget tutor feedback” | Removes every saved tutor reply from this subject. Keeps your explanations and questions. |
+| “Forget my open question” | Removes every saved question and tutor reply from this subject. It makes no claim that you resolved it. |
+| “Correct my explanation to Only fresh pages can be reused.” | Replaces the full lesson history with this correction. Use **I changed my mind** to keep earlier views. |
+| “Forget lesson context” | Removes the full lesson history. The note and any reminder remain. |
 | “Forget that note” | Deletes the selected managed note and its attached evidence. For an imported read-only note, excludes it locally and leaves the original in place. |
 
 Corrections and withdrawals remove dependent local summaries and invalidate pending work. The app clears old chat context and playback before another discussion. Independent notes and formal reviews remain. These controls cannot retract messages already sent, erase backups or change another app’s copy of an earlier answer.

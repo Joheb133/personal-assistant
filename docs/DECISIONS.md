@@ -112,6 +112,10 @@ If a concrete computer task comes up later, check existing tools and MCP servers
 
 A previous answer can still repeat withdrawn words. A vault change therefore invalidates desktop conversation context, including playback and proposals. Recheck the documents used by related-note discussions even while filesystem notifications are pending. This can discard an unrelated discussion in the same vault. Revisit selective history reuse only when every retained turn can identify its sources. Previously delivered material and independent teaching reviews are outside local withdrawal.
 
+**Separate a change of view from a replacement · 28 December 2026.** The [learner timeline](LIVE.md#follow-a-change-of-mind) keeps reviewed updates on one chosen subject. A new understanding can be explained with dated evidence. A correction to an inaccurate record must still remove the old wording. The desktop lets the learner choose the scope before saving. The worker derives labels and ranges from those selections. A separate generated profile would add another copy to withdraw and risk putting a tutor's words in the learner's mouth. Matching on title alone would combine unrelated notes.
+
+Simple rules can miss paraphrases or misread a confidence statement. Keep labels inspectable, disagreements open and automatic capture off. Only a new selection can add evidence. An earlier comparison or question can be useful on another attempt, but only that attempt's own tutor reply can be presented as feedback on it. Reconsider the rules after a held-out comparison with local inference.
+
 ## Maintaining the record
 
 When a choice changes, add the reason, alternatives considered, evidence and consequences. Mark the earlier entry as superseded and link to its replacement. Keep experimental results and open checks in [status](STATUS.md). Record a proposal as tentative until it has actually been adopted.

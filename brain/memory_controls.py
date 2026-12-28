@@ -3,7 +3,7 @@
 import json
 from uuid import uuid4
 
-from . import lesson
+from . import lesson, reasoning, worker
 from .models import now
 from .operations import Result
 from .task_evidence import Exchange
@@ -21,14 +21,24 @@ def _records(conn, command, focus, query):
     elif command == "interests":
         sql += " AND kind='interest'"
     elif command == "open":
-        sql += """ AND (kind='question' OR (kind='task' AND
-                 json_extract(meta,'$.lesson_evidence.excerpts.question') IS NOT NULL))"""
+        # Follow the latest question or explicit change of mind, even while
+        # analysis is pending. A scoped withdrawal removed every old question.
+        sql += """ AND (kind='question' OR
+                 json_extract(meta,'$.lesson_evidence.excerpts.question') IS NOT NULL OR
+                 (coalesce(json_extract(meta,'$.lesson_evidence.reconsidered'),0)=0 AND (
+                   SELECT json_extract(value,'$.excerpts.question')
+                   FROM json_each(meta,'$.lesson_evidence.history')
+                   WHERE json_extract(value,'$.reconsidered') OR json_extract(value,'$.excerpts.question') IS NOT NULL
+                   ORDER BY key DESC LIMIT 1
+                 ) IS NOT NULL))"""
     else:
         if not query.strip():
             raise ValueError("Choose a topic.")
         sql += """ AND (instr(lower(title),?) OR instr(lower(body),?) OR
-                  instr(lower(json_extract(meta,'$.lesson_evidence.excerpts.reasoning')),?))"""
-        params = (query.lower(),) * 3
+                  instr(lower(json_extract(meta,'$.lesson_evidence.excerpts.reasoning')),?) OR EXISTS(
+                  SELECT 1 FROM json_each(meta,'$.lesson_evidence.history')
+                  WHERE instr(lower(json_extract(value,'$.excerpts.reasoning')),?)))"""
+        params = (query.lower(),) * 4
         if command == "changes":
             sql += """ AND (json_type(meta,'$.lesson_evidence')='object' OR
                        json_type(meta,'$.corrected_at')='text' OR kind='progress')"""
@@ -40,7 +50,7 @@ def _records(conn, command, focus, query):
     ).fetchall()
 
 
-def _describe(conn, row, full):
+def _describe(service, conn, row, full):
     meta = json.loads(row["meta"])
     body = row["body"] if full else row["body"][:300]
     origin = meta.get("origin", "legacy")
@@ -62,23 +72,28 @@ def _describe(conn, row, full):
         label = "Corrected note" if meta.get("corrected_at") else "Saved " + row["kind"]
         lines.append(f"{label} · {body}")
     if (
-        row["kind"] == "task"
+        row["kind"] in lesson.SUBJECTS
         and row["vault"] == "personal"
         and (data := lesson.evidence(row, meta.get("lesson_evidence")))
     ):
-        words = data["excerpts"]
-        source = data.get("events", [{}])[0].get("source", "manual selection")
-        label = "Your correction" if data.get("corrected") else "Your explanation"
-        lines.append(f"{label} · {data['submitted'][:10]} · {source}")
-        lines.append(words["reasoning"] if full else words["reasoning"][:300])
-        if words.get("question"):
-            lines.append("Your open question · " + words["question"])
-        if words.get("feedback"):
-            lines.append("Tutor feedback · " + words["feedback"])
+        status = worker.lesson_status(service.db_path, row, data)
+        if status == "ready":
+            records = reasoning.observations(row, data)
+            lines.extend(reasoning.describe(r) for r in records)
+            if data["analysis"]["partial"]:
+                lines.append(
+                    "Long selection. Only the opening and closing passages were analysed."
+                )
+        else:
+            lines.append(f"Analysis {status}. Showing approved excerpts in order.")
+            lines.extend(
+                reasoning.describe_selection(selection, full)
+                for selection in reasoning.selections(data)
+            )
         if data.get("resolved"):
             lines.append("You marked the question resolved.")
         lines.append(
-            "You approved these words for this task. They do not establish mastery."
+            "You approved these words for this subject. They do not establish mastery."
         )
     return "\n".join(lines)
 
@@ -110,7 +125,9 @@ def inspect_records(service, command, focus, query):
             lines.append(
                 "These are dated records. I can’t infer learning from a correction alone."
             )
-        lines.extend(_describe(conn, row, command == "inspect") for row in rows[:5])
+        lines.extend(
+            _describe(service, conn, row, command == "inspect") for row in rows[:5]
+        )
         return selected, "\n\n".join(lines)
 
 
@@ -153,19 +170,26 @@ def lesson_preview(target, updates, args, event_id, private, paused):
         )
         correction(updates).select(reasoning=args["body"])
         question = f"Replace your explanation with “{args['body']}” and remove the previous question and feedback"
-    elif action == "forget_feedback" and point.get("tutor_feedback"):
+    elif action == "forget_feedback" and point["has_feedback"]:
         question = "Forget only the tutor feedback and keep your own words"
-    elif action == "forget_question" and point.get("open_question"):
+    elif action == "forget_question" and point["has_question"]:
         question = "Forget the open question and its feedback, keeping your explanation"
     elif action == "remove":
         question = "Forget the explanation, question and tutor feedback"
     else:
         return None
+    if point["turns"] > 1:
+        question = {
+            "remove": "Forget the full history, including all explanations, questions and feedback",
+            "forget_feedback": "Forget all tutor feedback, keeping your own words",
+            "forget_question": "Forget all saved questions and feedback, keeping your explanations",
+            "correct_explanation": f"Replace the entire discussion history with “{args.get('body')}” and clear all questions and feedback",
+        }[action]
     updates["action"] = action
     return (
         f"{question} for “{target['title']}” ({target['ref'][-6:]})? "
         "This removes dependent summaries and pending work. "
-        "The task, reminder and formal reviews stay."
+        "The original note, any reminder and formal reviews stay."
     )
 
 

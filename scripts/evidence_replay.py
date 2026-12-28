@@ -8,6 +8,7 @@ from contextlib import closing
 from copy import copy
 from datetime import timedelta
 from pathlib import Path
+from time import perf_counter
 from unittest.mock import patch
 
 from brain import worker
@@ -18,6 +19,7 @@ from brain.plan_chat import PlanChat, selected
 from brain.provider_budget import ProviderBudget
 from brain.service import BrainService
 from brain.usage import branch
+from scripts import reasoning_cases
 from scripts.lesson_replay import (
     CASES,
     EVENING,
@@ -116,9 +118,11 @@ def save(service, subject, state):
     return saved["ref"], expected
 
 
-def replay(folder, notes, chat, *, live=False, rounds=1):
+def replay(folder, notes, chat, *, live=False, rounds=1, history=False):
     vault, db = folder / "vault", folder / "index.db"
-    legacy = distractors(folder, notes - COUNT)
+    states = reasoning_cases.STATES if history else STATES
+    count = len(SUBJECTS) * len(states)
+    legacy = distractors(folder, notes - count)
 
     def library():
         return closing(MemoryService(vault, db, legacy, watch=True))
@@ -130,27 +134,40 @@ def replay(folder, notes, chat, *, live=False, rounds=1):
         patch("socket.create_connection", side_effect=AssertionError),
     ):
         trials = {
-            (subject, state): save(service, subject, state)
-            for subject in SUBJECTS
-            for state in STATES
+            (subject, state): reasoning_cases.save(service, subject, state, case)
+            if history
+            else save(service, subject, state)
+            for subject, case in SUBJECTS.items()
+            for state in states
         }
-        assert len({ref for ref, _ in trials.values()}) == COUNT
+        assert len({ref for ref, _ in trials.values()}) == count
         assert not BrainService(vault, db).get_study_agenda()
-        assert worker.control(db)["counts"] == {"queued": COUNT - len(SUBJECTS)}
-    with library() as service:
-        while worker.control(db)["counts"].get("queued"):
+        assert worker.control(db)["counts"] == {"queued": count - len(SUBJECTS)}
+    with (
+        library() as service,
+        patch("socket.create_connection", side_effect=AssertionError),
+    ):
+        worker_start = perf_counter()
+        for _ in range(count - len(SUBJECTS)):
             if worker.run_one(service, db, idle_seconds=0) != "done":
                 raise AssertionError("Preparation did not finish")
+        worker_ms = round(1000 * (perf_counter() - worker_start))
+        assert worker.run_one(service, db, idle_seconds=0) == "waiting"
         service.catalog.unlink(missing_ok=True)
         if service.reindex_memories()["documents"] != notes:
             raise AssertionError("Unexpected document count")
 
     with library() as service, patch("brain.memory.now", return_value=MORNING):
-        lessons = {}
+        assert not BrainService(vault, db).get_study_agenda()
+        lessons, timings = {}, {}
+        # Warm the reopened library before timing lookups of individual subjects.
+        assert len(service.lesson_tasks()) == count
         for case, (ref, expected) in trials.items():
+            start = perf_counter()
             task = service.read_memory(ref)
             item = Lesson.from_note(task)
-            assert item.material() == expected
+            timings[case] = round(1000 * (perf_counter() - start), 2)
+            assert item.material() == expected, case
             if item.checkpoint:
                 assert item.checkpoint["prepared"]
             lessons[case] = item.activate(service)
@@ -168,20 +185,33 @@ def replay(folder, notes, chat, *, live=False, rounds=1):
                 answer = open_reviewed(
                     lessons[case], service, copy(chat), trials[case][1], live=live
                 )
-                return {"case": label, "answer": answer}
+                return {
+                    "case": label,
+                    "answer": answer,
+                    "lookup_ms": timings[case],
+                    "evidence_bytes": len(
+                        json.dumps(trials[case][1], ensure_ascii=False).encode()
+                    ),
+                    "batch_worker_ms": worker_ms,
+                }
             finally:
                 branch.reset(token)
 
         with ThreadPoolExecutor(max_workers=3) as pool:
             jobs = ((i + 1, case) for i in range(rounds) for case in lessons)
             yield from pool.map(opening, jobs)
-        assert chat.budget.requests == (COUNT * rounds if live else 0)
+        assert chat.budget.requests == (count * rounds if live else 0)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--notes", type=int, choices=(COUNT, 1000, 10000), default=COUNT
+    )
+    parser.add_argument(
+        "--history",
+        action="store_true",
+        help="Compare multiple approved discussions per subject",
     )
     parser.add_argument("--rounds", type=int, choices=(1, 2), default=1)
     parser.add_argument(
@@ -190,6 +220,7 @@ def main():
         help=f"Send {COUNT} synthetic lesson openings per round",
     )
     args = parser.parse_args()
+    assert len(reasoning_cases.STATES) == len(STATES)
     chat = selected() if args.plan else PlanChat(None, None, "offline")
     if not chat:
         raise ValueError("Select a ChatGPT model for the signed-in comparison.")
@@ -199,7 +230,12 @@ def main():
     try:
         with tempfile.TemporaryDirectory() as folder:
             for row in replay(
-                Path(folder), args.notes, chat, live=args.plan, rounds=args.rounds
+                Path(folder),
+                args.notes,
+                chat,
+                live=args.plan,
+                rounds=args.rounds,
+                history=args.history,
             ):
                 print(json.dumps(row, ensure_ascii=False), flush=True)
     finally:

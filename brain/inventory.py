@@ -509,10 +509,10 @@ CONTROLS = (
     ),
     control(
         "task_lesson",
-        "Start a lesson from a saved task",
+        "Start a lesson from a saved subject",
         "Lessons",
-        "one saved task or a reviewed reminder and selected discussion excerpts",
-        "save a reminder with excerpts locally or activate a topic and optionally send its reviewed opening",
+        "one task, interest or note with reviewed discussion excerpts",
+        "save selected words or a change of view locally, or start a topic with optional one-use sharing",
         "linked concept and displayed opening",
         clients=DESKTOP,
         manual=True,

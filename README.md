@@ -54,7 +54,7 @@ Both clients start with the microphone off. Microphone transcription and speech 
 
 ### Pick up a lesson tomorrow
 
-Save a task, open **Lessons** in the desktop app and choose the task. **Use last discussion…** lets you keep your own example, an open question and feedback you checked. When you return, review the saved context and choose whether to share it once with your selected model. [How to start and manage a task lesson](docs/LIVE.md#lessons-from-saved-tasks)
+Open **Lessons** in the desktop app and choose a saved task, interest or note. **Use last discussion…** lets you keep your own example, an open question and feedback you checked. Return to the same subject to [record a change of mind](docs/LIVE.md#follow-a-change-of-mind) or inspect **History** locally. Review the [lesson preview](docs/LIVE.md#lessons-from-saved-tasks) before choosing whether to share it once with your selected model.
 
 ## Watch a video or read together
 

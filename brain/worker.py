@@ -10,11 +10,11 @@ import sqlite3
 import sys
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from uuid import uuid4
 
-from . import study_topics
+from . import reasoning, study_topics
 from .provider_budget import BudgetError, ProviderBudget, encode
 
 _SCHEMA = """
@@ -128,7 +128,29 @@ def control(db_path, action="status", job_id=None):
         }
 
 
-def _claim(db_path, daily_limit):
+def lesson_status(db_path, row, data):
+    if not data:
+        return "absent"
+    if data.get("analysis", {}).get("version") == reasoning.VERSION:
+        return "ready"
+    if not data.get("events"):
+        return "unavailable"
+    # Reading an explanation must not create a queue or wait for a worker.
+    path = Path(str(db_path) + ".jobs.sqlite").resolve()
+    try:
+        with closing(
+            sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0)
+        ) as db:
+            state = db.execute(
+                "SELECT state FROM jobs WHERE operation='lesson' AND ref=? AND revision=?",
+                (row["ref"], row["revision"]),
+            ).fetchone()
+    except sqlite3.Error:
+        return "unavailable"
+    return "pending" if state and state[0] in ("queued", "running") else "unavailable"
+
+
+def _claim(db_path, daily_limit, *, lessons_paused=False):
     at = time.time()
     # The durable UTC counter already reserves attempts across processes and
     # retries. A tighter launch limit can leave only template work eligible.
@@ -148,12 +170,14 @@ def _claim(db_path, daily_limit):
         job = db.execute(
             """SELECT * FROM jobs WHERE state='queued' AND ready<=?
                AND (?=0 OR operation IN ('outline','topics','lesson'))
+               AND (?=0 OR operation<>'lesson')
                AND NOT EXISTS(SELECT 1 FROM jobs WHERE state='running')
                ORDER BY rowid LIMIT 1""",
             (
                 at,
                 os.getenv("AI_TEACHER_OUTLINES_ONLY") == "1"
                 or config["used"] >= model_limit,
+                lessons_paused,
             ),
         ).fetchone()
         if not job:
@@ -332,7 +356,7 @@ def generate(note, model, check):
 def run_one(service, db_path, *, idle_seconds=600, daily_limit=30):
     if not available(idle_seconds):
         return "busy"
-    job = _claim(db_path, daily_limit)
+    job = _claim(db_path, daily_limit, lessons_paused=service.memory_state()[0])
     if not job:
         return "waiting"
 

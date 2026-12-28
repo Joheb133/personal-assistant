@@ -6,6 +6,7 @@ from datetime import datetime
 from tkinter import messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
+from . import reasoning
 from .lesson import LIMITS, Lesson
 
 
@@ -49,7 +50,7 @@ class LessonPanel:
         self.reminder = None
         self.item = None
         self.window = win = tk.Toplevel(client.root)
-        win.title("Lessons from saved tasks")
+        win.title("Lessons from saved subjects")
         win.transient(client.root)
         win.protocol("WM_DELETE_WINDOW", self.close)
         win.bind("<Escape>", lambda _: self.close())
@@ -65,7 +66,7 @@ class LessonPanel:
         frame.rowconfigure(4, weight=1)
         heading = ttk.Frame(frame)
         heading.grid(row=0, sticky="ew")
-        ttk.Label(heading, text="Choose a task", font=("Segoe UI", 13, "bold")).pack(
+        ttk.Label(heading, text="Choose a subject", font=("Segoe UI", 13, "bold")).pack(
             side="left"
         )
         self.plan = ttk.Button(
@@ -77,19 +78,27 @@ class LessonPanel:
             self.plan.pack(side="right")
         bar = ttk.Frame(frame)
         bar.grid(row=1, column=0, sticky="ew", pady=(8, 4))
+        self.kind = ttk.Combobox(
+            bar, state="readonly", values=("Tasks", "Interests", "Notes"), width=11
+        )
+        self.kind.current(0)
+        self.kind.pack(side="left", padx=(0, 6))
+        self.kind.bind("<<ComboboxSelected>>", lambda _: self.refresh())
         entry = ttk.Entry(bar, textvariable=self.search)
         entry.pack(side="left", fill="x", expand=True)
         entry.bind("<Return>", lambda _: self.refresh())
-        ttk.Button(bar, text="Find tasks", command=self.refresh).pack(
+        ttk.Button(bar, text="Find", command=self.refresh).pack(
             side="left", padx=(6, 0)
         )
         self.chooser = ttk.Combobox(frame, state="readonly", width=58)
         self.chooser.grid(row=2, column=0, sticky="ew")
         self.chooser.bind("<<ComboboxSelected>>", lambda _: self.select())
         self.caption = tk.StringVar()
-        ttk.Label(frame, textvariable=self.caption, wraplength=540).grid(
-            row=3, column=0, sticky="w", pady=8
-        )
+        bar = ttk.Frame(frame)
+        bar.grid(row=3, column=0, sticky="ew", pady=6)
+        self.history = ttk.Button(bar, text="History", command=self.show_history)
+        self.history.pack(side="right")
+        ttk.Label(bar, textvariable=self.caption, wraplength=405).pack(side="left")
         self.preview = _text(frame, 10)
         self.preview.grid(row=4, column=0, sticky="nsew")
         bar = ttk.Frame(frame)
@@ -122,7 +131,7 @@ class LessonPanel:
         ttk.Label(
             frame,
             wraplength=540,
-            text="Starting adds this task to your study agenda without grading it. Leave sharing off to open your notes locally.",
+            text="Starting adds this subject to your study agenda without grading it. Leave sharing off to open the preview locally.",
         ).grid(row=8, column=0, sticky="w", pady=8)
         self.start = ttk.Button(frame, text="Start lesson", command=self.begin)
         self.start.grid(row=9, column=0, sticky="e")
@@ -135,7 +144,7 @@ class LessonPanel:
         options.grid(row=10, sticky="ew", pady=(10, 0))
         self.mode = tk.StringVar(value=client.lesson_mode)
         for value, label in (
-            ("manual", "Saved tasks only"),
+            ("manual", "Saved subjects only"),
             ("pilot", "Review new tasks"),
             ("private", "Private · no excerpts"),
         ):
@@ -181,7 +190,7 @@ class LessonPanel:
             "In your next discussion, follow your explanation with “I want to learn about caching tomorrow, "
             "can you add that to my vault?” Open Lessons to review it. Nothing saves automatically."
             if mode == "pilot"
-            else "New task reviews off. You can still add excerpts to saved tasks."
+            else "New task reviews off. You can still add excerpts to saved subjects."
         )
 
     def close(self):
@@ -193,13 +202,15 @@ class LessonPanel:
         self.tasks = []
         self.show(None)
         try:
-            self.tasks = self.service.lesson_tasks(self.search.get().strip())
+            self.tasks = self.service.lesson_tasks(
+                self.search.get().strip(), kind=self.kind.get()[:-1].lower()
+            )
         except (OSError, sqlite3.Error, ValueError):
-            self.message.set("Couldn't read the task list. Try again.")
+            self.message.set("Couldn't read the subject list. Try again.")
             return
         self.chooser.configure(
             values=[
-                f"{_local_date(t['until_at']) if t['until_at'] else 'Task'} · {t['ref'][-6:]} · {t['title'][:75]}"
+                f"{_local_date(t['until_at']) if t['until_at'] else self.kind.get()[:-1]} · {t['ref'][-6:]} · {t['title'][:75]}"
                 for t in self.tasks
             ]
         )
@@ -216,35 +227,86 @@ class LessonPanel:
                 "Private session. You can open saved lessons. New discussions cannot be attached."
             )
         elif self.tasks:
-            self.message.set("Choose a saved task. Due reminders appear first.")
-        else:
             self.message.set(
-                "No matching tasks. Save a task first or change your search."
+                "Choose a saved subject. Only your selected excerpts can appear in the lesson."
             )
+        else:
+            self.message.set("No matching subjects. Change the category or search.")
+
+    def show_history(self):
+        if self.viewing:
+            self.show(self.item)
+            return
+        if not self.item:
+            return
+        try:
+            timeline = self.service.learner_history(self.item.ref)
+        except (OSError, sqlite3.Error, KeyError, ValueError):
+            self.refresh()
+            self.message.set("The subject changed. Choose it again.")
+            return
+        self.viewing = True
+        self.share.set(False)
+        for button in (
+            self.start,
+            self.permission,
+            self.check,
+            self.attach,
+            self.resolve,
+            self.remove,
+        ):
+            button.configure(state="disabled")
+        self.history.configure(text="Back to preview")
+        self.caption.set("Local history · " + timeline["status"])
+        lines = [reasoning.describe(r) for r in timeline["observations"]]
+        if timeline.get("partial"):
+            lines.append(
+                "Long selection. Only the opening and closing passages were analysed."
+            )
+        lines.extend(reasoning.describe_selection(s) for s in timeline["selections"])
+        _show(
+            self.preview, "\n\n".join(lines) or "No saved discussion for this subject."
+        )
+        self.message.set(
+            "History stays local. Return to the preview to choose what to share."
+        )
 
     def show(self, item):
         self.item = item
+        self.viewing = False
+        self.history.configure(text="History")
         self.share.set(False)
         point = item.checkpoint if item else None
+        available = item and (item.kind == "task" or point)
         for button, enabled in (
+            (self.history, point),
             (self.attach, item and self.exchange),
             (self.remove, point),
             (
                 self.resolve,
-                point and (point["open_question"] or point["tutor_feedback"]),
+                point and (point["has_question"] or point["has_feedback"]),
             ),
-            (self.start, item),
-            (self.permission, item and (self.client.text_chat or self.client.chat)),
-            (self.check, item and self.client.conversation.allow_prompts),
+            (self.start, available),
+            (
+                self.permission,
+                available and (self.client.text_chat or self.client.chat),
+            ),
+            (self.check, available and self.client.conversation.allow_prompts),
         ):
             button.configure(state="normal" if enabled else "disabled")
         label = "Lesson preview"
         if point:
             label += " · Discussion on " + _local_date(point["submitted"])
+            if point["turns"] > 1:
+                label += f" · {point['turns']} updates"
             if not point["prepared"]:
-                label += " · Using reviewed excerpts while preparation is pending"
+                label += " · Using latest approved words"
         elif item:
-            label += " · Task only"
+            label += (
+                " · Task only"
+                if item.kind == "task"
+                else " · Attach an explanation to begin"
+            )
         self.caption.set(label)
         _show(self.preview, item.preview() if item else "")
 
@@ -258,12 +320,12 @@ class LessonPanel:
             self.client.actions.focus = note
             if self.client.lesson_mode != "private":
                 self.message.set(
-                    "" if self.exchange else "Discuss your example to add it to a task."
+                    "" if self.exchange else "Discuss your example to attach it here."
                 )
         except (KeyError, ValueError, OSError, sqlite3.Error):
             self.show(None)
             self.message.set(
-                "Choose an available personal task of up to 500 characters."
+                "Choose a personal task or subject title of up to 500 characters."
             )
 
     def review(self, reminder=None):
@@ -273,7 +335,7 @@ class LessonPanel:
         self.target = (
             f"Task · {_local_date(reminder.until)} · {reminder.body}"
             if reminder
-            else "Task · " + self.item.task
+            else self.item.kind.capitalize() + " · " + self.item.task
         )
         self.share.set(False)
         self.main.grid_remove()
@@ -316,18 +378,60 @@ class LessonPanel:
         ttk.Button(bar, text="Clear selection", command=self.clear).pack(
             side="left", padx=6
         )
+        self.update_choice = None
+        if not reminder and self.item.checkpoint:
+            self.update_choice = ttk.Combobox(
+                bar,
+                state="readonly",
+                width=23,
+                values=("Add to history", "I changed my mind", "Replace all context"),
+            )
+            self.update_choice.current(0)
+            self.update_choice.pack(side="left", padx=4)
+            self.update_choice.bind(
+                "<<ComboboxSelected>>", lambda _: self.explain_update()
+            )
         self.save = ttk.Button(
             bar,
-            text="Save task and excerpts" if reminder else "Save with task",
-            command=lambda: self.edit("save"),
+            text="Save task and excerpts" if reminder else "Save selection",
+            command=self.save_selection,
         )
         self.save.pack(side="right")
         self.clear()
         self.message.set(
             "Save the reminder with your own words and optional tutor feedback. No model will be called."
             if reminder
-            else "Only the chosen text is saved locally. This replaces any previous lesson context."
+            else "Save only your chosen words with this subject. The original note stays unchanged."
         )
+        if self.update_choice:
+            self.explain_update()
+
+    def explain_update(self):
+        self.message.set(
+            (
+                "Keep previous selections and add this discussion to the same subject.",
+                "Keep dated history. This explanation revises the earlier view. Old questions and tutor feedback become historical.",
+                "Remove all earlier selections and their analysis. Only this selection will remain.",
+            )[self.update_choice.current()]
+        )
+
+    def save_selection(self):
+        action = (
+            ("append", "reconsider", "save")[self.update_choice.current()]
+            if self.update_choice
+            else "save"
+        )
+        if (
+            action == "save"
+            and self.update_choice
+            and not messagebox.askyesno(
+                "Replace all context",
+                "Remove the full saved discussion history and dependent summaries for this subject? The note and formal reviews stay.",
+                parent=self.window,
+            )
+        ):
+            return
+        self.edit(action)
 
     def back(self):
         self.reminder = None
@@ -362,28 +466,32 @@ class LessonPanel:
                 if field in self.selected
             ),
         )
-        self.message.set(
-            "Review your words and check any tutor feedback before saving."
-        )
+        if self.update_choice:
+            self.explain_update()
+        else:
+            self.message.set(
+                "Review your words and check any tutor feedback before saving."
+            )
 
     def edit(self, action):
         item = self.item
         if not item and not self.reminder:
             return
-        if action != "save":
+        saving = action in ("save", "append", "reconsider")
+        if not saving:
             scope = (
-                "the question and tutor feedback"
+                "all saved questions and tutor feedback"
                 if action == "resolve"
                 else "all lesson context"
             )
             if not messagebox.askyesno(
-                "Update this task",
-                f"Remove {scope} from this task and retire dependent summaries and queued work? Your task, reminder and reviews will stay.",
+                "Update this subject",
+                f"Remove {scope} from this subject and retire dependent summaries and queued work? The note, any reminder and reviews will stay.",
                 parent=self.window,
             ):
                 return
         try:
-            if action == "save" and (
+            if saving and (
                 self.client.lesson_panel is not self
                 or self.client.lesson_exchange is not self.exchange
             ):
@@ -400,16 +508,17 @@ class LessonPanel:
                     + _local_date(self.reminder.until)
                 )
                 return
-            kwargs = (
-                {"exchange": self.exchange, **self.selected} if action == "save" else {}
+            kwargs = {"exchange": self.exchange, **self.selected} if saving else {}
+            updated = self.service.edit_lesson(
+                item.ref, item.revision, action, **kwargs
             )
-            self.service.edit_lesson(item.ref, item.revision, action, **kwargs)
             if self.client.sync_memory():
+                self.client.actions.focus = updated
                 self.client.status.set(
                     "Lesson updated. Cleared the old session context."
                 )
                 return
-            if action == "save":
+            if saving:
                 self.back()
             self.select()
             self.message.set(
@@ -418,10 +527,10 @@ class LessonPanel:
         except ValueError as exc:
             self.message.set(str(exc))
         except (KeyError, OSError, sqlite3.Error):
-            self.message.set("Couldn't verify the task. Reopen it before retrying.")
+            self.message.set("Couldn't verify the subject. Reopen it before retrying.")
 
     def begin(self):
-        if not self.item:
+        if self.viewing or not self.item:
             return
         lesson, share, questions = self.item, self.share.get(), self.questions.get()
         self.close()

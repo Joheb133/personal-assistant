@@ -465,14 +465,18 @@ class Library:
                 raise ValueError("Invalid links")
             content = [title, body, meta.get("motivation"), meta.get("locator")]
             data = None
-            if personal and meta.get("kind") == "task" and "lesson_evidence" in meta:
+            if personal and "lesson_evidence" in meta:
                 from . import lesson
 
                 data = lesson.evidence(
                     {"ref": ref, "title": title, "body": body}, meta["lesson_evidence"]
                 )
-                if data and lesson.revision(data) not in self.prefs.get(
-                    "withdrawn", []
+                if (
+                    data
+                    and meta.get("kind") in lesson.SUBJECTS
+                    and meta.get("origin") == "user"
+                    and not evidence
+                    and lesson.revision(data) not in self.prefs.get("withdrawn", [])
                 ):
                     content.append(lesson.revision(data))
                 else:
@@ -519,7 +523,7 @@ class Library:
         # Links and scheduling metadata can change without altering evidence.
         version = digest(json.dumps(content, default=str))
         if external and old and old["revision"] != digest(text):
-            if personal and old["kind"] == "task":
+            if personal and "lesson_evidence" in old["meta"]:
                 from . import lesson
 
                 previous = lesson.evidence(

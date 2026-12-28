@@ -547,3 +547,62 @@ def test_no_stale_echo_or_playback_after_note_withdrawal(ui, lib, how):
     assert len(calls) == 2
     assert not calls[-1][1] and "periwinklecanary" not in str(calls[-1])
     assert REPLY not in str(calls[-1])
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows desktop")
+@pytest.mark.parametrize(("kind", "category"), [("interest", 1), ("note", 2)])
+def test_desktop_update_and_inspect_a_subject_locally(ui, lib, kind, category):
+    client, calls = ui
+    body = "Original prose should stay private."
+    ref = lib.capture_memory(body, title="Cache", kind=kind)["ref"]
+
+    def choose():
+        client.lessons()
+        panel = client.lesson_panel
+        panel.kind.current(category)
+        panel.refresh()
+        panel.chooser.current(0)
+        panel.select()
+        assert panel.item.ref == ref
+        return panel
+
+    old = "I think all keys are rebuilt at each step."
+    new = "Earlier keys can be reused."
+    for i, words in enumerate((old, new)):
+        send_local(client, words)
+        panel = choose()
+        panel.attach.invoke()
+        highlight(panel, "reasoning", words)
+        if i:
+            panel.update_choice.current(1)
+        panel.save.invoke()
+        if not i:
+            panel.close()
+        else:
+            assert not client.lesson_panel
+            assert client.actions.focus["ref"] == ref
+            assert not client.session.history
+            pending = choose()
+            pending.history.invoke()
+            assert "pending" in pending.caption.get()
+            text = pending.preview.get("1.0", "end")
+            assert text.index(old) < text.index(new) and "Superseded" not in text
+            pending.close()
+        assert worker.run_one(lib, lib.db_path, idle_seconds=0) == "done"
+    panel = choose()
+    assert body not in panel.item.preview() and old not in panel.item.preview()
+    assert new in panel.item.preview()
+    panel.share.set(True)
+    panel.history.invoke()
+    history = panel.preview.get("1.0", "end")
+    assert history.index(old) < history.index(new)
+    assert "Superseded" in history and "Your correction" in history
+    assert not panel.share.get() and panel.start.instate(["disabled"])
+    assert panel.permission.instate(["disabled"])
+    panel.history.invoke()
+    assert not panel.share.get() and panel.start.instate(["!disabled"])
+    assert old not in panel.preview.get("1.0", "end")
+    panel.close()
+    send_local(client, "Why do you think that?")
+    assert old in client.reply and new in client.reply
+    assert len(calls) == 2 and lib.read_memory(ref)["body"] == body

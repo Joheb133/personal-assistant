@@ -549,7 +549,7 @@ class Dispatcher:
                 )
             concept = (
                 task_concept(record)
-                if record["kind"] == "task"
+                if record["kind"] == "task" or record.get("lesson")
                 else "study-" + digest(title.casefold())[:16]
             )
             data = service.start_learning(
@@ -587,7 +587,7 @@ class Dispatcher:
                     return Result(
                         name,
                         "unavailable",
-                        "Review the selected task in desktop Lessons.",
+                        "Review the selected subject in desktop Lessons.",
                     )
                 prompt = memory_controls.lesson_preview(
                     target,
@@ -601,7 +601,7 @@ class Dispatcher:
                     return Result(
                         name,
                         "unavailable",
-                        "Select a task with that saved excerpt. Corrections require active discussion memory.",
+                        "Select a subject with that saved excerpt. Corrections require active discussion memory.",
                     )
             elif a["action"] == "defer":
                 updates.update(
@@ -637,6 +637,8 @@ class Dispatcher:
                     prompt += (
                         " The reminder and all attached lesson evidence will go too."
                     )
+                elif target.get("lesson"):
+                    prompt += " Its entire lesson history will go too."
                 elif target["kind"] == "activity":
                     prompt += " Its saved transcript will go too."
                 prompt += " This removes dependent summaries, links and queued work. Independent notes and formal reviews stay."

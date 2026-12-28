@@ -9,9 +9,11 @@ import re
 from dataclasses import dataclass, replace
 from datetime import datetime
 
+from . import reasoning
 from .conversation import Plan
 from .task_evidence import LIMITS, Exchange, fingerprint, valid_events
 
+SUBJECTS = ("task", "interest", "note")
 _SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
 _EXAMPLE = re.compile(
     r"\b(?:like|imagine|picture|analogy|compare|think of|reminds me)\b", re.IGNORECASE
@@ -19,6 +21,8 @@ _EXAMPLE = re.compile(
 
 
 def task_concept(note):
+    if note["kind"] != "task" and len(note.get("teaching", ())) == 1:
+        return note["teaching"][0].removeprefix("concept:")
     return "task-" + binding(note)[:24]
 
 
@@ -41,8 +45,16 @@ def record(row, exchange: Exchange, *, corrected=False, **selection):
     return _seal(data)
 
 
+def _source(data):
+    return {k: v for k, v in data.items() if k not in ("analysis", "span")}
+
+
+def _entry(data):
+    return {k: v for k, v in _source(data).items() if k not in ("task", "history")}
+
+
 def evidence(row, raw):
-    """Reject hand-edited, partial, transplanted or superseded selections."""
+    """Refuse partial, transplanted, unbounded and hand-edited selections."""
     if not isinstance(raw, dict):
         return None
     data = raw.copy()
@@ -50,39 +62,96 @@ def evidence(row, raw):
     if checksum != fingerprint(data) or data.get("task") != binding(row):
         return None
     try:
-        if not datetime.fromisoformat(data["submitted"]).tzinfo:
+        history = data.get("history", [])
+        if not isinstance(history, list) or len(history) >= reasoning.MAX_TURNS:
             return None
-        excerpts = data["excerpts"]
-        if not isinstance(excerpts, dict) or not excerpts.get("reasoning"):
-            return None
-        if not all(
-            isinstance(value, str) and 0 < len(value) <= LIMITS[key]
-            for key, value in excerpts.items()
-        ):
-            return None
-        if not data["turn"] or not data["source_revision"] or not valid_events(data):
-            return None
-    except (KeyError, ValueError, TypeError):
+        seen = set()
+        last = None
+        for turn in reasoning.entries(data):
+            if not isinstance(turn, dict) or turn["turn"] in seen or not turn["turn"]:
+                return None
+            if not isinstance(turn["turn"], str) or not turn["source_revision"]:
+                return None
+            seen.add(turn["turn"])
+            submitted = datetime.fromisoformat(turn["submitted"])
+            if not submitted.tzinfo or (last and submitted < last):
+                return None
+            last = submitted
+            excerpts = turn["excerpts"]
+            if not isinstance(excerpts, dict) or not excerpts.get("reasoning"):
+                return None
+            if not all(
+                isinstance(value, str) and 0 < len(value) <= LIMITS[key]
+                for key, value in excerpts.items()
+            ):
+                return None
+            if not valid_events(turn) or (history and not turn.get("events")):
+                return None
+        if "span" in data:
+            start, end = data["span"]
+            if not 0 <= start < end <= len(data["excerpts"]["reasoning"]):
+                return None
+        if "analysis" in data:
+            reasoning.observations(row, data)
+    except (KeyError, ValueError, TypeError, IndexError, AttributeError):
         return None
     return data
 
 
 def revision(data):
-    """Preparation can move the displayed span without changing the evidence."""
-    return fingerprint({k: v for k, v in data.items() if k != "span"})
+    """Worker offsets and classifications aren't new source evidence."""
+    return fingerprint(_source(data))
+
+
+def append(previous, raw, *, reconsider=False):
+    """A deliberate history update preserves prior approved turns. Replacements never do."""
+    data = raw.copy()
+    data.pop("checksum")
+    if reconsider:
+        data["reconsidered"] = True
+    if not previous.get("events"):
+        raise ValueError(
+            "This legacy selection has no speaker records. Replace it to start a history."
+        )
+    if previous["turn"] == data["turn"] and _entry(previous) == _entry(data):
+        return _seal(previous)
+    if any(t["turn"] == data["turn"] for t in reasoning.entries(previous)):
+        raise ValueError("This discussion is already recorded.")
+    if datetime.fromisoformat(previous["submitted"]) > datetime.fromisoformat(
+        data["submitted"]
+    ):
+        raise ValueError("Choose a newer discussion.")
+    history = [*previous.get("history", []), _entry(previous)]
+    if len(history) >= reasoning.MAX_TURNS:
+        raise ValueError(
+            f"This subject already holds {reasoning.MAX_TURNS} updates. Keep them or explicitly replace the context."
+        )
+    data["history"] = history
+    return _seal(data)
+
+
+def has(data, field):
+    return any(field in turn["excerpts"] for turn in reasoning.entries(data))
 
 
 def withdraw(data, action):
-    """Forgetting a question must never assert that the learner resolved it."""
-    data.pop("span", None)
-    excerpts = data["excerpts"].copy()
-    excerpts.pop("feedback", None)
-    if action != "forget_feedback":
-        excerpts.pop("question", None)
-    if "events" in data:
-        data["events"] = data["events"][:1]
-        data["source_revision"] = fingerprint(data["events"])
-    return _seal({**data, "resolved": action == "resolve", "excerpts": excerpts})
+    """Withdraw scoped fields from every retained turn, including tutor event IDs."""
+
+    def clean(turn):
+        fields = turn["excerpts"].copy()
+        fields.pop("feedback", None)
+        if action != "forget_feedback":
+            fields.pop("question", None)
+        turn = {**turn, "excerpts": fields}
+        if "events" in turn:
+            turn["events"] = turn["events"][:1]
+            turn["source_revision"] = fingerprint(turn["events"])
+        return turn
+
+    source = clean(_source(data))
+    if "history" in source:
+        source["history"] = [clean(turn) for turn in source["history"]]
+    return _seal({**source, "resolved": action == "resolve"})
 
 
 def _terms(text):
@@ -124,7 +193,7 @@ def checkpoint(row, raw):
         return None
     e = data["excerpts"]
     span = data.get("span") or focus(row["body"], data)
-    return {
+    result = {
         "source": row["ref"],
         "turn": data["turn"],
         "submitted": data["submitted"],
@@ -132,12 +201,35 @@ def checkpoint(row, raw):
         "policy": data.get("policy", "legacy-selection"),
         "corrected": bool(data.get("corrected")),
         "events": data.get("events", []),
-        "learner_explanation": e["reasoning"][slice(*span)],
-        "open_question": e.get("question"),
-        "tutor_feedback": e.get("feedback"),
+        "learner_explanation": None,
+        "open_question": None,
+        "tutor_feedback": None,
         "resolved": bool(data.get("resolved")),
         "prepared": "span" in data,
+        "turns": 1 + len(data.get("history", [])),
+        "has_feedback": has(data, "feedback"),
+        "has_question": has(data, "question"),
     }
+    records = reasoning.observations(row, data)
+    if records and (
+        data.get("history")
+        or any(
+            o["type"] in ("prior_belief", "hypothetical", "self_assessment")
+            or o["status"] in ("disputed", "superseded")
+            for o in records
+        )
+    ):
+        # Keep the original checkpoint's source metadata local. Only the
+        # active projection is shown for approval and used for teaching.
+        result.update(reasoning.lesson_fields(records))
+    else:
+        result.update(
+            reasoning.pending_explanation(
+                e["reasoning"][slice(*span)], data.get("reconsidered")
+            )
+        )
+        result.update(open_question=e.get("question"), tutor_feedback=e.get("feedback"))
+    return result
 
 
 @dataclass(frozen=True)
@@ -147,24 +239,29 @@ class Lesson:
     task: str
     checkpoint: dict | None
     concept: str
+    kind: str = "task"
 
     @classmethod
     def from_note(cls, note):
         if (
-            note["kind"] != "task"
+            note["kind"] not in SUBJECTS
+            or note["origin"] != "user"
             or not note["ref"].startswith("personal:")
             or note["status"] == "archived"
         ):
-            raise ValueError("Choose an available personal task.")
-        task = note["body"].strip()
+            raise ValueError("Choose a personal task, interest or note.")
+        task = note["body" if note["kind"] == "task" else "title"].strip()
         if not 0 < len(task) <= 500:
-            raise ValueError("Choose a short task of up to 500 characters.")
+            raise ValueError(
+                "Choose a short task or subject title of up to 500 characters."
+            )
         return cls(
             note["ref"],
             note["revision"],
             task,
             note.get("lesson"),
             task_concept(note),
+            note["kind"],
         )
 
     def _current(self, service):
@@ -184,7 +281,7 @@ class Lesson:
             )
         ):
             return current
-        raise ValueError("The task or its evidence changed. Review it again.")
+        raise ValueError("The subject or its evidence changed. Review it again.")
 
     def activate(self, service):
         """Only the explicit Start action can change the agenda."""
@@ -206,7 +303,15 @@ class Lesson:
     def material(self):
         result = {"lesson_task": self.task}
         if point := self.checkpoint:
-            for field in ("learner_explanation", "open_question", "tutor_feedback"):
+            for field in (
+                "learner_explanation",
+                "open_question",
+                "tutor_feedback",
+                "learner_analogy",
+                "learner_correction",
+                "self_assessment",
+                "conflicting_statements",
+            ):
                 if point.get(field):
                     result[field] = point[field]
             if point["resolved"]:
@@ -215,14 +320,19 @@ class Lesson:
 
     def preview(self):
         fields = self.material()
-        lines = ["Task · " + self.task]
+        lines = [self.kind.capitalize() + " · " + self.task]
         for key, label in (
+            ("learner_analogy", "Your earlier comparison"),
+            ("learner_correction", "Your revised view"),
             ("learner_explanation", "Your explanation"),
+            ("self_assessment", "Your self-assessment"),
             ("open_question", "You left open"),
             ("tutor_feedback", "Previous tutor"),
         ):
             if key in fields:
                 lines.append(label + " · " + fields[key])
+        if conflicts := fields.get("conflicting_statements"):
+            lines.extend("Unsettled · " + text for text in conflicts)
         if fields.get("learner_resolved_previous_question"):
             lines.append("You marked the previous question resolved.")
         return "\n\n".join(lines)
@@ -254,8 +364,27 @@ class Lesson:
             )
         elif "learner_explanation" in material:
             style += (
-                "Start from the learner's example in their own terms. Identify the useful "
-                "part and show exactly where the comparison stops working if relevant. "
+                "Start from the learner's example in their own terms. Verify the reasoning "
+                "before agreeing. State any missing condition before applying a rule. "
+            )
+        if "learner_analogy" in material:
+            style += (
+                "Use the comparison to illustrate the step. Preserve what works. "
+                "Mention a limit only if it actually changes the result here. "
+                "For numbers, show the starting values, the change to each and the checked result. "
+            )
+        if "learner_correction" in material:
+            style += (
+                "Check the revised view independently in one worked example. "
+                "Show the decisive step. Do not assume the former difficulty persists. "
+            )
+        if "self_assessment" in material:
+            style += "Treat the self-assessment only as a self-report, never a grade or diagnosis. "
+        if "conflicting_statements" in material:
+            style += (
+                "Test the conflicting statements on the same small example. "
+                "Use the same definitions for both. Do not invent a reconciliation or "
+                "assume which view the learner holds. "
             )
         if "open_question" in material:
             style += "Address their open question directly without asking them to repeat it. "
