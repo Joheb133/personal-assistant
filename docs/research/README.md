@@ -1,6 +1,6 @@
 # Architecture research · 28 December 2026
 
-**Follow-up evidence.** The [phase 4 report](pilot.md) covers the signed-in comparison, disposable runtime trials and speech measurements. The original source reviews below describe the assumptions and open questions before those trials.
+**Follow-up evidence.** The [phase 4 report](pilot.md) covers the signed-in comparison, disposable runtime trials and speech measurements. The [reset trials](reset-trials.md) test repeatability, missing evidence, refusal and interruption. The original source reviews below describe the assumptions and open questions before those trials.
 
 | Question | Finding and open test |
 | --- | --- |
