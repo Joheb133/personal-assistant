@@ -1526,6 +1526,78 @@ def test_active_timeout_alone_preserves_prior_draft_and_receipt(stage, event):
         assert result.status == "cancelled" and not result.answer
 
 
+@pytest.mark.parametrize("choice", ["cancel", "yes", "skip"])
+def test_review_cancellation_wins_over_the_post_review_deadline(choice):
+    deck = replace(SAVE, call_id="deck", arguments={**SAVE.arguments, "title": "Deck"})
+    f = Fixture(permission(SAVE), permission(deck))
+
+    def almost_out_of_time(stopped):
+        f.now = turn.start + 29.99
+
+    def delayed_scope():
+        f.now = turn.start + 30.01
+        return f.scope
+
+    def review(preview):
+        if preview.title == "Hull":
+            return Decision(preview.token, "yes")
+        f.active = delayed_scope
+        return Decision(preview.token, choice)
+
+    f.during = almost_out_of_time
+    turn = f.turn(batch(SAVE, deck, text=PRIVATE), review=review)
+    result = turn.run()
+    assert result.outcomes == ("verified",) and result.reviews == 2
+    assert len(f.effects) == len(f.requests) == 1
+    if choice == "cancel":
+        assert result.status == "cancelled" and not result.answer
+    else:
+        assert (result.status, result.reason) == ("limited", "timeout")
+        assert result.answer == PRIVATE
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        PilotError("cancelled"),
+        PilotError("revoked"),
+        AsyncCancelledError(),
+        FutureCancelledError(),
+    ],
+)
+@pytest.mark.parametrize("stage", ["read", "write", "provider"])
+def test_explicit_cancellation_after_timeout_keeps_only_local_outcomes(stage, fault):
+    deck = replace(SAVE, call_id="deck", arguments={**SAVE.arguments, "title": "Deck"})
+    f = Fixture(permission(SAVE, reuse="turn"), permission(deck), permission(SEARCH))
+
+    def cancel_after_timeout(stopped):
+        f.now = turn.start + 31
+        assert stopped()
+        raise fault
+
+    def during(stopped):
+        if len(f.effects) == 2:
+            cancel_after_timeout(stopped)
+
+    f.during = during
+    next_step = {
+        "read": batch(SEARCH),
+        "write": batch(deck),
+        "provider": cancel_after_timeout,
+    }
+    turn = f.turn(
+        batch(SAVE, text=PRIVATE),
+        next_step[stage],
+        review=lambda p: Decision(p.token, "yes"),
+    )
+    result = turn.run()
+    expected = ("verified", "unknown") if stage == "write" else ("verified",)
+    assert result.outcomes == expected and turn.broker.writes == 1
+    assert result.status == "cancelled" and not result.answer
+    assert not result.disclosed and not turn.partial and not turn.continuation
+    assert len(f.requests) == 2 and len(f.effects) == (1 if stage == "provider" else 2)
+
+
 def test_short_grant_expires_during_the_final_cancellation_check():
     f = Fixture(permission())
     f.grant = ClientGrant(

@@ -213,26 +213,52 @@ def flush(conn):
 
 # Common English request words alone cannot justify sending stored material.
 _RECALL_FRAMING = {
+    "again",
+    "am",
     "any",
+    "anything",
     "ask",
     "asked",
+    "been",
+    "before",
+    "being",
     "can",
+    "cannot",
     "could",
     "did",
     "discuss",
     "discussed",
     "do",
     "does",
+    "earlier",
+    "else",
     "ever",
     "find",
+    "got",
+    "has",
     "have",
+    "he",
+    "her",
+    "him",
+    "his",
     "how",
+    "its",
+    "knew",
+    "know",
+    "known",
+    "look",
+    "may",
     "mention",
     "mentioned",
+    "might",
+    "must",
+    "not",
     "note",
     "notes",
+    "other",
     "our",
     "please",
+    "previously",
     "recall",
     "regarding",
     "remind",
@@ -241,24 +267,56 @@ _RECALL_FRAMING = {
     "saved",
     "say",
     "search",
+    "shall",
+    "she",
+    "should",
     "show",
+    "speak",
+    "spoke",
+    "spoken",
+    "sure",
+    "talk",
+    "talked",
     "tell",
+    "their",
+    "them",
+    "there",
+    "these",
+    "they",
+    "those",
+    "told",
+    "up",
+    "us",
     "we",
     "were",
     "when",
     "which",
     "who",
     "why",
+    "will",
     "would",
     "write",
+    "written",
     "wrote",
     "you",
     "your",
 }
+_APOSTROPHES = str.maketrans("’‘ʼ＇", "''''")
 
 
 def _terms(query, *, subject_only=False):
-    words = list(dict.fromkeys(re.findall(r"\w+", query.lower())))[:48]
+    query = query.lower()
+    if subject_only:
+        # Match both sides of standalone recall the same way. Keep names like
+        # O'Reilly whole and never turn a possessive or contraction into a hit.
+        query = query.translate(_APOSTROPHES)
+        query = re.sub(r"\b(?:can|won|shan|ain)'t(?:'ve)?\b", " ", query)
+        query = re.sub(r"(?<=\w)(?:n't|'(?:d|ll|m|re|s|ve))\b", "", query)
+        query = re.sub(r"\b(?:last\s+time|so\s+far)\b", " ", query)
+        tokens = re.findall(r"\w+(?:'\w+)*", query)
+    else:
+        tokens = re.findall(r"\w+", query)
+    words = list(dict.fromkeys(tokens))[:48]
     stop = {
         "a",
         "an",

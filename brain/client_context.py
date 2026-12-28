@@ -177,7 +177,7 @@ def _recall(eligible, prompt, source_ref):
         if source_ref is not None:
             if source_ref == entry.source.ref:
                 hits.append((1, entry))
-        elif score := len(terms.intersection(_terms(entry.text))):
+        elif score := len(terms.intersection(_terms(entry.text, subject_only=True))):
             hits.append((score, entry))
     hits.sort(
         key=lambda hit: (hit[1].kind == "correction", hit[0], hit[1].at),
@@ -268,6 +268,8 @@ def select_context(
         if len(matches) > 1:
             return Clarification("Which activity should we resume?", tuple(matches))
         scope, checkpoint, eligible = next(iter(matches.values()))
+        # A unique return point identifies the source even for "carry on".
+        source_ref = checkpoint.source.ref
         ranked.append((checkpoint, "return point"))
     elif task_ref is not None and task_ref != scope.task:
         return Selection(scope, digest, ())
