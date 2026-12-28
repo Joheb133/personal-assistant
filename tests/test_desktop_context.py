@@ -369,6 +369,33 @@ def test_player_answers_cannot_be_submitted_as_independent_tasks(
     assert app.commands == [("pause", "music")]
 
 
+@pytest.mark.parametrize("route", ["side", "think", "pair", "review", "research"])
+@pytest.mark.parametrize("replace", [False, True])
+def test_task_buttons_reject_dictated_choices_after_the_prompt_is_gone(
+    app, monkeypatch, route, replace
+):
+    ui = app.ui
+    assert app.ask("Pause the music") == "Which player?"
+    tag = ui.listener.stop = Event()
+    ui.mode.current(0)
+    ui.voice_event(tag, "onset", "")
+    ui.voice_event(tag, "voice", "Second.")
+    assert ui.dictated == "Second." and ui.dictated_review is ui.actions.players
+    if replace:
+        ref = _deletion(app)
+    else:
+        ui.discard_proposals()
+    begin = Mock(side_effect=AssertionError)
+    monkeypatch.setattr(ui.coordinator, "begin", begin)
+    monkeypatch.setattr(live.research, "available", lambda: True)
+    ui.task(route)
+    assert "Cancelled" in ui.status.get() and not ui.current_review()
+    assert not begin.called and not app.calls and not ui.lookup_window
+    assert app.commands == [("pause", "music")]
+    if replace:
+        assert ui.service.read_memory(ref)["body"].strip() == "Keep this"
+
+
 def test_speech_toggle_and_only_reviewed_lookup_can_be_approved(app, monkeypatch):
     ui = app.ui
     monkeypatch.setattr(ui.speaker, "feed", Mock())

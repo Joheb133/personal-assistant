@@ -853,13 +853,16 @@ class Client:
         # A task is a different submission even if validation fails. It can
         # neither answer a preview nor turn a local decision into a new topic.
         review = self.current_review()
+        # A player choice in the editor can outlive the prompt it answered.
+        # Explicit queries (for example a reviewed lookup) have their own source.
+        origin = self.dictated_review if query is None and self.dictated else None
         self.discard_proposals()
         coord = self.coordinator
         coord.listening = False
         if query is None:
             query = self.editor.get("1.0", "end").strip()
         if action in ("side", "think", "research", "pair", "review"):
-            if _is_review_answer(query, review):
+            if _is_review_answer(query, review, origin):
                 self.status.set("Cancelled. Enter a question to start a task.")
                 return
             if help_request(query):
