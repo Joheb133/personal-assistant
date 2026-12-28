@@ -38,6 +38,8 @@ Windows already hosts the user's games, headset and everyday applications. Chang
 
 Avoid global keyboard simulation and whole-system recording as fallbacks. For a new player, establish source identity, isolation, stopping behaviour and observable results before advertising support. Revisit a port if a concrete workflow benefits enough to justify maintaining another adapter.
 
+**On-demand memory.** The [access review](research/computer-access.md#windows-diagnostics-and-cli) identified psutil as a candidate. For the [standalone Windows read](specifications/desktop.md#sample-windows-memory-once), use a lazy system API binding. [Tool Help entries](https://learn.microsoft.com/en-us/windows/win32/api/tlhelp32/ns-tlhelp32-processentry32w) supply executable names without a path lookup. [Memory counters](https://learn.microsoft.com/en-us/windows/win32/api/psapi/nf-psapi-getprocessmemoryinfo) and [creation times](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes) accept limited query access. This keeps handles short-lived and avoids a new dependency. We must maintain the structure layouts and test native behaviour separately. Reconsider psutil if a controlled comparison shows better coverage or portability under the same access and cancellation limits.
+
 ## 7. Make routine verification independent of the user
 
 Exercise real application paths with disposable users, deterministic scenarios and recorded replies. Use one local speech worker to limit contention. Keep optional model actors and reviewers separate from the assistant's private state. Verify side effects and reference facts in code wherever possible.
