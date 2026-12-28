@@ -14,6 +14,8 @@ If the keys are taken, use the panel buttons or assign shortcuts at `chrome://ex
 
 ## Talking while watching
 
+Ask “What can you do right now?” for examples on this source. “List capabilities” includes the controls available here and a first step for anything missing. For example, “Bookmark this part” saves a place and makes **Jump** available. A closed microphone still lets you type.
+
 Choose **Hey Jarvis** for a course. Say the wake phrase, wait for the player to pause and the listening indicator to appear, then ask. **Hands-free** also lets you interrupt a reply by speaking. Use headphones. Nearby people, speakers or the video can trigger the open mic and create discussion excerpts. **Interrupt** disarms it while leaving the course attached. **Stop** ends the invitation. Voice mode never grants access to a new tab.
 
 **Review speech before sending** pauses the microphone after recognition and shows an editable draft. **Send** submits it once. **Discard** clears it. Moving to a different moment discards a pending correction. Re-enable the mic when ready. With review off, recognized questions go straight to discussion and the temporary “I heard” line clears after eight seconds.

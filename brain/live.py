@@ -112,8 +112,10 @@ class Client:
         self.conversation = Conversation(service)
         self.context = DesktopContext(self)
         self.capture_frames = True
+        self.mic_mode = "off"
         self.actions = client_actions.new_dispatcher(
             service,
+            session=self,
             handlers={
                 "screen": self.context.handle,
                 "media_control": self.context.media_handler(self.session.turn),
@@ -145,6 +147,7 @@ class Client:
         self.frame_ids = []
         self.choices = []
         practice = os.getenv("AI_TEACHER_PRACTICE") == "1"
+        self.practice = practice
         root.title(
             "Practice · Temporary vault"
             if practice
@@ -998,7 +1001,8 @@ class Client:
         self.output.configure(state="disabled")
 
     def list_windows(self):
-        self.stop_screen()
+        if not self.prepare_capture():
+            return
         self.choices = [
             w
             for w in (
@@ -1019,10 +1023,15 @@ class Client:
         self.screen.set("Screen off")
         self.refresh_frames()
 
-    def snapshot(self, watch=False, *, window=None, options=None):
+    def prepare_capture(self):
         self.stop_screen()
-        if not self.context.enabled:
+        if not self.context.enabled or self.actions.unavailable_reason("screen"):
             self.status.set("Desktop capture is disabled in this session.")
+            return False
+        return True
+
+    def snapshot(self, watch=False, *, window=None, options=None):
+        if not self.prepare_capture():
             return False
         if window is None:
             if self.picker.current() < 0:
@@ -1135,7 +1144,12 @@ class Client:
             self.screen.set("Screen off")
 
     def toggle_speech(self):
-        self.actions.read_aloud = self.speak.get()
+        self.actions.cancel_pending()
+        result = self.actions.execute("read_aloud", {"enabled": self.speak.get()})
+        if result.status != "done":
+            self.speak.set(self.actions.read_aloud)
+            self.status.set(result.text)
+            return
         if self.speak.get():
             self.speaker.warm()
         else:
@@ -1144,6 +1158,7 @@ class Client:
     def change_mode(self, event=None):
         self.mic_activity = time.monotonic()
         mode = ("off", "wake", "chat", "conversation")[self.mode.current()]
+        self.mic_mode = mode
         if mode == "off":
             self.meter["value"] = 0
             self.mic_name.set("")
@@ -1168,7 +1183,7 @@ class Client:
         self.stop()
 
     def discard_proposals(self):
-        self.actions.pending = self.actions.players = None
+        self.actions.cancel_pending()
         if self.lookup_window and self.lookup_window.winfo_exists():
             self.lookup_window.destroy()
         self.context.cancel_review()
@@ -1340,7 +1355,7 @@ class Client:
                 self.send("Discuss", spoken=text)
 
     def manual_action(self, name, **args):
-        self.actions.pending = None
+        self.actions.cancel_pending()
         self.write("", clear=True)
         client_actions.run_action(self, (name, args, False), manual=True)
 
@@ -1473,7 +1488,7 @@ class Client:
         if not self.session.accept(note):
             return
         if action in ("Save", "Find"):
-            self.actions.pending = None
+            self.actions.cancel_pending()
             self.action_text = text
             self.write("", clear=True)
             if action == "Save":
@@ -1534,7 +1549,9 @@ class Client:
         )
         self.status.set(f"{action} · {label}")
         include_notes = self.add_memories.get()
-        configured = client_actions.model_turn(chat, plan, image, include_notes)
+        configured = client_actions.model_turn(
+            chat, plan, image, include_notes, self.actions
+        )
         source = respond(
             note,
             self.service,

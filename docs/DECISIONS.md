@@ -86,6 +86,8 @@ Keep retrieval, voice, learning and the Markdown store through the comparison. R
 
 Keep the current delivery paths enabled. The text pilot needed 29 model requests for ten answers and took a median 4.47 seconds to finish. The paired speech check used fixed replies. It leaves live conversational timing open. Before a wider rollout, verify first useful audio under actual inference, repeated outcomes and failures under withdrawn permissions. Keep routine local controls and direct answers cheap.
 
+**Standalone permission boundary.** Use a separate, opt-in [adapter contract](specifications/permissions.md#standalone-adapter-contract) with an independently checked live scope. The pilot's source-wide grants and evaluation copies are useful for scoring disposable trials. They cannot establish the destination, exact target or approved fields for an everyday turn. Start with exact inputs and a single disclosure by default. This limits exploration and can end a multi-step exchange early. Broaden a constraint only when the adapter can verify its scope and reject substitutions at use.
+
 ## Maintaining the record
 
 When a choice changes, add the reason, alternatives considered, evidence and consequences. Mark the earlier entry as superseded and link to its replacement. Keep experimental results and open checks in [status](STATUS.md). Record a proposal as tentative until it has actually been adopted.

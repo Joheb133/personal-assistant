@@ -1,159 +1,41 @@
-"""Application authority for the opt-in v4 trial. No provider or device imports."""
+"""Turn-local authority for the pilot and opt-in standalone adapters."""
 
 import json
+from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import InitVar, dataclass, field
 from datetime import date
 from hashlib import sha256
+from math import isfinite
+from threading import Lock
 from time import monotonic
-from typing import Annotated
+from typing import Literal, Protocol
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import ValidationError
 
-from .agent_types import Call, PilotError
-from .capabilities import CAPABILITIES, MEMORY, TEACHING
+from .agent_records import _text
+from .agent_types import Call, PilotError, Provider
+from .inventory import CAPABILITIES, MCP_SCOPE, TOOLS, choices, inventory
+from .operations import Capability, Tool
 
-
-class Arguments(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
-
-
-class Search(Arguments):
-    query: Annotated[str, Field(min_length=1, max_length=180)]
-
-
-class Read(Arguments):
-    ref: Annotated[str, Field(min_length=1, max_length=128)]
-
-
-class Recent(Arguments):
-    limit: Annotated[int, Field(ge=1, le=5)]
-
-
-class Processes(Arguments):
-    limit: Annotated[int, Field(ge=1, le=8)]
-
-
-class Record(Arguments):
-    title: Annotated[str, Field(min_length=1, max_length=120)]
-    body: Annotated[str, Field(min_length=1, max_length=1000)]
-    due: Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}$")]
-
-
-@dataclass(frozen=True)
-class Tool:
-    name: str
-    description: str
-    inputs: type[Arguments]
-    source: str
-    operation: str | None = None
-    review: bool = False
-    version: int = 1
-
-    def schema(self):
-        parameters = self.inputs.model_json_schema()
-        parameters.setdefault("required", [])
-        return {
-            "type": "function",
-            "name": self.name,
-            "description": self.description,
-            "parameters": parameters,
-            "strict": True,
-        }
-
-
-# Only explicitly reviewed projections are visible. Never auto-export a service.
-TOOLS = {
-    tool.name: tool
-    for tool in (
-        Tool(
-            "search",
-            "Search shared notes and project ideas by a short keyword or phrase.",
-            Search,
-            "notes",
-            "recall",
-        ),
-        Tool(
-            "read",
-            "Open one note using a reference returned by search or recent.",
-            Read,
-            "notes",
-            "read_memory",
-        ),
-        Tool(
-            "recent",
-            "Find recent shared learning and personal notes, with dates and excerpts.",
-            Recent,
-            "notes",
-            "recent_activities",
-        ),
-        Tool(
-            "processes",
-            "Inspect current system memory and largest process working sets in bytes.",
-            Processes,
-            "system",
-        ),
-        Tool(
-            "installed",
-            "List installed game titles. Installation alone cannot establish session length.",
-            Arguments,
-            "library",
-        ),
-        Tool(
-            "save_record",
-            "Propose a new assistant-authored task with full content and a YYYY-MM-DD due date, only on an explicit request to save or schedule. Requires separate approval.",
-            Record,
-            "tasks",
-            "capture_memory",
-            True,
-        ),
-    )
-}
-
-# No authority can be inferred from being in this inventory.
-MCP_SCOPE = {
-    "evidence": {
-        "recall",
-        "read_memory",
-        "recent_activities",
-        "read_note",
-        "search_vault",
-    },
-    "view requiring review": {
-        "get_learner_context",
-        "get_study_agenda",
-        "get_briefing",
-        "suggest_experiment",
-        "suggest_connections",
-    },
-    "change": {
-        "capture_memory",
-        "revise_memory",
-        "weekly_action",
-        "update_question",
-        "start_learning",
-        "record_feedback",
-        "upsert_concept",
-        "upsert_source",
-        "record_review",
-        "log_session",
-    },
-    "maintenance": {"reindex_vault", "reindex_memories"},
-    "handoff only": {"return_study_answer"},
-}
-
-
-def inventory():
-    """Join the existing registry to reviewed standalone projections by service ID."""
-    names = set(CAPABILITIES) | set(MEMORY) | set(TEACHING) | {"return_study_answer"}
-    for name in sorted(names):
-        yield {
-            "id": name,
-            "application": CAPABILITIES.get(name),
-            "mcp": next((k for k, v in MCP_SCOPE.items() if name in v), None),
-            "projections": tuple(t for t in TOOLS.values() if t.operation == name),
-        }
+__all__ = [
+    "MCP_SCOPE",
+    "TOOLS",
+    "Adapter",
+    "Broker",
+    "ClientBroker",
+    "ClientGrant",
+    "ClientProvider",
+    "Decision",
+    "Grant",
+    "Outcome",
+    "Permission",
+    "Preview",
+    "Scope",
+    "compact",
+    "inventory",
+]
 
 
 def compact(data):
@@ -179,29 +61,47 @@ class Grant:
 @dataclass(frozen=True)
 class Preview:
     tool: str
-    title: str
-    body: str
+    title: str = field(repr=False)
+    body: str = field(repr=False)
     due: str
     recipient: str
     revision: str
-    token: str
+    token: str = field(repr=False)
     expires: float
+    object_id: str = ""
+    operation: str = ""
 
 
 @dataclass(frozen=True)
 class Decision:
-    token: str
+    token: str = field(repr=False)
     choice: str
 
 
 @dataclass(frozen=True)
 class Outcome:
     status: str
-    result: dict
+    result: dict = field(repr=False)
+
+    def output(self):
+        return compact({"status": self.status, "evidence": self.result})
+
+
+def _arguments(tool, arguments):
+    args = tool.inputs.model_validate(arguments).model_dump()
+    if tool.review:
+        date.fromisoformat(args["due"])
+    return args
+
+
+def _digest(data):
+    return sha256(compact(data).encode()).hexdigest()
 
 
 class Broker:
-    """One submitted turn, bound to an immutable scope and a trusted source handle."""
+    """The frozen disposable pilot. A client name cannot opt into another route."""
+
+    pilot = True
 
     def __init__(
         self,
@@ -228,7 +128,7 @@ class Broker:
 
     def valid(self):
         g = self.grant
-        if self._revoked or not g or g.client != "pilot":
+        if self._revoked or type(g) is not Grant or g.client != "pilot":
             return False
         if (
             self.current() != g
@@ -242,6 +142,9 @@ class Broker:
     def revoke(self):
         self._revoked = True
         self._refs.clear()
+
+    def valid_for(self, provider):
+        return self.valid()
 
     def allows(self, tool, *, local=False):
         g = self.grant
@@ -258,22 +161,27 @@ class Broker:
         return tool.source in g.observe and (local or tool.source in g.disclose)
 
     def catalogue(self):
-        return tuple(t.schema() for t in TOOLS.values() if self.allows(t))
+        return tuple(t.schema() for t, _ in self._choices())
+
+    def _choices(self, full=False):
+        return choices("pilot", self._reason, full=full)
+
+    def _reason(self, tool):
+        return "" if self.allows(tool) else "Unavailable for this turn"
 
     def help(self, full=False):
-        return [
-            (t.name, t.description if self.allows(t) else "Unavailable for this turn")
-            for t in TOOLS.values()
-            if full or self.allows(t)
-        ]
+        return [(t.name, reason or t.description) for t, reason in self._choices(full)]
 
-    def _approve(self, args, stopped):
+    def _approve(self, args, stopped, *, scope=None, operation=""):
         start = self.clock()
+        target = scope or self.grant
         preview = Preview(
             "save_record",
             **args,
-            recipient=self.grant.recipient,
-            revision=self.grant.revision,
+            recipient=target.recipient,
+            revision=target.revision,
+            object_id=scope.object_id if scope else "",
+            operation=operation,
             token=uuid4().hex,
             expires=min(start + 60, self.grant.expires),
         )
@@ -289,7 +197,7 @@ class Broker:
         if decision.choice == "cancel":
             self.revoke()
             raise PilotError("cancelled")
-        return decision.choice == "yes"
+        return preview if decision.choice == "yes" else None
 
     def dispatch(self, call: Call, stopped, *, local=False):
         tool = TOOLS.get(call.name)
@@ -298,27 +206,23 @@ class Broker:
         if not tool or not self.allows(tool, local=local):
             return Outcome("denied", {})
         try:
-            args = tool.inputs.model_validate(call.arguments).model_dump()
-            if tool.review:
-                date.fromisoformat(args["due"])
+            args = _arguments(tool, call.arguments)
         except (ValidationError, ValueError):
             return Outcome("invalid", {})
         if tool.name == "read" and args["ref"] not in self._refs:
             return Outcome("denied", {})
         # Include the target revision and original turn, never a provider-chosen retry ID.
-        key = sha256(
-            compact(
-                [
-                    self.turn_id,
-                    self.grant.owner,
-                    self.grant.task,
-                    self.grant.revision,
-                    tool.name,
-                    tool.version,
-                    args,
-                ]
-            ).encode()
-        ).hexdigest()
+        key = _digest(
+            [
+                self.turn_id,
+                self.grant.owner,
+                self.grant.task,
+                self.grant.revision,
+                tool.name,
+                tool.version,
+                args,
+            ]
+        )
         if key in self._seen:
             return Outcome("duplicate", {})
         self._seen.add(key)
@@ -349,3 +253,521 @@ class Broker:
                 row["ref"] for row in data.get("results", ()) if "ref" in row
             )
         return Outcome("verified" if tool.review else "ok", data)
+
+
+# Pair a registered client action with a reviewed argument/result shape. Neither
+# the dispatcher nor the fixture handler is a standalone implementation.
+_ROUTES = {
+    (action.id, tool.id): (action, tool)
+    for tool in (TOOLS[name] for name in ("search", "recent", "read", "save_record"))
+    for action in (CAPABILITIES[tool.operation],)
+}
+
+
+@dataclass(frozen=True, kw_only=True, repr=False)
+class Scope:
+    """Independently reported live binding. Rotate activation on every transition."""
+
+    client: str
+    mode: str
+    owner: str
+    recipient: str
+    task: str
+    submission: str
+    object_id: str
+    revision: str
+    activation: str
+    available: frozenset[str] = frozenset()
+
+    def supported(self):
+        return (
+            self.client in ("desktop", "study")
+            and self.mode == "standalone"
+            and type(self.available) is frozenset
+            and all(
+                type(v) is str and v.strip()
+                for v in (
+                    self.owner,
+                    self.recipient,
+                    self.task,
+                    self.submission,
+                    self.object_id,
+                    self.revision,
+                    self.activation,
+                )
+            )
+        )
+
+
+class ClientProvider(Provider, Protocol):
+    @property
+    def recipient(self) -> str:
+        """Live destination, including the account. Poll stopped before sending."""
+        ...
+
+
+class Adapter(Protocol):
+    """Trusted, first-party interface. There is deliberately no default adapter."""
+
+    def active(self) -> Scope | None:
+        """Return None on lock, pause, withdrawal or failed source validation."""
+        ...
+
+    def invoke(
+        self,
+        scope: Scope,
+        action: Capability,
+        projection: Tool,
+        args: dict,
+        fields: frozenset[str],
+        stopped: Callable[[], bool],
+    ) -> dict:
+        """Check the target at use, bound the lookup and verify any write locally."""
+        ...
+
+
+_SUMMARY = {"ref", "kind", "title", "date", "origin", "excerpt", "position_seconds"}
+
+
+def _permitted_fields(tool):
+    if tool.name in ("search", "recent"):
+        return {"results." + name for name in _SUMMARY}
+    if tool.review:
+        return {"status", "due"}  # The storage receipt stays local.
+    return set(tool.result_fields)
+
+
+@dataclass(frozen=True, kw_only=True)
+class Permission:
+    """One exact normalised input. Only its fingerprint survives construction."""
+
+    operation: str
+    projection: str
+    arguments: InitVar[dict]
+    observe: frozenset[str] = frozenset()
+    disclose: frozenset[str] = frozenset()
+    retain: bool = False
+    act: bool = False
+    reuse: Literal["once", "turn"] = "once"
+    fingerprint: str = field(init=False, repr=False)
+
+    def __post_init__(self, arguments):
+        try:
+            _, tool = _ROUTES[self.operation, self.projection]
+            args = _arguments(tool, arguments)
+            fingerprint = _digest([self.operation, self.projection, args])
+        except (KeyError, TypeError, ValueError):
+            raise ValueError("Invalid operation or input") from None
+        if (
+            self.reuse not in ("once", "turn")
+            or type(self.observe) is not frozenset
+            or type(self.disclose) is not frozenset
+            or not (self.observe | self.disclose) <= _permitted_fields(tool)
+            or (not tool.review and not self.disclose <= self.observe)
+        ):
+            raise ValueError("Invalid field or reuse rule")
+        object.__setattr__(self, "fingerprint", fingerprint)
+
+
+@dataclass(frozen=True, kw_only=True, eq=False)
+class ClientGrant:
+    """A trusted issuer supplies one instance per submission, outside model input."""
+
+    scope: Scope
+    expires: float
+    permissions: tuple[Permission, ...] = ()
+    prompt: InitVar[str | None] = None
+    prompt_digest: str | None = field(init=False, repr=False)
+    _claim: Lock = field(default_factory=Lock, init=False, repr=False)
+
+    def __post_init__(self, prompt):
+        digest = _digest(prompt) if type(prompt) is str and prompt.strip() else None
+        object.__setattr__(self, "prompt_digest", digest)
+
+    def claim(self):
+        return (
+            type(self.scope) is Scope
+            and self.scope.supported()
+            and type(self.expires) in (float, int)
+            and isfinite(self.expires)
+            and type(self.permissions) is tuple
+            and all(type(p) is Permission for p in self.permissions)
+            and len({p.fingerprint for p in self.permissions}) == len(self.permissions)
+            and self._claim.acquire(blocking=False)
+        )
+
+
+def _scalar(name, value):
+    if name == "position_seconds":
+        if type(value) not in (int, float) or not 0 <= value <= 1e9:
+            raise ValueError
+    elif (
+        type(value) is not str
+        or len(value)
+        > {
+            "ref": 128,
+            "kind": 32,
+            "title": 70,
+            "date": 10,
+            "origin": 16,
+            "excerpt": 180,
+            "body": 600,
+            "due": 10,
+            "status": 16,
+        }[name]
+    ):
+        raise ValueError
+    if name in {"body", "excerpt", "title"}:
+        return _text(value, len(value))
+    return value
+
+
+def _call_item(call):
+    return {
+        "type": "function_call",
+        "call_id": call.call_id,
+        "name": call.name,
+        "arguments": compact(call.arguments),
+    }
+
+
+def _current_grant(current):
+    try:
+        return current()
+    except Exception:  # noqa: BLE001 - never expose local grant diagnostics
+        return None
+
+
+class ClientBroker(Broker):
+    """Opt-in, one activation, one source object and one provider destination."""
+
+    pilot = False
+
+    def __init__(
+        self,
+        sources: Adapter,
+        current: Callable[[], ClientGrant | None],
+        *,
+        provider: ClientProvider | None = None,
+        review=None,
+        clock=monotonic,
+    ):
+        super().__init__(
+            sources, lambda: _current_grant(current), review=review, clock=clock
+        )
+        self._provider = provider
+        self._reviewer = review
+        self._busy = Lock()
+        self._clear_turn = None
+        self._refs = {}
+        self._pending = deque()
+        self._replay = []
+        self._outputs = []
+        self._delivered = -1
+        self._sent_once = False
+        g = self.grant
+        if type(g) is not ClientGrant or not g.claim():
+            self.revoke()
+        else:
+            self.valid()
+
+    def attach(self, clear_turn: Callable[[], None]):
+        """One consumer. Drop queued data even while a provider or review blocks."""
+        if self._clear_turn is not None:
+            raise PilotError("used_turn")
+        if self._revoked:
+            clear_turn()
+        else:
+            self._clear_turn = clear_turn
+
+    def revoke(self):
+        super().revoke()
+        self._pending.clear()
+        self._replay.clear()
+        self._outputs.clear()
+        self._seen.clear()
+        clear, self._clear_turn = self._clear_turn, None
+        if clear:
+            clear()
+
+    def valid(self):
+        if self._revoked:
+            return False
+        g = self.grant
+        try:
+            valid = (
+                self.current() is g
+                and self.review is self._reviewer
+                and self._sources.active() == g.scope
+                and (
+                    self._provider is None
+                    or self._provider.recipient == g.scope.recipient
+                )
+                and self.clock() < g.expires
+                and not self._revoked
+            )
+        except Exception:  # noqa: BLE001 - never expose source or account diagnostics
+            valid = False
+        if not valid:
+            self.revoke()
+        return valid
+
+    def valid_for(self, provider):
+        if provider is not self._provider:
+            self.revoke()
+            return False
+        return (
+            self.valid()
+            and provider is not None
+            and self.grant.prompt_digest is not None
+        )
+
+    def _choices(self, full=False):
+        if not self.valid():
+            return
+        for action, tool in _ROUTES.values():
+            if self.grant.scope.client in action.clients:
+                reason = self._reason(tool)
+                if full or not reason:
+                    yield tool, reason
+
+    def _permissions(self, tool, local):
+        if not (self.valid() if local else self.valid_for(self._provider)):
+            return
+        scope = self.grant.scope
+        for p in self.grant.permissions:
+            action, projection = _ROUTES[p.operation, p.projection]
+            if (
+                tool is not projection
+                or scope.client not in action.clients
+                or action.id not in scope.available
+            ):
+                continue
+            if tool.review:
+                if (
+                    not local
+                    and p.retain is True
+                    and p.act is True
+                    and callable(self.review)
+                    and "status" in p.disclose
+                ):
+                    yield p
+            elif p.observe and (local or p.disclose):
+                yield p
+
+    def allows(self, tool, *, local=False):
+        return any(self._permissions(tool, local))
+
+    def _project(self, tool, args, data, fields, local):
+        # Never pass a source dictionary, nested metadata or a storage ID through.
+        if (
+            type(data) is not dict
+            or data.get("error")
+            or data.get("isError")
+            or (not tool.review and data.get("status", "ok") != "ok")
+        ):
+            raise ValueError
+        refs = {}
+
+        def row(item, names):
+            if type(item) is not dict:
+                raise ValueError
+            result = {k: _scalar(k, item[k]) for k in names if k in item}
+            if "ref" in result:
+                ref = result["ref"]
+                if not ref.strip() or ref != ref.strip():
+                    raise ValueError
+                token = uuid4().hex
+                refs[local, token] = ref
+                result["ref"] = token
+            return result
+
+        if tool.name in ("search", "recent"):
+            rows = data["results"]
+            if type(rows) is not list or len(rows) > args.get("limit", 3):
+                raise ValueError
+            names = {name.removeprefix("results.") for name in fields}
+            result = {"results": [row(item, names) for item in rows]}
+        else:
+            if tool.name == "read" and data.get("ref") != args["ref"]:
+                raise ValueError
+            if tool.review and (
+                data.get("status") != "verified"
+                or data.get("due") != args["due"]
+                or not _scalar("ref", data["ref"]).strip()
+            ):
+                raise ValueError
+            result = row(data, fields)
+        compact(result).encode()
+        self._refs.update(refs)
+        return result
+
+    def _interrupted(self, stopped):
+        if stopped() or not self.valid():
+            self.revoke()
+            return True
+        return False
+
+    def _check(self, stopped):
+        if self._interrupted(stopped):
+            raise PilotError("cancelled")
+
+    def check_calls(self, reply):
+        # Refuse a hidden name or mismatched replay before any effect in a batch.
+        if self._sent_once:
+            raise PilotError("disclosure_limit")
+        if self._pending or self._delivered != len(self._outputs):
+            raise PilotError("turn_order")
+        offered = {t["name"] for t in self.catalogue()}
+        if any(type(c.name) is not str or c.name not in offered for c in reply.calls):
+            raise PilotError("denied")
+        try:
+            expected = tuple(_call_item(c) for c in reply.calls)
+            digests = tuple(_digest(item) for item in expected)
+        except (ValueError, TypeError, RecursionError):
+            raise PilotError("invalid_calls") from None
+        if reply.replay != expected:
+            raise PilotError("replay")
+        # Call.arguments and replay dictionaries are mutable even on a frozen Reply.
+        self._pending.extend(digests)
+        self._replay.extend(digests)
+
+    def dispatch(self, call: Call, stopped, *, local=False):
+        # No waiting behind a pending review or a slow adapter. Stop stays local.
+        if not self._busy.acquire(blocking=False):
+            return Outcome("denied", {})
+        try:
+            if not self.valid():
+                return Outcome("denied", {})
+            self._check(stopped)
+            replay = not local and self._delivered >= 0
+            if replay and (
+                not self._pending
+                or self._pending.popleft() != _digest(_call_item(call))
+            ):
+                raise PilotError("turn_order")
+            outcome, permission = self._dispatch(call, stopped, local)
+            self._check(stopped)
+            if replay:
+                output = {
+                    "type": "function_call_output",
+                    "call_id": call.call_id,
+                    "output": outcome.output(),
+                }
+                self._replay.append(_digest(output))
+                self._outputs.append(permission)
+            return outcome
+        except PilotError:
+            self.revoke()
+            raise
+        finally:
+            self._busy.release()
+
+    def _dispatch(self, call, stopped, local):
+        denied = Outcome("denied", {}), None
+        tool = TOOLS.get(call.name) if type(call.name) is str else None
+        if not tool or not self.allows(tool, local=local):
+            return denied
+        try:
+            args = _arguments(tool, call.arguments)
+        except (TypeError, ValueError):
+            return Outcome("invalid", {}), None
+        if tool.name == "read":
+            ref = self._refs.get((local, args["ref"]))
+            if ref is None:
+                return denied
+            args = {"ref": ref}
+        for p in self._permissions(tool, local):
+            if _digest([p.operation, p.projection, args]) == p.fingerprint:
+                break
+        else:
+            return denied
+        if p.fingerprint in self._seen:
+            return Outcome("duplicate", {}), None
+        self._seen.add(p.fingerprint)
+        scope = self.grant.scope
+        action, projection = _ROUTES[p.operation, p.projection]
+        fields = p.observe if local else p.disclose
+        if tool.review:
+            try:
+                preview = self._approve(args, stopped, scope=scope, operation=action.id)
+            except Exception:  # noqa: BLE001 - fail closed on review interruption
+                raise PilotError("cancelled") from None
+            if not preview:
+                return denied
+            args["operation_id"] = _digest(
+                [
+                    scope.client,
+                    scope.owner,
+                    scope.recipient,
+                    scope.task,
+                    scope.object_id,
+                    scope.revision,
+                    scope.submission,
+                    p.fingerprint,
+                ]
+            )
+        self._check(stopped)
+        if p not in self._permissions(tool, local) or (
+            tool.review and self.clock() >= preview.expires
+        ):
+            raise PilotError("cancelled")
+        if not tool.review:
+            self.reads.append(tool.name)
+        try:
+            data = self._sources.invoke(
+                scope,
+                action,
+                projection,
+                args.copy(),
+                fields,
+                lambda: self._interrupted(stopped),
+            )
+            self._check(stopped)
+            result = self._project(tool, args, data, fields, local)
+        except PilotError:
+            raise PilotError("cancelled") from None
+        except Exception:  # noqa: BLE001 - never disclose adapter diagnostics
+            return Outcome("unknown" if tool.review else "unavailable", {}), p
+        if tool.review:
+            self.writes += 1
+        return Outcome("verified" if tool.review else "ok", result), p
+
+    def before_send(self, provider, request):
+        """Revalidate the complete replay, including evidence from earlier rounds."""
+        if not self._busy.acquire(blocking=False):
+            raise PilotError("turn_order")
+        try:
+            self._reserve_send(provider, request)
+        finally:
+            self._busy.release()
+
+    def _reserve_send(self, provider, request):
+        if not self.valid_for(provider):
+            raise PilotError("revoked")
+        if self._pending or len(self._outputs) <= self._delivered:
+            raise PilotError("turn_order")
+        prompt, *replay = request.items
+        if (
+            set(prompt) != {"role", "content"}
+            or prompt["role"] != "user"
+            or _digest(prompt["content"]) != self.grant.prompt_digest
+            or request.tools != self.catalogue()
+        ):
+            raise PilotError("revoked")
+        # This adapter contract permits only the native call pairs. Never echo
+        # extra messages, opaque history or a changed result from another route.
+        if [_digest(item) for item in replay] != self._replay:
+            raise PilotError("replay")
+        if self._sent_once:
+            raise PilotError("disclosure_limit")
+        for p in self._outputs:
+            if p is None:
+                # Required replay would resend unapproved arguments.
+                raise PilotError("denied")
+            _, tool = _ROUTES[p.operation, p.projection]
+            if p not in self._permissions(tool, False):
+                raise PilotError("revoked")
+            if p.reuse == "once":
+                self._sent_once = True
+        self._delivered = len(self._outputs)

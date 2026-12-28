@@ -50,6 +50,20 @@ Preserve the [nine teaching operations](learning.md#5-existing-teaching-tool-con
 | Maintenance | `reindex_vault`, `reindex_memories` | Local maintenance workflow only. |
 | Reviewed handoff | `return_study_answer` | Only the supplied code and reviewed text. That handoff cannot perform recall, saves, exploration or other calls. |
 
+The [inventory](../../brain/inventory.py) registers the original methods with FastMCP and records effects separately from their wire descriptions. `suggest_connections` can record which items were shown. `suggest_experiment` can also create a linked note. A briefing can do either or consume a weekly offer. Even evidence lookups can perform service housekeeping such as recovering a teaching review, reconciling an index or removing a stale generated experiment. Listing options and previewing a suggestion must leave delivery history untouched.
+
+The [fixture broker](../../brain/agent_policy.py) uses the same client and grant checks for help and provider schemas. Only explicit disposable projections qualify. A registration confers no permission to invoke a service. Dispatch checks remain with the broker and the existing client and service boundaries.
+
+### Standalone adapter contract
+
+The opt-in [ClientBroker](../../brain/agent_policy.py) has [disposable examples](../../tests/test_agent_client_policy.py) only. No desktop, Study Along, model or storage adapter is installed by this path. The original pilot grant stays exclusive to the pilot. The restricted handoff cannot start a standalone turn.
+
+- A trusted client issues one `ClientGrant` per submission. Its monotonic expiry covers the whole exchange. A missing prompt allows local work only. The submitted words must match before every send. Prior history stays out until it can carry equivalent authority.
+- Independently report the live `Scope` through `Adapter.active()`. Bind the client, standalone mode, owner, recipient including account, task, submission, object, revision, activation and available versioned action IDs. Return no scope on lock, pause or invalid evidence. Rotate activation even if the same source or account returns. Withdraw the grant on cancellation. The bound provider must report its actual recipient and poll for cancellation before sending and during the stream.
+- Each `Permission` pairs a registered client action with one existing narrow shape for search, recent results, reading or a reviewed task. The adapter implements that pair directly. Validate the exact normalised arguments and grant only named fields, including individual result fields such as `results.title`. A read needs an independently authorised target and a reference issued for the same turn and audience. Local results cannot supply a provider reference.
+- Each input can run once. By default an approved result can travel in one continuation. Explicit `turn` reuse permits replay within the same valid exchange. Only canonical call and result pairs can continue. If a pair cannot be replayed safely, stop locally and preserve any still-valid partial answer. The client receives no evaluation copy of the evidence.
+- The adapter must check the bound object and cancellation again at use. A write requires retention, execution, disclosure of its status and one exact preview approval. Keep the original submission ID across reconciliation and use a new one for a new request. The adapter owns durable receipts and read-back. An uncertain effect ends the exchange without automatic retry.
+
 ### Execution boundaries
 
 - **First-party services** may run in the trusted application. A Python wrapper alone cannot contain third-party code. MCP is a transport. Before using a new local server, pin its identity, launch configuration and schema, review its privileges and project only allowed fields. Ignore server-supplied instructions, reject changes and treat an error result as failure. Never pass through provider credentials.

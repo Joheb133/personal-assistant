@@ -1,6 +1,7 @@
 import asyncio
 import json
 import sys
+from pathlib import Path
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
@@ -17,6 +18,10 @@ def test_stdio(tmp_path):
             args=["-m", "brain.mcp_server"],
             cwd=str(tmp_path),
             env={
+                # The interpreter can come from another worktree's environment.
+                "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
+                "AI_TEACHER_EMBEDDINGS": "off",
+                "AI_TEACHER_LEGACY_VAULTS": "{}",
                 "AI_TEACHER_VAULT_PATH": str(tmp_path / "vault"),
                 "AI_TEACHER_DB_PATH": str(tmp_path / "test.db"),
             },

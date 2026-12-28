@@ -1,0 +1,420 @@
+"""Cross-route contracts. Everything here uses local fixtures and inert models."""
+
+import asyncio
+import re
+import sys
+import time
+from contextlib import closing
+from dataclasses import replace
+from unittest.mock import Mock
+
+import pytest
+
+from brain import client_actions, coordinator, windows
+from brain.agent_policy import Broker, Grant
+from brain.agent_types import Call
+from brain.availability import STEPS
+from brain.capabilities import Dispatcher
+from brain.conversation import Plan
+from brain.course_host import Host
+from brain.intents import intent
+from brain.inventory import (
+    ACTIONS,
+    CONTROLS,
+    INVENTORY,
+    MCP,
+    MCP_SCOPE,
+    PILOT,
+    REVIEWABLE,
+    choices,
+)
+from brain.mcp_server import create_server
+from brain.memory import MemoryService
+from brain.plan_chat import PlanChat
+from brain.service import BrainService
+
+
+@pytest.fixture
+def library(tmp_path, monkeypatch):
+    monkeypatch.setenv("AI_TEACHER_EMBEDDINGS", "off")
+    with closing(
+        MemoryService(tmp_path / "vault", tmp_path / "fixture.db", {})
+    ) as service:
+        yield service
+
+
+def test_each_route_has_an_explicit_contract():
+    assert len({spec.id for spec in INVENTORY}) == len(INVENTORY)
+    for spec in INVENTORY:
+        assert spec.id.endswith(".v1")
+        assert spec.purpose and spec.scope and spec.effect and spec.verify
+        assert spec.approval and spec.cancel and spec.clients
+        assert spec.inputs.model_json_schema()["type"] == "object"
+        assert spec.result and spec.result_fields
+    assert len(ACTIONS) == 16
+    assert REVIEWABLE == {
+        "capture_memory",
+        "recall",
+        "get_briefing",
+        "recent_activities",
+        "suggest_experiment",
+        "speech_speed",
+    }
+    assert not any(item.proposal for item in CONTROLS)
+    for client in ("desktop", "study", "mcp", "pilot"):
+        names = [spec.name for spec, _ in choices(client, lambda _: "")]
+        assert len(names) == len(set(names))
+    assert [s.name for s, _ in choices("handoff", lambda _: "")] == [
+        "return_study_answer"
+    ]
+    assert not list(choices("unknown", lambda _: ""))
+
+
+def test_mcp_keeps_service_signatures_and_distinguishes_effects(library):
+    teacher = BrainService(library.root, library.db_path)
+    server = create_server(teacher, library)
+    tools = asyncio.run(server.list_tools())
+    assert len(tools) == len(MCP) == 23
+    for spec, registered in zip(MCP, tools, strict=True):
+        assert registered.name == spec.name
+        assert registered.description.strip() == spec.function.__doc__.strip()
+        inputs = spec.inputs.model_json_schema()
+        registered_inputs = registered.inputSchema.copy()
+        # FastMCP gives its argument model a generated title.
+        del inputs["title"], registered_inputs["title"]
+        assert inputs == registered_inputs
+    assert MCP_SCOPE["handoff only"] == {"return_study_answer"}
+    assert MCP_SCOPE["maintenance"] == {"reindex_vault", "reindex_memories"}
+    assert MCP_SCOPE["evidence"] == {
+        "recall",
+        "read_memory",
+        "recent_activities",
+        "read_note",
+        "search_vault",
+    }
+    for spec in MCP:
+        if spec.name in {"get_briefing", "suggest_experiment", "suggest_connections"}:
+            assert spec.category == "view requiring review"
+            assert "shown" in spec.effect
+        if spec.category != "evidence" and spec.name != "capture_memory":
+            assert not any(t.operation == spec.name for t in PILOT)
+    # Listing signatures must not call even a personalised view.
+    assert not library.catalog.exists() and not library.root.exists()
+
+
+def test_discovery_and_previews_leave_delivery_history_alone(library):
+    library.capture_memory("John Searle and the Chinese Room", kind="discussion")
+    library.capture_memory("Make a puzzle game prototype", kind="idea")
+    before = library.preferences()
+    d = Dispatcher(library, available={"model": lambda: True})
+    assert "mark offers as shown" in d.describe(True)
+    assert d.catalogue()
+    preview = d.propose('{"name":"get_briefing","args":{}}', "brief me")
+    assert preview.status == "pending" and "mark offers as shown" in preview.text
+    assert d.dispatch("Cancel").status == "cancelled"
+    preview = d.propose(
+        '{"name":"suggest_experiment","args":{"context":"John Searle"}}',
+        "Suggest an experiment about John Searle",
+    )
+    assert "save a linked experiment" in preview.text
+    assert library.preferences() == before
+    result = d.dispatch("Yes")
+    assert result.status == "done"
+    assert result.data["suggestion_id"] == library.preferences()["shown"][-1]["id"]
+
+
+@pytest.mark.parametrize("client", ["study", "desktop", "mcp", "handoff", "pilot"])
+@pytest.mark.parametrize(
+    "sources",
+    [frozenset(), frozenset({"notes"}), frozenset({"library", "system", "tasks"})],
+)
+def test_only_fixture_tools_can_be_offered_by_the_broker(client, sources):
+    class Fixture:
+        @staticmethod
+        def valid():
+            return True
+
+    grant = Grant(
+        "owner",
+        "model",
+        "lesson",
+        "v1",
+        expires=100,
+        client=client,
+        observe=sources,
+        disclose=sources,
+        retain=True,
+        act=True,
+    )
+    broker = Broker(Fixture(), lambda: grant, review=lambda _: None, clock=lambda: 1)
+    expected = {t.name for t in PILOT if client == "pilot" and t.source in sources}
+    assert {name for name, _ in broker.help()} == expected
+    assert {t["name"] for t in broker.catalogue()} == expected
+    assert (
+        broker.dispatch(Call("one", "get_briefing", {}), lambda: False).status
+        == "denied"
+    )
+    grant = replace(grant, disclose=frozenset())
+    assert not broker.help() and not broker.catalogue()
+
+
+def test_examples_match_the_real_parsers():
+    for spec in (*ACTIONS, *CONTROLS):
+        assert set(spec.needs) <= STEPS.keys()
+    for spec in ACTIONS:
+        name, args = intent(spec.example)
+        assert spec.name == name
+        spec.inputs.model_validate(args)
+    for spec in CONTROLS:
+        if spec.name in {
+            "side",
+            "think",
+            "research",
+            "pair",
+            "cancel_work",
+            "read_work",
+            "status",
+            "hold",
+            "drop",
+        }:
+            command, _ = coordinator.command(spec.example, discussing=True)
+            assert command == ("review" if spec.name == "research" else spec.name)
+
+
+def _options(dispatcher):
+    return {entry["name"]: entry for entry in dispatcher.inventory()}
+
+
+def _offered(dispatcher, chat):
+    plan = Plan(request="How do tides work?")
+    configured = client_actions.model_turn(chat, plan, None, False, dispatcher)
+    names = set(re.findall(r"^- (\w+):", configured.style, re.MULTILINE))
+    assert bool(names) == ("@suggest" in configured.style)
+    assert names == {s.name for s in dispatcher.catalogue()}
+    assert names == {
+        name for name, item in _options(dispatcher).items() if item["model_eligible"]
+    }
+    return names
+
+
+def test_proposals_project_live_actions_and_keep_turn_exclusions(library):
+    state = {"account": True, "model": True, "speech": True, "capture_memory": True}
+    dispatcher = Dispatcher(library, available={k: lambda k=k: state[k] for k in state})
+    chat = PlanChat(None, None, "fixture")
+    assert _offered(dispatcher, chat) == REVIEWABLE
+    state.update(speech=False, capture_memory=False)
+    assert _offered(dispatcher, chat) == REVIEWABLE - {"speech_speed", "capture_memory"}
+    assert "Save that" not in dispatcher.describe()
+    assert "set up local speech output" in dispatcher.describe(True)
+    assert (
+        dispatcher.propose(
+            '{"name":"capture_memory","args":{"body":"test"}}', "test"
+        ).status
+        == "failed"
+    )
+    assert dispatcher.dispatch("Save a note: test").status == "unavailable"
+    assert (
+        dispatcher.execute("capture_memory", {"body": "test"}).status == "unavailable"
+    )
+    assert not library.catalog.exists()
+    state.update(speech=True, capture_memory=True)
+    for plan, image, notes in (
+        (Plan(request="Question", quiet=True), None, False),
+        (Plan(request="Question"), b"image", False),
+        (Plan(request="Question"), None, True),
+        (Plan(request="", reply="Local"), None, False),
+    ):
+        assert client_actions.model_turn(chat, plan, image, notes, dispatcher) is plan
+    state["account"] = False
+    assert not _offered(dispatcher, chat)
+    assert "How do tides work?" not in dispatcher.describe()
+    assert "signed-in plan" in dispatcher.describe(True)
+    assert dispatcher.dispatch("Save that we meet on Fridays").status == "done"
+    assert dispatcher.dispatch("Read that note").text.strip() == "we meet on Fridays"
+
+
+def test_failed_checks_do_not_disable_unrelated_controls_or_disclose_diagnostics(
+    library,
+):
+    def offline():
+        raise OSError("private provider details")
+
+    adapter = Mock()
+    d = Dispatcher(
+        library,
+        handlers={"media_control": adapter},
+        available={"account": offline, "media_control": offline, "model": lambda: True},
+    )
+    assert not d.catalogue() and "Skip this song" not in d.describe()
+    assert "private" not in d.describe(True)
+    assert d.dispatch("Skip this song").status == "unavailable"
+    assert d.execute("media_control", {"command": "skip"}).status == "unavailable"
+    adapter.assert_not_called()
+    assert d.dispatch("Speak at 1.1 times speed").data["speed"] == 1.1
+    assert d.dispatch("Save a note: Amber").status == "done"
+    assert d.dispatch("Forget that note").status == "pending"
+    assert d.dispatch("Cancel").status == "cancelled"
+    assert d.dispatch("Read that note").text.strip() == "Amber"
+
+
+def test_study_choices_follow_invitation_and_local_controls_survive_signout(
+    library, monkeypatch
+):
+    sent = []
+    account = Mock()
+    account.selected_models.return_value = ("main", "quick")
+    chat = PlanChat(account, "fixture", "main", quick="quick")
+    host = Host(library, sent.append, cloud=chat)
+    generate = Mock(side_effect=AssertionError("unexpected inference"))
+    monkeypatch.setattr(host, "generate", generate)
+    monkeypatch.setattr(host.speaker, "warm", Mock())
+    monkeypatch.setattr(host.listener, "start", Mock())
+    assert "Follow along" in host.actions.describe()
+    host.dispatch(
+        {
+            "op": "open",
+            "planAware": True,
+            "source": {
+                "kind": "video",
+                "title": "Geometry",
+                "url": "https://example.test/a",
+                "at": 19,
+            },
+        }
+    )
+
+    def send(op, **kwargs):
+        host.dispatch({"op": op, "session": host.activity.session, **kwargs})
+
+    def ask(text):
+        send("ask", epoch=0, question=text)
+        assert sent[-1]["op"] == "answer"
+        return sent[-1]["text"]
+
+    try:
+        assert not _offered(host.actions, chat)
+        account.selected_models.reset_mock()
+        options = _options(host.actions)
+        account.selected_models.assert_called_once_with("fixture")
+        assert options["player"]["available"] and options["pair"]["available"]
+        assert not options["handoff"]["available"] and not options["jump"]["available"]
+        assert "screen" not in options and "media_control" not in options
+        assert "Bookmark this part" in ask("What can you do?")
+        assert "Type or say" not in ask("What can you do?")
+        send("mic_mode", mode="chat")
+        assert "Type or say" in ask("What can you do?")
+        send("mic_mode", mode="wake")
+        assert "Hey Jarvis" in ask("What can you do?")
+        send("mic_mode", mode="off")
+        account.selected_models.return_value = (None, None)
+        assert not _options(host.actions)["pair"]["available"]
+        assert "signed-in plan" in ask("List capabilities")
+        assert "Bookmarked" in ask("Bookmark this part")
+        assert _options(host.actions)["jump"]["available"]
+        send("bookmark", label="Same place")
+        assert [m["at"] for m in host.activity.state["bookmarks"]] == [19, 19]
+        assert "Saved" in ask("Save a note: Geometry")
+        ref = host.actions.focus["ref"]
+        assert "Delete" in ask("Forget that note")
+        send("bookmark", label="Keep")
+        assert host.actions.pending is None
+        assert "Delete" in ask("Forget that note")
+        assert "Bookmarked" in ask("Bookmark this part")
+        assert host.actions.pending is None
+        assert "Delete" in ask("Forget that note")
+        send("cancel", tasks=True)
+        assert host.actions.pending is None
+        assert "Delete" in ask("Forget that note")
+        send("cancel", replace=True)
+        assert "Cancelled" in ask("Cancel")
+        assert library.read_memory(ref)["body"].strip() == "Geometry"
+        host.actions.available["speech"] = lambda: False
+        send("read_aloud", enabled=True)
+        assert not host.read_aloud and not host.actions.read_aloud
+        assert "local speech output" in ask("Read your answers aloud")
+        assert not host.activity.state["questions"]
+        generate.assert_not_called()
+        account.token.assert_not_called()
+    finally:
+        send("stop")
+        host.speaker.close()
+    assert "Follow along" in host.actions.describe()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="optional Windows desktop")
+def test_desktop_live_checks_and_buttons_need_no_provider(
+    library, desktop, monkeypatch
+):
+    import tkinter as tk
+
+    from brain.live import Client
+
+    account = Mock()
+    account.selected_models.return_value = ("main", "quick")
+    chat = PlanChat(account, "fixture", "main", quick="quick")
+    root = tk.Toplevel(desktop)
+    root.withdraw()
+    monkeypatch.setattr(windows, "media_available", lambda: False)
+    monkeypatch.setattr(windows, "foreground", Mock(side_effect=AssertionError))
+    enumerate_windows = Mock(side_effect=AssertionError("unexpected window access"))
+    monkeypatch.setattr("brain.live.windows", enumerate_windows)
+    ui = Client(root, library, chat, [])
+    monkeypatch.setattr(ui.listener, "start", Mock())
+    monkeypatch.setattr(ui.speaker, "warm", Mock())
+    monkeypatch.setattr(ui.speaker, "feed", Mock())
+
+    def wait():
+        deadline = time.monotonic() + 4
+        while ui.status.get() != "Ready":
+            assert time.monotonic() < deadline, ui.status.get()
+            root.update()
+            time.sleep(0.005)
+        return ui.reply
+
+    def say(words):
+        ui.send(spoken=words)
+        return wait()
+
+    try:
+        ui.context.enabled = True
+        assert "Watch this window" in say("What can you do right now?")
+        assert _offered(ui.actions, chat) == REVIEWABLE
+        assert "Brief and detail" in say("List capabilities")
+        account.selected_models.return_value = ("main", None)
+        assert "Brief and detail" not in say("List capabilities")
+        ui.context.enabled = False
+        ui.mode.current(2)
+        ui.change_mode()
+        assert "Type or say" in say("What can you do right now?")
+        ui.stop()
+        account.selected_models.side_effect = OSError("private provider error")
+        short = say("What can you do?")
+        assert "Watch this window" not in short and "Type or say" not in short
+        assert not _offered(ui.actions, chat)
+        ui.list_windows()
+        enumerate_windows.assert_not_called()
+        assert not ui.snapshot(True)
+        assert "Windows desktop" in say("Watch this window")
+        windows.foreground.assert_not_called()
+        ui.actions.available["speech"] = lambda: False
+        ui.speak.set(True)
+        ui.toggle_speech()
+        assert not ui.speak.get()
+        assert "local speech output" in say("Read your answers aloud")
+        ui.actions.available["capture_memory"] = lambda: False
+        ui.editor.insert("1.0", "Private draft")
+        ui.send("Save")
+        denied = wait()
+        assert denied == say("Save a note: Private draft")
+        assert not library.recall()["results"]
+        ui.actions.available["capture_memory"] = lambda: True
+        assert "Saved" in say("Save a note: Amber")
+        assert "Delete" in say("Forget that note")
+        ui.cancel_request()
+        assert ui.actions.pending is None
+        assert "Amber" in say("Read that note")
+        ui.pause()
+        assert not ui.actions.focus and ui.mic_mode == "off"
+        account.token.assert_not_called()
+    finally:
+        ui.close()

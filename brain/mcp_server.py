@@ -3,8 +3,7 @@ from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
 
-from brain.capabilities import MEMORY, TEACHING
-from brain.handoff import return_study_answer
+from brain.inventory import MCP
 from brain.memory import MemoryService
 from brain.service import BrainService
 
@@ -29,6 +28,13 @@ def main():
         service.db_path,
         watch=True,
     )
+    try:
+        create_server(service, memories).run(transport="stdio")
+    finally:
+        memories.close()
+
+
+def create_server(service, memories):
     server = FastMCP(
         "Learning Brain v1",
         instructions=(
@@ -52,15 +58,9 @@ def main():
             "Only start learning when the user chooses to study."
         ),
     )
-    server.add_tool(return_study_answer)
-    for name in TEACHING:
-        server.add_tool(getattr(service, name))
-    for name in MEMORY:
-        server.add_tool(getattr(memories, name))
-    try:
-        server.run(transport="stdio")
-    finally:
-        memories.close()
+    for spec in MCP:
+        server.add_tool(spec.bind(service, memories))
+    return server
 
 
 if __name__ == "__main__":
