@@ -55,7 +55,9 @@ Search only permitted titles and selected passages, returning at most three matc
 
 Mask links and qualified references before clipping a passage so a selection inside a link cannot expose its target. Withhold a whole line when a path may contain spaces. Preserve ordinary fractions such as `3/4`. A passage can show a redaction label. Keep that label out of the search index and excerpts.
 
-For search and recent activity the [service](../../brain/memory.py) builds a temporary in-memory SQLite index over the permitted fields. Search uses lexical retrieval without embeddings. Ordinary library transactions can scan other roots, reconcile persistent indexes and remove obsolete experiments. Previews skip that maintenance and all suggestion, activity and grading updates. The [offline checks](../../tests/test_agent_memory.py) compare service and MCP facts on a disposable vault.
+For search the [service](../../brain/memory.py) builds a temporary in-memory SQLite index over local references and permitted text. Search uses lexical retrieval without embeddings. Recent previews rank only local references and update times, with no index. Ordinary library transactions can scan other roots, reconcile persistent indexes and remove obsolete experiments. Previews skip that maintenance and all suggestion, activity and grading updates. The [offline checks](../../tests/test_agent_memory.py) compare service and MCP facts on a disposable vault.
+
+Previews, the service and MCP order checkpoints by the instant of the last update, falling back to capture time when the update is absent. Compare timezone-aware ISO timestamps newest first and break ties by ascending local reference. The library sorts invalid or unzoned times last. A standalone preview requires valid timestamps with offsets.
 
 ## 2.4 Personal assistant MCP operations
 

@@ -3,7 +3,8 @@
 import json
 import sqlite3
 from contextlib import closing
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from heapq import nsmallest
 from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
@@ -47,6 +48,25 @@ def _result(row):
     return {
         k: row[k] for k in ("ref", "title", "kind", "status", "revision", "captured_at")
     }
+
+
+def _recent_refs(times, limit):
+    """Newest instants first, with stable local references breaking ties."""
+    epoch = datetime(1970, 1, 1, tzinfo=UTC)
+
+    def order(item):
+        ref, updated = item
+        try:
+            when = datetime.fromisoformat(updated)
+            if when.utcoffset() is not None:
+                # Reverse time without rounding or depending on the host timezone.
+                return epoch - when, ref
+        except (TypeError, ValueError):
+            pass
+        return timedelta.max, ref  # Undated library entries sort last.
+
+    recent = nsmallest(max(1, min(20, limit)), times, key=order)
+    return [ref for ref, _ in recent]
 
 
 def _activity_url(source, at, anchor):
@@ -152,28 +172,15 @@ class MemoryService(Library):
                 activity_parent=ref,
             )
 
-    @staticmethod
-    def _recent_rows(conn, limit):
-        return conn.execute(
-            """SELECT * FROM documents WHERE kind='activity'
-                AND vault='personal' AND status!='archived' AND json_type(meta,'$.activity')='object'
-                ORDER BY coalesce(json_extract(meta,'$.updated'),captured_at) DESC LIMIT ?""",
-            (max(1, min(20, limit)),),
-        )
-
     def preview_matches(self, records, *, limit, query=None):
         """Rank already authorised passages or checkpoints without syncing the library."""
+        if query is None:
+            times = ((row["ref"], row["updated"]) for row in records)
+            return [{"ref": ref} for ref in _recent_refs(times, limit)]
         with closing(sqlite3.connect(":memory:")) as conn:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA temp_store=MEMORY")
             conn.executescript(SCHEMA)
-            if query is None:
-                conn.executemany(
-                    """INSERT INTO documents(ref,vault,kind,status,captured_at,meta)
-                    VALUES(:ref,'personal',:kind,:status,:captured_at,:meta)""",
-                    records,
-                )
-                return [{"ref": row["ref"]} for row in self._recent_rows(conn, limit)]
             retrieval.init(conn)
             for record in records:
                 ref, title, body = record["ref"], record["title"], record["body"]
@@ -184,13 +191,21 @@ class MemoryService(Library):
                     (ref, title, body),
                 )
                 retrieval.upsert(conn, ref, title, body)
-            return retrieval.search(conn, query, limit=limit, lexical_only=True)["results"]
+            return retrieval.search(conn, query, limit=limit, lexical_only=True)[
+                "results"
+            ]
 
     def recent_activities(self, limit: int = 5) -> list[dict]:
         """Resume shared sessions. Positions are media seconds, independent of playback speed."""
         with self.transaction() as conn:
             result = []
-            for row in self._recent_rows(conn, limit):
+            times = conn.execute(
+                """SELECT ref, coalesce(json_extract(meta,'$.updated'),captured_at)
+                    FROM documents WHERE kind='activity' AND vault='personal'
+                    AND status!='archived' AND json_type(meta,'$.activity')='object'"""
+            )
+            for ref in _recent_refs(times, limit):
+                row = _row(conn, ref)
                 state = json.loads(row["meta"])["activity"]
                 point = _return_point(state)
                 if point:

@@ -147,7 +147,7 @@ class Client:
         return compact([asdict(request) for request in self.requests])
 
 
-async def stdio_views(lib, ref, profile):
+async def stdio_views(lib, profile, *calls):
     profile.mkdir()
     params = StdioServerParameters(
         command=sys.executable,
@@ -169,14 +169,10 @@ async def stdio_views(lib, ref, profile):
     ):
         await session.initialize()
         answers = []
-        for name, args in (
-            ("recall", SEARCH.arguments),
-            ("read_memory", {"ref": ref}),
-            ("recent_activities", RECENT.arguments),
-        ):
+        for name, args in calls:
             result = await session.call_tool(name, args)
             assert not result.isError
-            answers.append(json.loads(result.content[0].text))
+            answers.append([json.loads(item.text) for item in result.content])
         return answers
 
 
@@ -230,8 +226,14 @@ def test_real_service_and_stdio_facts_and_unchanged_state(library, tmp_path):
     hit = lib.recall(**SEARCH.arguments)["results"][0]
     original = lib.read_memory(note["ref"])
     recent = lib.recent_activities(1)[0]
-    found, opened, checkpoint = asyncio.run(
-        stdio_views(lib, note["ref"], tmp_path / "profile")
+    [found], [opened], [checkpoint] = asyncio.run(
+        stdio_views(
+            lib,
+            tmp_path / "profile",
+            ("recall", SEARCH.arguments),
+            ("read_memory", {"ref": note["ref"]}),
+            ("recent_activities", RECENT.arguments),
+        )
     )
     assert found["results"][0] == hit and opened == original and checkpoint == recent
     candidates = eligible(lib)
@@ -487,6 +489,80 @@ def test_recent_uses_only_selected_checkpoints_by_update_time(library, monkeypat
     assert row == {"title": "First", "date": "2026-03-01", "position_seconds": 1}
     assert recent.dispatch(read(handle)).status == "unavailable"
     assert opened == [item.ref.split(":")[1] for item in (second, updated)]
+
+
+def write_checkpoint(library, key, title, *, captured="2025-01-01T00:00:00Z", **extra):
+    source = f"{key:032x}"
+    meta = {
+        "id": source,
+        "title": title,
+        "kind": "activity",
+        "origin": "shared activity",
+        "status": "saved",
+        "captured_at": captured,
+        "activity": {
+            "source": "https://example.invalid/" + PRIVATE,
+            "position": key,
+            "covered": [],
+            "questions": [PRIVATE],
+            "bookmarks": [],
+        },
+        **extra,
+    }
+    path = library.roots["personal"] / "Activities" / (source + ".md")
+    write_markdown(path, meta, PRIVATE)
+
+
+def test_recent_orders_instants_then_local_refs_in_service_stdio_and_preview(
+    library, tmp_path
+):
+    # Expected order is independent of formatting, insertion and selection order.
+    times = [
+        (5, "Latest", "2026-03-05 10:00:00.000001+00:00"),
+        (1, "First tie", "2026-03-05T05:00:00-05:00"),
+        (2, "Second tie", "2026-03-05T10:00:00Z"),
+        (4, "Captured", "20260305T093000+0000"),
+        (3, "Earlier", "2026-03-05T11:00:00+02:00"),
+    ]
+    for key, title, stamp in reversed(times):
+        field = "captured" if title == "Captured" else "updated"
+        write_checkpoint(library, key, title, **{field: stamp})
+    call = replace(RECENT, arguments={"limit": 5})
+    service = library.recent_activities(**call.arguments)
+    [stdio, latest] = asyncio.run(
+        stdio_views(
+            library,
+            tmp_path / "profile",
+            ("recent_activities", call.arguments),
+            ("recent_activities", RECENT.arguments),
+        )
+    )
+    selected = tuple(
+        selection(library, record, None)
+        for record in sorted(service, key=lambda row: row["ref"], reverse=True)
+    )
+    client = Client(library, selected, permit(call, "title"))
+    assert client.turn(batch(call), Reply("Done")).run().outcomes == ("ok",)
+    preview = outputs(client.requests[-1])["two"]["results"]
+    expected = [title for _, title, _ in times]
+    assert [[r["title"] for r in rows] for rows in (service, stdio, preview)] == [
+        expected
+    ] * 3
+    assert latest == service[:1]
+    assert preview == [{"title": title} for title in expected]
+    assert PRIVATE not in client.payload and "personal:" not in client.payload
+
+
+@pytest.mark.parametrize("stamp", ["invalid", "2026-03-05T15:00:00"])
+def test_undated_checkpoints_sort_last_in_service_and_block_preview(library, stamp):
+    write_checkpoint(library, 1, PRIVATE, updated=stamp)
+    write_checkpoint(library, 2, "Dated", updated=None)
+    records = library.recent_activities()
+    assert [row["title"] for row in records] == ["Dated", PRIVATE]
+    chosen = tuple(selection(library, row, None) for row in records)
+    client = Client(library, chosen, permit(RECENT, "title"))
+    assert client.turn(batch(RECENT), Reply("Done")).run().outcomes == ("unavailable",)
+    assert PRIVATE not in client.payload
 
 
 @pytest.mark.parametrize(

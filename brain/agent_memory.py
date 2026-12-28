@@ -272,11 +272,8 @@ class MemoryAdapter:
             "kind": source.kind,
             "origin": meta["origin"],
             "title": _safe(meta["title"], 70) if "title" in fields else "",
-            "captured_at": captured,
             "date": captured[:10],
-            "status": meta["status"],
             "body": "",
-            "meta": "{}",
         }
         if activity:
             position = meta["activity"]["position"]
@@ -284,12 +281,8 @@ class MemoryAdapter:
                 raise ValueError("Invalid checkpoint")
             if "position_seconds" in fields:
                 row["position_seconds"] = position
-            row["meta"] = compact(
-                {
-                    "updated": _timestamp(meta.get("updated", captured)),
-                    "activity": {},
-                }
-            )
+            updated = meta.get("updated")
+            row["updated"] = captured if updated is None else _timestamp(updated)
         elif fields & {"body", "excerpt"}:
             if source.passage[0] >= len(body):
                 raise ValueError("Missing passage")
