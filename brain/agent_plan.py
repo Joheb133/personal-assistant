@@ -83,7 +83,7 @@ def _call(item, names, previous):
     return Call(key, item["name"], _json(args))
 
 
-def _payload(model, request: Request):
+def _payload(model, request: Request, *, low_reasoning):
     _require(_string(request.instructions), "unsupported_input")
     names = set()
     for tool in request.tools:
@@ -153,6 +153,8 @@ def _payload(model, request: Request):
         "store": False,
         "stream": True,
     }
+    if low_reasoning:
+        body["reasoning"] = {"effort": "low"}
     if request.tools:
         body["tools"] = [
             {
@@ -311,8 +313,12 @@ class _Stream:
 class PlanProvider:
     """One explicit allowance shared by all turns and continuations in a trial."""
 
-    def __init__(self, *, max_requests, transport=None, max_spend_cents=None):
+    def __init__(
+        self, *, max_requests, transport=None, max_spend_cents=None, low_reasoning=False
+    ):
         _require(type(max_requests) is int and 1 <= max_requests <= 40, "request_limit")
+        _require(type(low_reasoning) is bool, "unsupported_input")
+        self._low_reasoning = low_reasoning
         self.budget = ProviderBudget(
             plan=True, max_requests=max_requests, max_spend_cents=max_spend_cents
         )
@@ -332,7 +338,9 @@ class PlanProvider:
         _require(not stopped(), "cancelled")
         try:
             wire, names, previous = _payload(
-                self._chat.model if self._chat else "gpt-6-luna", request
+                self._chat.model if self._chat else "gpt-6-luna",
+                request,
+                low_reasoning=self._low_reasoning,
             )
         except PilotError:
             raise
@@ -426,10 +434,16 @@ class PlanProvider:
         raise PilotError("incomplete")
 
 
-def authorised_luna(*, authorised, max_requests, max_spend_cents=None):
+def authorised_luna(
+    *, authorised, max_requests, max_spend_cents=None, low_reasoning=False
+):
     """Check plan selection and catalogue, leaving configuration untouched."""
     _require(authorised is True, "not_authorised")
-    provider = PlanProvider(max_requests=max_requests, max_spend_cents=max_spend_cents)
+    provider = PlanProvider(
+        max_requests=max_requests,
+        max_spend_cents=max_spend_cents,
+        low_reasoning=low_reasoning,
+    )
     try:
         provider.budget.check_available()
         chat = selected()

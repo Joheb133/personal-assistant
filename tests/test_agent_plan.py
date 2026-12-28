@@ -82,7 +82,10 @@ def complete(provider, request=REQUEST):
     return provider.complete(request, lambda: False)
 
 
-def test_fragmented_namespace_call_replays_encrypted_items_without_persisting():
+@pytest.mark.parametrize("low_reasoning", [False, True])
+def test_fragmented_namespace_call_replays_encrypted_items_without_persisting(
+    low_reasoning,
+):
     output = {
         "type": "reasoning",
         "id": "rs_1",
@@ -125,7 +128,10 @@ def test_fragmented_namespace_call_replays_encrypted_items_without_persisting():
             completed(output, message("Wait"), CALL),
         )
 
-    provider = PlanProvider(max_requests=2, transport=httpx.MockTransport(handler))
+    options = {"low_reasoning": True} if low_reasoning else {}
+    provider = PlanProvider(
+        max_requests=2, transport=httpx.MockTransport(handler), **options
+    )
     first = complete(provider)
     assert first.text == "Wait" and first.calls == (Call("call_1", "read_label", {}),)
     assert first.replay[0] == output
@@ -140,6 +146,11 @@ def test_fragmented_namespace_call_replays_encrypted_items_without_persisting():
     )
     assert reply.text == "Done" and not reply.replay
     first_wire, second_wire = recording
+    for body in recording:
+        if low_reasoning:
+            assert body.pop("reasoning") == {"effort": "low"}
+        else:
+            assert "reasoning" not in body
     assert set(first_wire) == {
         "model",
         "instructions",
@@ -161,6 +172,40 @@ def test_fragmented_namespace_call_replays_encrypted_items_without_persisting():
     }
     for secret in ("opaque", "Wait", "private", "fixture", "Synthetic prompt"):
         assert secret not in repr(provider.stats)
+
+
+def test_low_reasoning_counts_towards_context_and_rejection_stops_trial(monkeypatch):
+    baseline = transport(completed(message("ok")))
+    complete(baseline)
+    selected = Mock(model="gpt-6-luna", testing=False, client="fixture")
+    selected.store.locked.return_value = nullcontext(
+        {"accounts": {"fixture": {"scopes": [SCOPE]}}}
+    )
+    selected.store.models.return_value = {"gpt-6-luna": "Luna"}
+    selected.store.token.return_value = "fixture"
+    monkeypatch.setattr(agent_plan, "selected", lambda: selected)
+    reject = Mock(return_value=httpx.Response(400))
+    monkeypatch.setattr(
+        agent_plan,
+        "PlanProvider",
+        lambda **kwargs: PlanProvider(transport=httpx.MockTransport(reject), **kwargs),
+    )
+    options = {"authorised": True, "max_requests": 2, "low_reasoning": True}
+    provider = authorised_luna(**options)
+    with pytest.raises(PilotError, match="rejected_shape"):
+        complete(provider)
+    reject.assert_called_once()
+    wire = reject.call_args.args[0].content
+    assert json.loads(wire)["reasoning"] == {"effort": "low"}
+    assert provider.budget.input_bytes == len(wire) > baseline.budget.input_bytes
+    assert provider.requests == 1
+
+    monkeypatch.setenv("AI_TEACHER_MAX_INPUT_BYTES", str(baseline.budget.input_bytes))
+    capped = authorised_luna(**options)
+    with pytest.raises(PilotError, match="context_limit"):
+        complete(capped)
+    assert not capped.requests
+    reject.assert_called_once()
 
 
 def test_probe_stops_at_one_lookup_and_does_not_log_values(monkeypatch):
