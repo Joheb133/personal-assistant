@@ -153,6 +153,7 @@ class Host:
         self.read_aloud = False
         self.feedback = "off"
         self.mic_mode = "off"
+        self.listener_id = 0
         self.command_id = 0
         self.command_at = float("-inf")
         self.speech_serial = 0
@@ -209,13 +210,35 @@ class Host:
         )
 
     def mic_update(self, event):
-        if (
-            event["tag"] is not self.listener.stop
-            or event["tag"].is_set()
-            or event.get("commandId", self.command_id) != self.command_id
-        ):
+        if event["tag"] is not self.listener.stop or event["tag"].is_set():
             return
         key = event["key"]
+        command = event.get("commandId", self.command_id)
+        utterance = event.get("utterance", self.active_utterance or 0)
+        # A device failure ends the listener even if another command has
+        # retired its recording. Only that listener's status can change.
+        if (
+            key == "failed"
+            and self.active_utterance is None
+            and (utterance or self.command_id != self.listener_id)
+        ):
+            if utterance and utterance < self.last_utterance:
+                return
+            self.stop_mic()
+            self.send(
+                {
+                    "op": "mic",
+                    "key": key,
+                    "mode": "off",
+                    "listenerId": self.listener_id,
+                    "commandId": command,
+                    "utterance": utterance,
+                    "stateOnly": True,
+                }
+            )
+            return
+        if command != self.command_id:
+            return
         if key == "onset":
             # Buffered audio can acquire the new command id at detection time.
             # Refuse the onset so none of its transcripts can become active.
@@ -229,10 +252,9 @@ class Host:
                     return
                 # There is no next onset in one-shot mode. End it like a
                 # startup failure, before the panel has seen any utterance.
-                key = "failed"
+                key, utterance = "failed", 0
                 event = dict(
                     event,
-                    utterance=0,
                     review=None,
                     text="Audio interrupted. Please dictate again.",
                 )
@@ -250,7 +272,6 @@ class Host:
             if self.preload:
                 self.warmup.start(self.task_provider(), enabled=True)
         else:
-            utterance = event.get("utterance", self.active_utterance or 0)
             if (
                 key in ("voice", "decoding", "empty")
                 and utterance != self.active_utterance
@@ -265,12 +286,12 @@ class Host:
         if key in ("voice", "failed", "empty", "ready"):
             self.active_utterance = None
         if key == "failed" or (key == "voice" and self.mic_mode == "once"):
-            self.listener.cancel()
-            self.mic_mode = "off"
+            self.stop_mic()
         self.send(
             {
                 "op": "mic",
                 "key": key,
+                "listenerId": self.listener_id,
                 "commandId": self.command_id,
                 "utterance": utterance,
                 "review": event.get("review"),
@@ -279,6 +300,10 @@ class Host:
                 "hintText": self.activity.evidence()[-1000:] if key == "voice" else "",
             }
         )
+
+    def stop_mic(self):
+        self.listener.cancel()
+        self.mic_mode = "off"
 
     def cancel(self, *, keep_mic=False, replace=False):
         self.developing = False
@@ -292,8 +317,7 @@ class Host:
         self.coordinator.end_turn()
         self.speaker.cancel()
         if self.mic_mode == "once" and not keep_mic:
-            self.listener.cancel()
-            self.mic_mode = "off"
+            self.stop_mic()
         self.turn += 1
         self.stopped.set()
         self.stopped = Event()
@@ -1034,7 +1058,12 @@ class Host:
             self.command_at = time.monotonic()
             if command_id is not None:
                 self.command_id = command_id
+            if self.active_utterance is not None:
+                self.coordinator.empty(self.speaker, audible=False)
             self.active_utterance = None
+            # A superseded single dictation cannot serve another command.
+            if self.mic_mode == "once":
+                self.stop_mic()
         # Passive samples and arming the mic can accompany a reply. All
         # other controls replace the preview, even if they fail.
         if op not in (
@@ -1218,11 +1247,12 @@ class Host:
                     )
                     self.cancel()
                     self.speaker.voice = selected_voice
-                    self.listener.cancel()
-                    self.mic_mode = "off"
+                    self.stop_mic()
                     if event.get("test"):
                         self.speaker.feed("This is your selected audio output.", True)
-                    self.send_control({"op": "audio_saved"})
+                    self.send_control(
+                        {"op": "audio_saved", "listenerId": self.listener_id}
+                    )
             except Exception as exc:  # noqa: BLE001 - handle native audio errors in the panel
                 self.send_control({"op": "audio_error", "text": str(exc)[:160]})
         elif op == "mic_terms":
@@ -1231,8 +1261,10 @@ class Host:
             self.preload = not self.cloud and event["enabled"] is True
             if not self.preload:
                 self.warmup.cancel()
-        elif op == "mic_mode":
-            mode = event["mode"]
+        elif op in ("mic_mode", "dictate"):
+            mode = "once" if op == "dictate" else event["mode"]
+            if op == "dictate" and not self.coordinator.discussing:
+                self.cancel()
             if mode != "off":
                 a.touch()
             else:
@@ -1240,13 +1272,8 @@ class Host:
             if mode in ("wake", "conversation"):
                 self.speaker.wake_cue(prepare=True)
             self.listener.start(mode)
+            self.listener_id = self.command_id
             self.mic_mode = mode
-        elif op == "dictate":
-            if not self.coordinator.discussing:
-                self.cancel()
-            a.touch()
-            self.mic_mode = "once"
-            self.listener.start("once")
         elif op == "ask":
             self.ask(event)
         elif op == "study":

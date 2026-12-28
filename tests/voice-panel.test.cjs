@@ -203,6 +203,90 @@ test("switching listeners mid-utterance retires the earlier frame choice", () =>
   }
 });
 
+test("Bookmark retires a single dictation before its transcript or failure arrives", () => {
+  for (const key of ["voice", "failed"]) {
+    const view = panel();
+    const { host, get, source } = view;
+    const old = arm(view, "once")();
+    old("", "decoding");
+    get("mark").onclick();
+    const counts = [host.log.length, source.log.length];
+    old("Save a note: expired", key);
+    assert.equal(get("micState").textContent, "Microphone off");
+    assert.equal(get("micInput").hidden, true);
+    assert.doesNotMatch(get("status").textContent, /speak once|expired/);
+    assert.deepEqual([host.log.length, source.log.length], counts);
+  }
+});
+
+test("a late listener shutdown changes only its own mic after Bookmark", () => {
+  for (const failure of ["in transit", "superseded", "idle"]) {
+    const view = panel("main");
+    const { host, get, source } = view;
+    const start = arm(view);
+    const listenerId = host.log.at(-1).commandId;
+    const old = start();
+    old("", "decoding");
+    get("mark").onclick();
+    assert.equal(get("micState").textContent, "Mic on - hands-free");
+    showDeletion(view);
+    get("evidence").value = "current";
+    const state = () => [host.log.length, source.log.length, get("status").textContent];
+    const before = state();
+    const expired = { op: "mic", commandId: listenerId, listenerId, utterance: 1 };
+    host.receive({ ...expired, mode: "chat", key: "onset", utterance: 2 });
+    old("Yes.");
+    old("", "empty");
+    host.receive({ ...expired, mode: "off", key: "failed", commandId: 9999 });
+    assert.equal(get("micState").textContent, "Mic on - hands-free");
+    // The failure may have been queued on either side of the native port.
+    const idle = failure === "idle";
+    host.receive({
+      ...expired, key: "failed", mode: "off", stateOnly: failure !== "in transit",
+      commandId: idle ? host.log.findLast((event) => event.commandId).commandId : listenerId,
+      utterance: idle ? 0 : 1, text: "Old failure",
+    });
+    assert.equal(get("micState").textContent, "Microphone off");
+    assert.equal(get("listening").value, "off");
+    assert.equal(get("micInput").hidden, true);
+    assert.deepEqual(state(), before);
+    assert.equal(get("evidence").value, "current");
+    assert.equal(submit(view, "Yes").review, "preview");
+  }
+});
+
+test("saving audio before listening or across a new question updates the right controls", () => {
+  const view = panel();
+  const { host, get } = view;
+  get("saveAudio").onclick();
+  host.receive({ op: "audio_saved", commandId: host.log.at(-1).commandId, listenerId: 0 });
+  assert.equal(get("status").textContent, "Audio saved · mic off");
+  arm(view)();
+  const listenerId = host.log.at(-1).commandId;
+  get("saveAudio").onclick();
+  const { commandId } = host.log.at(-1);
+  const help = submit(view, "List capabilities");
+  host.receive({ op: "audio_saved", commandId, listenerId });
+  assert.equal(get("micState").textContent, "Microphone off");
+  host.receive({ op: "ordinary", id: help.id, local: true });
+  assert.equal(host.log.at(-1).question, "List capabilities");
+});
+
+test("a timeout from the previous listener cannot stop a restarted microphone", () => {
+  const view = panel();
+  const { host, get } = view;
+  const old = arm(view)();
+  const listenerId = host.log.at(-1).commandId;
+  get("mark").onclick();
+  const fresh = arm(view)();
+  old("Save a note: obsolete");
+  host.receive({ op: "mic", key: "failed", mode: "off", stateOnly: true,
+    commandId: listenerId, listenerId, utterance: 1 });
+  assert.equal(get("micState").textContent, "Mic on - listening...");
+  fresh("Current question");
+  assert.equal(host.log.at(-1).query, "Current question");
+});
+
 test("saved article labels without a destination do not enter the Jump picker", () => {
   const { host, source, get } = panel(null, {}, { kind: "article" });
   const label = { location: "Area", label: "Question", anchor: "", at: 0 };

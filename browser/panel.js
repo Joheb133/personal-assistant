@@ -155,9 +155,13 @@ function post(event) {
       // A seek caused by a return to the lesson cancels the answer while
       // the matching player command is still waiting for its destination.
       if (event.op !== "cancel") playerRequest = null;
+      event = { ...event, commandId: ++commandId };
+      if (event.op === "mic_mode" || event.op === "dictate")
+        listenerId = commandId;
+      else if (micMode === "once") micOff();
+      else if (recordingMoment) showMicIdle(recordingMoment.follow);
       recordingMoment = null;
       if (reviewMoment) clearHeard();
-      event = { ...event, commandId: ++commandId };
       // Arming the microphone can accompany an answer to a prompt. A
       // separate panel command replaces the prompt, even on failure.
       if (!["mic_mode", "dictate", "ask", "cancel"].includes(event.op) &&
@@ -226,15 +230,43 @@ function listMarks() {
   );
   if (marks.length) $("bookmarks").selectedIndex = marks.length - 1;
 }
+const dictatePrompt = "Microphone on · speak once · Interrupt to cancel";
+function micOff() {
+  micMode = "off";
+  $("listening").value = "off";
+  $("micInput").hidden = true;
+  $("micState").textContent = "Microphone off";
+  if ($("status").textContent === dictatePrompt) show("Microphone off");
+}
+function applyMicShutdown(msg) {
+  // A failure can cross a new request on the native port. It can only
+  // switch off the same listener, without acting on the current request.
+  if (micMode === "off" || recordingMoment || msg.listenerId !== listenerId ||
+      !Number.isSafeInteger(msg.commandId) || msg.commandId < listenerId ||
+      msg.commandId > commandId) return;
+  const failed = msg.key === "failed" && msg.mode === "off" &&
+    Number.isSafeInteger(msg.utterance) && (msg.utterance === 0 || msg.utterance >= lastUtterance);
+  if (msg.op === "audio_saved" || failed) micOff();
+}
+function showMicIdle(follow) {
+  $("micState").textContent = {
+    wake: "Mic on - waiting for Hey Jarvis",
+    conversation: follow ? "Mic on · follow-ups (30s)" : "Waiting for Hey Jarvis",
+    chat: "Mic on - hands-free",
+    once: "Mic on - speak once",
+  }[micMode];
+}
 function setMic(mode) {
   if (closed || !session) return;
   if (recordingMoment) takeFrame();
-  micMode = mode;
   lastUtterance = 0;
-  if (mode === "off") $("micInput").hidden = true;
-  $("listening").value = mode;
-  $("micState").textContent =
-    mode === "off" ? "Microphone off" : "Starting local microphone...";
+  if (mode === "off") micOff();
+  else {
+    if ($("status").textContent === dictatePrompt) show("Following");
+    micMode = mode;
+    $("listening").value = mode;
+    $("micState").textContent = "Starting local microphone...";
+  }
   post({ op: "mic_mode", mode });
 }
 $("listening").onchange = () => {
@@ -367,6 +399,7 @@ $("clearTerms").onclick = () => {
 let reviewMoment = null,
   recordingMoment = null,
   micMode = "off",
+  listenerId = 0,
   lastUtterance = 0,
   heardTimer;
 function clearHeard() {
@@ -693,7 +726,7 @@ function listen() {
   setMic("off");
   micMode = "once";
   $("micState").textContent = "Starting microphone for one question...";
-  show("Microphone on · speak once · Interrupt to cancel");
+  show(dictatePrompt);
   post({ op: "dictate" });
 }
 source.onMessage.addListener((msg) => {
@@ -935,6 +968,10 @@ $("follow").onclick = () => {
       if (msg.op === "error") show(msg.text);
       return;
     }
+    if (msg.op === "mic" || msg.op === "audio_saved") {
+      if (msg.listenerId != null && msg.listenerId !== listenerId) return;
+      if (msg.stateOnly || msg.commandId !== commandId) return applyMicShutdown(msg);
+    }
     if (msg.op === "ordinary" || msg.op === "interpreted") {
       if (submission?.phase !== "interpret" || msg.id !== submission.id) return;
       const deferred = submission.deferred || [];
@@ -992,12 +1029,9 @@ $("follow").onclick = () => {
       $("audioStatus").textContent = "Shared with desktop. Saving stops this turn and mic.";
     }
     if (msg.op === "audio_saved") {
-      micMode = "off";
+      micOff();
       retireSubmission();
       answerId = null;
-      $("listening").value = "off";
-      $("micInput").hidden = true;
-      $("micState").textContent = "Microphone off";
       $("audioStatus").textContent = "Saved. Select a listening mode to resume.";
       show("Audio saved · mic off");
     }
@@ -1085,10 +1119,6 @@ $("follow").onclick = () => {
           msg.utterance !== recordingMoment?.utterance) return;
       if (["failed", "ready"].includes(msg.key) &&
           msg.utterance !== (recordingMoment?.utterance ?? 0)) return;
-      if (msg.mode === "off") {
-        micMode = "off";
-        $("micInput").hidden = true;
-      }
       if (msg.key === "device") {
         $("micName").textContent = msg.text;
         $("micLevel").value = 0;
@@ -1099,16 +1129,8 @@ $("follow").onclick = () => {
         $("micLevel").value = Number(msg.text);
         return;
       }
-      const idle = {
-        off: "Microphone off",
-        wake: "Mic on - waiting for Hey Jarvis",
-        conversation: msg.key === "voice" || msg.text === "follow"
-          ? "Mic on · follow-ups (30s)" : "Waiting for Hey Jarvis",
-        chat: "Mic on - hands-free",
-        once: "Mic on - speak once",
-      };
-      $("micState").textContent = idle[msg.mode];
-      if (msg.mode === "off") $("listening").value = "off";
+      if (msg.mode === "off") micOff();
+      else showMicIdle(msg.key === "voice" || msg.text === "follow");
       if (msg.key === "onset") {
         clearHeard();
         if (recordingMoment) takeFrame();
@@ -1117,7 +1139,7 @@ $("follow").onclick = () => {
         // queue. A later display or a corrected draft cannot add permission.
         const shown = displayedReview();
         const preview = shown && msg.review === shown.id ? shown : null;
-        recordingMoment = { epoch, chapter, preview, utterance: msg.utterance };
+        recordingMoment = { epoch, chapter, preview, utterance: msg.utterance, follow: msg.text === "follow" };
         if (submission && submission.phase !== "answer") retireSubmission();
         if (info.kind === "video") control("pause");
         $("micState").textContent = "Mic on - listening...";
