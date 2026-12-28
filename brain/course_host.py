@@ -21,6 +21,7 @@ from .desktop import local_runtime
 from .live_session import LocalChat, VoiceWarmup
 from .memory import MemoryService
 from .playback import playback_command
+from .provider_budget import ProviderBudget
 from .voice import Listener, Speaker, audio_options, save_audio
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -101,6 +102,9 @@ class Host:
     def __init__(self, library, send=write_message, *, cloud=None):
         self.lib = library
         self.cloud = cloud
+        self.budget = (
+            getattr(cloud, "budget", None) if cloud else ProviderBudget(plan=False)
+        )
         self.conversation = Conversation(library)
         self.actions = new_dispatcher(library, "study")
         self.last_user = ""
@@ -109,7 +113,8 @@ class Host:
         self.send = send
         self.queue = Queue(maxsize=64)
         self.coordinator = coordinator.Coordinator(
-            lambda result: self.queue.put({"op": "_result", "result": result})
+            lambda result: self.queue.put({"op": "_result", "result": result}),
+            budget=self.budget,
         )
         self.next_context = ""
         self.activity = None
@@ -177,7 +182,7 @@ class Host:
         self.ensure_runtime()
         if "qwen3:8b" not in self.models:
             raise ValueError("Missing discussion model.")
-        return LocalChat("qwen3:8b")
+        return LocalChat("qwen3:8b", budget=self.budget)
 
     def task(self, action, query=""):
         coord = self.coordinator
@@ -270,10 +275,11 @@ class Host:
             if stop.is_set():
                 return
             if chat is None:
+                self.budget.check_available()
                 self.ensure_runtime()
                 if model not in self.models:
                     raise ValueError("Missing local model " + model)
-                chat = LocalChat(model)
+                chat = LocalChat(model, budget=self.budget)
             answer = ""
             for part in chat.stream(prompt, history, image, stop, plan=plan):
                 if stop.is_set():
@@ -638,7 +644,7 @@ class Host:
                         self.speaker.wake_cue()
                     if self.preload:
                         self.warmup.start(
-                            LocalChat("qwen3:8b"),
+                            LocalChat("qwen3:8b", budget=self.budget),
                             prepare=self.ensure_runtime,
                             enabled=True,
                         )

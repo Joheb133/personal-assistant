@@ -18,6 +18,7 @@ class BudgetError(ValueError):
         super().__init__(
             {
                 "request_limit": "Model request limit reached. Local save and recall are still available.",
+                "pair_limit": "Two model requests would exceed the request limit. Neither was sent.",
                 "context_limit": "Model context limit reached. Try a shorter question or less evidence.",
                 "image_limit": "Frame too large. Choose a smaller frame or detach it.",
                 "spend_limit": "ChatGPT plan charges cannot be capped here. No model request sent.",
@@ -113,23 +114,23 @@ class ProviderBudget:
             return self._input_bytes
 
     def _check(self, count):
+        if type(count) is not int or count < 1:
+            raise BudgetError("invalid_limit")
         if self._error:
             raise BudgetError(self._error)
         if not self._context:
             raise BudgetError("context_limit")
         if self._requests + len(self._pending) + count > self._limit:
-            raise BudgetError("request_limit")
+            raise BudgetError("pair_limit" if count == 2 else "request_limit")
 
-    def check_available(self):
+    def check_available(self, count=1):
         with self._lock:
-            self._check(1)
+            self._check(count)
 
     def reserve(self):
         return self.reserve_many(1)[0]
 
     def reserve_many(self, count):
-        if type(count) is not int or count < 1:
-            raise BudgetError("invalid_limit")
         with self._lock:
             self._check(count)
             slots = tuple(Reservation(self) for _ in range(count))

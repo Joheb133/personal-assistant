@@ -7,6 +7,7 @@ from threading import Event
 
 from .live_session import Chat, LocalChat
 from .memory import MemoryService
+from .provider_budget import BudgetError, ProviderBudget
 from .simulation_actors import User
 from .simulation_cases import require
 
@@ -65,7 +66,11 @@ class Provider(Chat):
         self.metrics.update(provider_requests=0, paid_spend=0)
         self.tape = report["recording"] = []
         self.remaining = options["max_requests"]
-        self.model = LocalChat(options["model"]) if options["case"] == "local" else None
+        self.model = None
+        if options["case"] == "local":
+            budget = ProviderBudget(plan=False, max_requests=self.remaining)
+            self.remaining = budget.remaining
+            self.model = LocalChat(options["model"], budget=budget)
         self.roles = {
             "actor": options.get("actor_model"),
             "reviewer": options.get("review_model"),
@@ -80,7 +85,7 @@ class Provider(Chat):
             self.metrics["provider_requests"] += 1
             model = copy(self.model)
             if self.roles.get(role):
-                model = LocalChat(self.roles[role])
+                model = LocalChat(self.roles[role], budget=self.model.budget)
             if role in ("actor", "reviewer"):
                 # The installed 4B is thinking-only. Keep drafts off the wire
                 # while allowing more headroom on these two synthetic roles.
@@ -97,6 +102,9 @@ class Provider(Chat):
                 )
             try:
                 answer = "".join(model._stream(question, history, None, Event(), style))
+            except BudgetError as exc:
+                self.metrics["provider_requests"] = model.budget.requests
+                raise BudgetReached(str(exc)) from None
             except ValueError as exc:
                 if "ran out of space" in str(exc):
                     raise GenerationLimit(role) from None
@@ -242,7 +250,7 @@ def dialogue(home, options, report):
             )
             _verdict(report, verdict)
             _check_reference(report, topic, (first.text, second.text))
-    except BudgetReached:
-        report.update(status="skipped", reason="Generation budget exhausted")
+    except BudgetReached as exc:
+        report.update(status="skipped", reason=str(exc) or "Generation budget exhausted")
     except GenerationLimit as exc:
         report.update(status="failed", reason=f"{exc} reached the token limit")

@@ -1,7 +1,7 @@
 import json
 from io import BytesIO
 from queue import Queue
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -195,17 +195,62 @@ def test_choose_evidence_and_reject_empty_generation(service):
         chat.return_value.stream.return_value = iter(())
         h.dispatch(dict(event, question="What was the speaker explaining?"))
         h.inference.join(timeout=3)
-        chat.assert_called_with("qwen3:8b")
+        chat.assert_called_with("qwen3:8b", budget=h.budget)
         h.dispatch(h.queue.get(timeout=1))
         assert events[-1]["op"] == "error" and not a.state["questions"]
         chat.return_value.stream.return_value = iter(["A chart."])
         h.dispatch(dict(event, question="Explain the diagram"))
         h.inference.join(timeout=3)
-        chat.assert_called_with("qwen3-vl:2b")
+        chat.assert_called_with("qwen3-vl:2b", budget=h.budget)
         h.dispatch(h.queue.get(timeout=1))
         h.dispatch(h.queue.get(timeout=1))
         assert a.state["questions"][0]["assistant"] == "A chart."
     h.dispatch({"op": "stop", "session": a.session})
+
+
+def test_study_local_text_vision_and_background_share_one_allowance(
+    service, monkeypatch
+):
+    monkeypatch.setenv("AI_TEACHER_MAX_REQUESTS", "1")
+    events = []
+    host = Host(service, events.append)
+    host.models = ["qwen3:8b", "qwen3-vl:2b"]
+    host.dispatch({"op": "open", "source": SOURCE})
+    a = host.activity
+    host.dispatch(sample(a, 1, 25, caption="A red triangle."))
+    conn = Mock()
+    answer = BytesIO(b'{"message":{"content":"Red."},"done":true}\n')
+    answer.status = 200
+    conn.getresponse.return_value = answer
+
+    def send(op, **fields):
+        host.dispatch(dict(op=op, epoch=0, session=a.session, **fields))
+        if op == "ask":
+            host.inference.join(timeout=3)
+            assert not host.inference.is_alive()
+        while not host.queue.empty():
+            host.dispatch(host.queue.get_nowait())
+
+    with patch(
+        "brain.live_session.LocalChat._checked_connection", return_value=(conn, False)
+    ):
+        send("ask", question="What colour is this?")
+        assert events[-1]["text"] == "Red."
+        send("ask", question="Explain the diagram", image="YQ==")
+        assert events[-1]["op"] == "error" and "request limit" in events[-1]["text"]
+        send("coordinate", action="think", query="Topic")
+        if not host.coordinator.work.finished:
+            host.dispatch(host.queue.get(timeout=3))
+        assert "request limit" in host.coordinator.work.error
+    assert (
+        host.budget.requests
+        == conn.request.call_count
+        == len(a.state["questions"])
+        == 1
+    )
+    assert host.budget.input_bytes == len(conn.request.call_args.args[2])
+    assert host.budget.known_charge_cents == 0
+    send("stop")
 
 
 def test_activity_records_require_structured_capture(service):

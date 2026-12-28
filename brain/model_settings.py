@@ -8,6 +8,7 @@ from threading import Event, Thread
 
 from .plan_auth import USAGE, Accounts, PlanError
 from .plan_chat import PlanChat
+from .provider_budget import BudgetError, ProviderBudget
 
 
 def launch():
@@ -60,7 +61,7 @@ def main():
     quick.grid(row=6, columnspan=2, sticky="ew", pady=6)
     ttk.Label(
         bar,
-        text="Eligible requests use your ChatGPT plan or credits. Enabling sends one short test prompt per selected model.",
+        text="ChatGPT controls plan allowance and credit use. The app can limit requests but cannot cap charges. Enabling sends one short test prompt per selected model.",
         wraplength=510,
     ).grid(row=7, columnspan=3, sticky="w", pady=5)
     ttk.Label(bar, textvariable=status, wraplength=510).grid(
@@ -133,7 +134,7 @@ def main():
         def run():
             try:
                 results.put((True, work(), success))
-            except PlanError as exc:
+            except (PlanError, BudgetError) as exc:
                 results.put((False, str(exc), None))
             except Exception:  # noqa: BLE001 - keep credentials and HTTP diagnostics private
                 results.put(
@@ -190,9 +191,13 @@ def main():
         other = list(models)[quick.current() - 1] if quick.current() > 0 else None
 
         def test():
-            check_model(PlanChat(store, client, model, testing=True))
+            models_to_test = [model]
             if other and other != model:
-                check_model(PlanChat(store, client, other, testing=True))
+                models_to_test.append(other)
+            budget = ProviderBudget(plan=True, max_requests=len(models_to_test))
+            budget.check_available(len(models_to_test))
+            for name in models_to_test:
+                check_model(PlanChat(store, client, name, testing=True, budget=budget))
             store.select(client, model, quick=other)
             with store.locked(write=True) as data:
                 welcome = not data.get("welcomed")

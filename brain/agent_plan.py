@@ -12,11 +12,10 @@ import httpx
 
 from .agent_types import Call, PilotError, Reply, Request
 from .plan_auth import API, SCOPE, PlanError
-from .plan_chat import selected
+from .plan_chat import response_data, selected
 from .provider_budget import (
     MAX_EVIDENCE_CHARS,
     MAX_INPUT_BYTES,
-    MAX_STREAM_BYTES,
     BudgetError,
     ProviderBudget,
     encode,
@@ -419,21 +418,11 @@ class PlanProvider:
                         429: "rate_limit",
                     }.get(response.status_code, "transport")
                 )
-            # Bound a single unterminated SSE line as well as cumulative output.
-            pending = b""
-            received = 0
-            async for chunk in response.aiter_bytes():
-                received += len(chunk)
-                _require(received <= MAX_STREAM_BYTES, "stream_limit")
-                lines = (pending + chunk).split(b"\n")
-                pending = lines.pop()
-                for line in lines:
-                    if line.startswith(b"data:"):
-                        data = line[5:].strip()
-                        _require(data != b"[DONE]", "incomplete")
-                        reply = stream.feed(_json(data), names, previous)
-                        if reply is not None:
-                            return reply
+            async for data in response_data(response):
+                _require(data != b"[DONE]", "incomplete")
+                reply = stream.feed(_json(data), names, previous)
+                if reply is not None:
+                    return reply
         raise PilotError("incomplete")
 
 
