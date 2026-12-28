@@ -33,6 +33,8 @@ __all__ = [
     "ClientBroker",
     "ClientGrant",
     "ClientProvider",
+    "ContextPermission",
+    "ContextSource",
     "Decision",
     "Grant",
     "Outcome",
@@ -307,6 +309,22 @@ _ROUTES = {
 
 
 @dataclass(frozen=True, kw_only=True, repr=False)
+class ContextSource:
+    """A shareable reference within the bound object. A timed source needs a ceiling."""
+
+    ref: str
+    revision: str
+    through_seconds: float | None = None
+
+    def supported(self):
+        end = self.through_seconds
+        return all(
+            type(s) is str and 0 < len(s) <= 128 and s == s.strip() and s.isprintable()
+            for s in (self.ref, self.revision)
+        ) and (end is None or type(end) in (int, float) and 0 <= end <= 1e9)
+
+
+@dataclass(frozen=True, kw_only=True, repr=False)
 class Scope:
     """Independently reported live binding. Rotate activation on every transition."""
 
@@ -320,12 +338,18 @@ class Scope:
     revision: str
     activation: str
     available: frozenset[str] = frozenset()
+    context_sources: tuple[ContextSource, ...] = ()
 
     def supported(self):
         return (
             self.client in ("desktop", "study")
             and self.mode == "standalone"
             and type(self.available) is frozenset
+            and type(self.context_sources) is tuple
+            and all(
+                type(s) is ContextSource and s.supported() for s in self.context_sources
+            )
+            and len({s.ref for s in self.context_sources}) == len(self.context_sources)
             and all(
                 type(v) is str and v.strip()
                 for v in (
@@ -338,6 +362,34 @@ class Scope:
                     self.activation,
                 )
             )
+        )
+
+
+def _finite_time(value):
+    return type(value) in (float, int) and isfinite(value)
+
+
+@dataclass(frozen=True, kw_only=True, repr=False)
+class ContextPermission:
+    """Exact ordered projections approved by the issuer, bound to one submission."""
+
+    scope: Scope
+    prompt_digest: str
+    item_digests: tuple[str, ...]
+    reuse: Literal["once", "turn"] = "once"
+    expires: float | None = None
+
+    def matches(self, scope, prompt_digest):
+        return (
+            type(self.scope) is Scope
+            and self.scope == scope
+            and bool(scope.context_sources)
+            and self.prompt_digest == prompt_digest
+            and self.reuse in ("once", "turn")
+            and (self.expires is None or _finite_time(self.expires))
+            and type(self.item_digests) is tuple
+            and 0 < len(self.item_digests) <= 6
+            and all(type(d) is str for d in self.item_digests)
         )
 
 
@@ -418,6 +470,7 @@ class ClientGrant:
     scope: Scope
     expires: float
     permissions: tuple[Permission, ...] = ()
+    context: ContextPermission | None = None
     prompt: InitVar[str | None] = None
     prompt_digest: str | None = field(init=False, repr=False)
     _claim: Lock = field(default_factory=Lock, init=False, repr=False)
@@ -430,17 +483,31 @@ class ClientGrant:
             object.__setattr__(self, "_issued_to", ref(self))
         digest = _digest(prompt) if type(prompt) is str and prompt.strip() else None
         object.__setattr__(self, "prompt_digest", digest)
+        # All existing checks, including provider polls and approval deadlines,
+        # must stop at the first expiry. Invalid times still fail claim().
+        if (
+            type(self.context) is ContextPermission
+            and _finite_time(self.context.expires)
+            and _finite_time(self.expires)
+        ):
+            object.__setattr__(self, "expires", min(self.expires, self.context.expires))
 
     def claim(self):
         return (
             self._issued_to() is self
             and type(self.scope) is Scope
             and self.scope.supported()
-            and type(self.expires) in (float, int)
-            and isfinite(self.expires)
+            and _finite_time(self.expires)
             and type(self.permissions) is tuple
             and all(type(p) is Permission for p in self.permissions)
             and len({p.fingerprint for p in self.permissions}) == len(self.permissions)
+            and (
+                self.context is None
+                or (
+                    type(self.context) is ContextPermission
+                    and self.context.matches(self.scope, self.prompt_digest)
+                )
+            )
             and self._claim.acquire(blocking=False)
         )
 
@@ -929,7 +996,18 @@ class ClientBroker(Broker):
         instructions = self._instructions
         if self._sends == 3 or len(self._outputs) >= 6:
             instructions += FINAL_INSTRUCTION
-        prompt, *replay = request.items
+        # Only the low-priority end of the approved context may be trimmed.
+        # The submitted message and complete call sequence have fixed positions.
+        permission = self.grant.context
+        approved = permission.item_digests if permission else ()
+        count = len(request.items) - len(self._replay) - 1
+        if (
+            not 0 <= count <= len(approved)
+            or tuple(_digest(item) for item in request.items[:count])
+            != approved[:count]
+        ):
+            raise PilotError("replay")
+        prompt, *replay = request.items[count:]
         if (
             type(request.instructions) is not str
             or request.instructions != instructions
@@ -946,6 +1024,8 @@ class ClientBroker(Broker):
             raise PilotError("replay")
         if self._sent_once:
             raise PilotError("disclosure_limit")
+        if count and permission.reuse == "once":
+            self._sent_once = True
         for p in self._outputs:
             if p is None:
                 # Required replay would resend unapproved arguments.
