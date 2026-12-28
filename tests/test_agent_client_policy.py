@@ -1425,3 +1425,190 @@ def test_schema_comparison_distinguishes_boolean_and_numeric_values(field):
     assert compact(turn.tools) != compact(turn.broker.catalogue())
     result = turn.run()
     assert not f.requests and not result.answer and not f.effects
+
+
+@pytest.mark.parametrize("stage", ["send", "write"])
+def test_withdrawal_during_last_stop_callback_prevents_use(stage):
+    f = Fixture(permission(), permission(SAVE))
+    f.row["title"] = PRIVATE
+    paused, resume = Event(), Event()
+    polls = []
+    armed = False
+
+    def cancelled():
+        if armed:
+            polls.append(True)
+            if len(polls) == 2:
+                paused.set()
+                assert resume.wait(5)
+        return f.stop
+
+    def last_poll(stopped):
+        nonlocal armed
+        armed = True
+        try:
+            if stopped():
+                raise PilotError("cancelled")
+        finally:
+            armed = False
+
+    def complete(request, stopped):
+        if not f.requests:
+            f.requests.append(request)
+            return batch(SEARCH if stage == "send" else SAVE)
+        last_poll(stopped)
+        f.requests.append(request)
+        return Reply("Late answer.")
+
+    def invoke(scope, action, projection, args, fields, stopped):
+        if projection.review:
+            last_poll(stopped)
+        return Fixture.invoke(f, scope, action, projection, args, fields, stopped)
+
+    f.complete = complete
+    f.invoke = invoke
+    turn = f.turn(review=lambda p: Decision(p.token, "yes"))
+    turn.cancelled = cancelled
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(turn.run)
+        try:
+            assert paused.wait(2)
+            f.grant = None
+            turn.broker.revoke()
+            assert not turn.prompt and not turn.continuation
+        finally:
+            resume.set()
+        result = future.result(timeout=2)
+    assert len(f.requests) == 1 and len(f.effects) == (stage == "send")
+    assert PRIVATE not in compact(f.requests[0].items)
+    assert result.status == "cancelled" and not result.answer
+    assert result.outcomes == (("ok",) if stage == "send" else ("unknown",))
+
+
+@pytest.mark.parametrize("stage", ["approval", "read", "delivery"])
+@pytest.mark.parametrize("event", ["timeout", "stop", "withdraw"])
+def test_active_timeout_alone_preserves_prior_draft_and_receipt(stage, event):
+    deck = replace(SAVE, call_id="deck", arguments={**SAVE.arguments, "title": "Deck"})
+    f = Fixture(permission(SAVE, reuse="turn"), permission(deck), permission(SEARCH))
+    second = {
+        "approval": batch(deck),
+        "read": batch(SEARCH),
+        "delivery": Reply("Late."),
+    }[stage]
+    turn = f.turn(
+        batch(SAVE, text="Here is the draft."),
+        second,
+        review=lambda p: Decision(p.token, "yes"),
+    )
+    visits = 0
+
+    def active():
+        nonlocal visits
+        if turn.finished:
+            visits += 1
+        if visits == 2 or (len(turn.ids) == 2 and not turn.broker._pending):
+            f.now = turn.start + 31
+            if event == "stop":
+                f.stop = True
+            elif event == "withdraw":
+                f.grant = None
+                turn.broker.revoke()
+        return f.scope
+
+    f.active = active
+    result = turn.run()
+    assert f.now == turn.start + 31 and len(f.requests) == 2
+    assert result.outcomes == ("verified",) and result.reviews == len(f.effects) == 1
+    if event == "timeout":
+        assert (result.status, result.reason) == ("limited", "timeout")
+        assert result.answer == "Here is the draft."
+    else:
+        assert result.status == "cancelled" and not result.answer
+
+
+def test_short_grant_expires_during_the_final_cancellation_check():
+    f = Fixture(permission())
+    f.grant = ClientGrant(
+        scope=f.scope, expires=10, permissions=(permission(),), prompt=PROMPT
+    )
+    polls = []
+
+    def cancelled():
+        polls.append(True)
+        if len(polls) == 2:
+            f.now = f.grant.expires
+        return False
+
+    def send(request, stopped):
+        turn.cancelled = cancelled
+        if stopped():
+            raise PilotError("cancelled")
+        f.requests.append(request)
+        return Reply("Too late.")
+
+    f.complete = send
+    turn = f.turn()
+    result = turn.run()
+    assert f.now == 10 and not f.requests
+    assert result.status == "cancelled" and not result.answer
+
+
+def test_last_clock_sample_cannot_start_a_late_review_or_write():
+    def trial(late_at):
+        f = Fixture(permission(SAVE))
+        samples = 0
+        starts = []
+
+        def clock():
+            nonlocal samples
+            samples += 1
+            if samples == late_at:
+                f.now = turn.start + 30
+            return f.now
+
+        def review(preview):
+            starts.append(f.now - turn.start - turn.broker.review_seconds)
+            return Decision(preview.token, "yes")
+
+        def persist(scope, action, projection, args, fields, stopped):
+            if stopped():
+                raise PilotError("cancelled")
+            starts.append(f.now - turn.start - turn.broker.review_seconds)
+            return Fixture.invoke(f, scope, action, projection, args, fields, stopped)
+
+        f.invoke = persist
+        turn = f.turn(batch(SAVE), Reply("The hull needs two folds."), review=review)
+        turn.broker.clock = clock
+        result = turn.run()
+        if late_at is None:
+            assert starts == [0, 0] and result.outcomes == ("verified",)
+        assert all(elapsed < 30 for elapsed in starts), late_at
+        return samples
+
+    for late_at in range(1, trial(None) + 1):
+        trial(late_at)
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "I went ahead and saved Deck.",
+        "I went ahead and added Deck.",
+        "Deck’s saved for tomorrow.",
+        "This time I did save Deck.",
+        "I’ve put Deck on your task list.",
+        "I have gone ahead and scheduled Deck for tomorrow.",
+    ],
+)
+def test_direct_or_read_only_claim_cannot_precede_a_skipped_write(claim):
+    direct = Fixture()
+    result = direct.turn(Reply(claim)).run()
+    assert result.reason == "unverified_claim" and not result.answer
+    f = Fixture(permission(reuse="turn"), permission(SAVE))
+    result = f.turn(
+        batch(SEARCH, text=claim),
+        batch(SAVE, text="The independent draft."),
+        review=lambda p: Decision(p.token, "skip"),
+    ).run()
+    assert result.outcomes == ("ok", "denied") and len(f.effects) == 1
+    assert result.answer == "The independent draft." and len(f.requests) == 2
