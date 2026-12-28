@@ -61,6 +61,14 @@ class Operation:
 
 
 @dataclass(frozen=True, kw_only=True)
+class Observation(Operation):
+    """Standalone read with its own field rules and broker-side validation."""
+
+    accepts: Callable[[frozenset[str]], bool]
+    project: Callable[[dict, dict, frozenset[str]], dict]
+
+
+@dataclass(frozen=True, kw_only=True)
 class Capability(Operation):
     example: str
     needs: tuple[str, ...]

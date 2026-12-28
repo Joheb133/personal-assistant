@@ -20,8 +20,8 @@ from pydantic import ValidationError
 
 from .agent_records import _text
 from .agent_types import Call, PilotError, Provider, Request
-from .inventory import CAPABILITIES, MCP_SCOPE, TOOLS, choices, inventory
-from .operations import Capability, Tool
+from .inventory import CAPABILITIES, MCP_SCOPE, OBSERVATIONS, TOOLS, choices, inventory
+from .operations import Observation, Operation, Tool
 
 __all__ = [
     "FINAL_INSTRUCTION",
@@ -314,6 +314,9 @@ _ROUTES = {
     for tool in (TOOLS[name] for name in ("search", "recent", "read", "save_record"))
     for action in (CAPABILITIES[tool.operation],)
 }
+for _name, _action in OBSERVATIONS.items():
+    _projection = TOOLS[_name]
+    _ROUTES[_action.id, _projection.id] = _action, _projection
 
 
 @dataclass(frozen=True, kw_only=True, repr=False)
@@ -418,7 +421,7 @@ class Adapter(Protocol):
     def invoke(
         self,
         scope: Scope,
-        action: Capability,
+        action: Operation,
         projection: Tool,
         args: dict,
         fields: frozenset[str],
@@ -431,7 +434,9 @@ class Adapter(Protocol):
 _SUMMARY = {"ref", "kind", "title", "date", "origin", "excerpt", "position_seconds"}
 
 
-def _permitted_fields(tool):
+def _permitted_fields(action, tool):
+    if isinstance(action, Observation):
+        return set(action.result_fields)
     if tool.name in ("search", "recent"):
         return {"results." + name for name in _SUMMARY}
     if tool.review:
@@ -455,7 +460,7 @@ class Permission:
 
     def __post_init__(self, arguments):
         try:
-            _, tool = _ROUTES[self.operation, self.projection]
+            action, tool = _ROUTES[self.operation, self.projection]
             args = _arguments(tool, arguments)
             fingerprint = _digest([self.operation, self.projection, args])
         except (KeyError, TypeError, ValueError):
@@ -464,8 +469,17 @@ class Permission:
             self.reuse not in ("once", "turn")
             or type(self.observe) is not frozenset
             or type(self.disclose) is not frozenset
-            or not (self.observe | self.disclose) <= _permitted_fields(tool)
+            or not (self.observe | self.disclose) <= _permitted_fields(action, tool)
             or (not tool.review and not self.disclose <= self.observe)
+            or (
+                isinstance(action, Observation)
+                and (
+                    self.act is not False
+                    or self.retain is not False
+                    or not action.accepts(self.observe)
+                    or not action.accepts(self.disclose)
+                )
+            )
         ):
             raise ValueError("Invalid field or reuse rule")
         object.__setattr__(self, "fingerprint", fingerprint)
@@ -550,7 +564,7 @@ def _scalar(name, value):
 
 
 def _client_call(call):
-    """Detach the four standalone tools' flat inputs without recursive copying."""
+    """Detach the standalone tools' flat inputs without recursive copying."""
     if (
         type(call) is not Call
         or type(call.call_id) is not str
@@ -711,7 +725,7 @@ class ClientBroker(Broker):
         for action, tool in _ROUTES.values():
             if self.grant.scope.client in action.clients:
                 reason = self._reason(tool)
-                if full or not reason:
+                if not reason or (full and not isinstance(action, Observation)):
                     yield tool, reason
 
     def _permissions(self, tool, local):
@@ -745,7 +759,7 @@ class ClientBroker(Broker):
     def allows(self, tool, *, local=False):
         return any(self._permissions(tool, local))
 
-    def _project(self, tool, args, data, fields, local):
+    def _project(self, action, tool, args, data, fields, local):
         # Never pass a source dictionary, nested metadata or a storage ID through.
         if (
             type(data) is not dict
@@ -769,7 +783,9 @@ class ClientBroker(Broker):
                 result["ref"] = token
             return result
 
-        if tool.name in ("search", "recent"):
+        if isinstance(action, Observation):
+            result = action.project(args, data, fields)
+        elif tool.name in ("search", "recent"):
             rows = data["results"]
             if type(rows) is not list or len(rows) > args.get("limit", 3):
                 raise ValueError
@@ -918,11 +934,13 @@ class ClientBroker(Broker):
                 break
         else:
             return denied
-        if p.fingerprint in self._seen:
-            return Outcome("duplicate", {}), None
-        self._seen.add(p.fingerprint)
-        scope = self.grant.scope
         action, projection = _ROUTES[p.operation, p.projection]
+        # A changed limit or audience cannot turn one snapshot into polling.
+        key = action.id if isinstance(action, Observation) else p.fingerprint
+        if key in self._seen:
+            return Outcome("duplicate", {}), None
+        self._seen.add(key)
+        scope = self.grant.scope
         fields = p.observe if local else p.disclose
         deadline = None
         if tool.review:
@@ -975,7 +993,7 @@ class ClientBroker(Broker):
                     return Outcome("unknown", {}), p
             else:
                 self._check(stopped)
-            result = self._project(tool, args, data, fields, local)
+            result = self._project(action, tool, args, data, fields, local)
         except _ActiveTimeout:
             if tool.review:
                 return Outcome("unknown", {}), p
