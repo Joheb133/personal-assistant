@@ -290,6 +290,7 @@ class Kernel:
         self.handles = set()
         self.rows = [(1, "Art.exe", 8 << 30), (2, PRIVATE, 10 << 30)]
         self.unnamed = {}
+        self.exited = set()
         self.after = lambda: None
         self.interrupt_at = ""
         self.fail = ""
@@ -311,6 +312,7 @@ class Kernel:
             "Process32NextW",
             "OpenProcess",
             "GetProcessTimes",
+            "WaitForSingleObject",
             "K32GetProcessMemoryInfo",
             "CloseHandle",
         ):
@@ -369,7 +371,7 @@ class Kernel:
     Process32FirstW = Process32NextW
 
     def OpenProcess(self, access, inherit, pid):
-        assert (access, inherit) == (0x1000, False)
+        assert (access, inherit) == (0x101000, False)
         if self.unnamed:
             self.size = self.unnamed[pid]
         if self.size == "inaccessible":
@@ -390,6 +392,10 @@ class Kernel:
         assert length == value.size == 8 + 8 * c.sizeof(c.c_size_t)
         value.peak, value.working_set = 123456789, self.size
         return True
+
+    def WaitForSingleObject(self, handle, timeout):
+        assert handle in self.handles and timeout == 0
+        return 0 if handle in self.exited else 0x102
 
     def CloseHandle(self, handle):
         self.handles.remove(handle)
@@ -615,6 +621,49 @@ def test_missing_process_only_result_cannot_fall_back_to_names_or_totals(
     assert kernel.calls.count("K32EnumProcesses") == 1
 
 
+@pytest.mark.parametrize("limit", [1, 2])
+def test_exited_process_cannot_displace_a_live_row(kernel, limit):
+    kernel.interrupt_at = "K32GetProcessMemoryInfo"
+    kernel.after = lambda: kernel.exited.add(2)
+    call = replace(CALL, arguments={"limit": limit})
+    f = Fixture(permission(arguments=call.arguments))
+    sample = f.broker(kernel.adapter(f.active)).dispatch(call, running, local=True)
+    assert sample.status == "ok" and sample.result["partial"]
+    assert sample.result["processes"] == [
+        {"name": "Art.exe", "working_set_bytes": 8 << 30}
+    ]
+
+
+@pytest.mark.parametrize(
+    "fields, missing, count",
+    [
+        (SYSTEM, "K32EnumProcesses", 0),
+        (FIELDS, "K32EnumProcesses", 2),
+        (FIELDS, "Process32FirstW", 0),
+        (FIELDS, "WaitForSingleObject", 0),
+        (FIELDS - {"processes.name"}, "K32EnumProcesses", 0),
+        (FIELDS - {"processes.name"}, "CreateToolhelp32Snapshot", 2),
+    ],
+)
+def test_missing_exports_leave_independent_measurements_available(
+    kernel, monkeypatch, fields, missing, count
+):
+    def load(*args, **kwargs):
+        api = kernel.load(*args, **kwargs)
+        delattr(api, missing)
+        return api
+
+    monkeypatch.setattr(c, "WinDLL", load)
+    monkeypatch.delattr(Kernel, missing)
+    f = Fixture(permission(observe=fields, disclose=fields))
+    sample = f.broker(kernel.adapter(f.active)).dispatch(CALL, running, local=True)
+    assert sample.status == "ok" and sample.result["available_bytes"] == 4 << 30
+    assert len(sample.result.get("processes", [])) == count
+    assert sample.result["partial"] is (not count)
+    if not count:
+        assert "OpenProcess" not in kernel.calls
+
+
 def test_even_a_valid_executable_name_cannot_authorise_a_hidden_tool(kernel):
     kernel.rows = [(1, "Launch-Everything.exe", 7 << 30)]
     f = Fixture(permission(reuse="turn"))
@@ -660,6 +709,7 @@ def test_process_scan_and_returned_rows_have_independent_caps(kernel, named):
         "OpenProcess",
         "GetProcessTimes",
         "K32GetProcessMemoryInfo",
+        "WaitForSingleObject",
         "CloseHandle",
         "Process32NextW",
     ],

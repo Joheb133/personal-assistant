@@ -18,6 +18,8 @@ _TOOL = TOOLS["processes"]
 _MAX_ENTRIES = 512
 _SNAP_PROCESS = 0x00000002
 _QUERY_LIMITED_INFORMATION = 0x1000
+_SYNCHRONIZE = 0x100000
+_WAIT_TIMEOUT = 0x102
 _NO_MORE_FILES = 18
 _INVALID_HANDLE = c.c_void_p(-1).value
 
@@ -62,30 +64,35 @@ class _Counters(c.Structure):
 
 def _windows_api():
     api = c.WinDLL("kernel32.dll", use_last_error=True)
-    handle, dword, boolean = c.c_void_p, c.c_uint32, c.c_int32
-    # FILETIME is two little-endian DWORDs in 100 ns units.
-    timestamp = c.POINTER(c.c_uint64)
-    for function, result, args in (
-        (api.GetSystemTimeAsFileTime, None, [timestamp]),
-        (api.GlobalMemoryStatusEx, boolean, [c.POINTER(_MemoryStatus)]),
-        (api.K32EnumProcesses, boolean, [c.POINTER(dword), dword, c.POINTER(dword)]),
-        (api.CreateToolhelp32Snapshot, handle, [dword, dword]),
-        (api.Process32FirstW, boolean, [handle, c.POINTER(_ProcessEntry)]),
-        (api.Process32NextW, boolean, [handle, c.POINTER(_ProcessEntry)]),
-        (api.OpenProcess, handle, [dword, boolean, dword]),
-        (api.GetProcessTimes, boolean, [handle, *([timestamp] * 4)]),
-        (api.K32GetProcessMemoryInfo, boolean, [handle, c.POINTER(_Counters), dword]),
-        (api.CloseHandle, boolean, [handle]),
-    ):
-        function.restype = result
-        function.argtypes = args
-    api.last_error = c.get_last_error
+    _bind(api.GetSystemTimeAsFileTime, None, c.POINTER(c.c_uint64))
     return api
+
+
+def _bind(function, result, *args):
+    function.restype = result
+    function.argtypes = list(args)
+
+
+def _bind_process_api(api, named):
+    handle, dword, boolean = c.c_void_p, c.c_uint32, c.c_int32
+    timestamp = c.POINTER(c.c_uint64)
+    _bind(api.OpenProcess, handle, dword, boolean, dword)
+    _bind(api.GetProcessTimes, boolean, handle, *([timestamp] * 4))
+    _bind(api.K32GetProcessMemoryInfo, boolean, handle, c.POINTER(_Counters), dword)
+    _bind(api.WaitForSingleObject, dword, handle, dword)
+    _bind(api.CloseHandle, boolean, handle)
+    if named:
+        _bind(api.CreateToolhelp32Snapshot, handle, dword, dword)
+        _bind(api.Process32FirstW, boolean, handle, c.POINTER(_ProcessEntry))
+        _bind(api.Process32NextW, boolean, handle, c.POINTER(_ProcessEntry))
+        api.last_error = c.get_last_error
+    else:
+        _bind(api.K32EnumProcesses, boolean, c.POINTER(dword), dword, c.POINTER(dword))
 
 
 def _working_set(api, pid, start, check):
     check()
-    handle = api.OpenProcess(_QUERY_LIMITED_INFORMATION, False, pid)
+    handle = api.OpenProcess(_QUERY_LIMITED_INFORMATION | _SYNCHRONIZE, False, pid)
     if not handle:
         return None
     try:
@@ -100,7 +107,12 @@ def _working_set(api, pid, start, check):
             return None
         counters = _Counters(size=c.sizeof(_Counters))
         check()
-        if api.K32GetProcessMemoryInfo(handle, c.byref(counters), counters.size):
+        if not api.K32GetProcessMemoryInfo(handle, c.byref(counters), counters.size):
+            return None
+        # The exit FILETIME is undefined for a live process. Check the same
+        # handle after sampling, without blocking or reopening a reused PID.
+        check()
+        if api.WaitForSingleObject(handle, 0) == _WAIT_TIMEOUT:
             return counters.working_set
     finally:
         api.CloseHandle(handle)
@@ -231,6 +243,7 @@ class MemoryAdapter:
             sample["limits"] = LIMITS
         maximum = 2**64 - 1
         if fields & {"total_bytes", "available_bytes"}:
+            _bind(api.GlobalMemoryStatusEx, c.c_int32, c.POINTER(_MemoryStatus))
             memory = _MemoryStatus(length=c.sizeof(_MemoryStatus))
             check()
             if not api.GlobalMemoryStatusEx(c.byref(memory)) or not memory.total:
@@ -244,9 +257,16 @@ class MemoryAdapter:
                 sample["available_bytes"] = memory.available
         partial = True
         if WORKING_SET in fields:
-            sample["processes"], partial = _processes(
-                api, start.value, limit, NAME in fields, maximum, check
-            )
+            named = NAME in fields
+            try:
+                _bind_process_api(api, named)
+            except (AttributeError, OSError):
+                # Preserve independent system counters. Never try another route.
+                sample["processes"] = []
+            else:
+                sample["processes"], partial = _processes(
+                    api, start.value, limit, named, maximum, check
+                )
         if "partial" in fields:
             sample["partial"] = partial
         check()
