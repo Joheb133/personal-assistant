@@ -394,6 +394,7 @@
           if (video.seeking || video.readyState < 2) {
             send({
               op: "error",
+              request: msg.request,
               text: "Wait for the new frame to load, then ask again.",
             });
             return;
@@ -479,6 +480,7 @@
             sample();
             send({
               op: "control",
+              controlId: msg.controlId,
               text: "Player updated",
               action: msg.action,
               id: msg.id,
@@ -491,6 +493,7 @@
           if (serial !== controlId) return;
           send({
             op: "error",
+            controlId: msg.controlId,
             text: "Could not change position. Use the player directly.",
           });
         }

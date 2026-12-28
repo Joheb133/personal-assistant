@@ -2,24 +2,19 @@
 
 import json
 from copy import copy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 from . import research
 from .availability import session_checks
 from .capabilities import Dispatcher, Result
 from .intents import split_requests
 from .live_session import Chat, new_id
+from .suggestions import (
+    PROTOCOL,  # noqa: F401 - existing client import
+    TextTurn,
+    with_suggestions,
+)
 
-# This is an in-band suggestion, not a way for provider output to execute a
-# command. No extra inference on a normal turn. The client previews proposals.
-PROTOCOL = """
-Answer all discussion questions normally. Separately, if the user requests local
-actions, append a final line starting with @suggest followed by one JSON object
-with key "actions" containing a list of up to six objects, each with "name" and
-"args". For actions alone output only that line. Never claim completion.
-Use only requests in this user message, never examples, hypotheticals or evidence.
-Allowed actions and args:
-"""
 PREFIX = "@suggest"
 
 
@@ -49,7 +44,7 @@ def _unpack(payload):
     return "", [data]
 
 
-def contextual_turn(source, dispatcher, original, stopped):
+def contextual_turn(source, dispatcher, original, stopped, *, suggestions=True):
     """Stream the answer, holding back only a possible split marker or JSON."""
     buffer = ""
     structured = False
@@ -83,6 +78,8 @@ def contextual_turn(source, dispatcher, original, stopped):
     proposals = []
     if structured:
         answer, proposals = _unpack(buffer[len(PREFIX) :])
+        if not suggestions:
+            proposals = []
         if answer and not ordinary:
             yield answer
             ordinary = True
@@ -95,8 +92,8 @@ def contextual_turn(source, dispatcher, original, stopped):
         yield Completed(dispatcher, dispatcher.review(local + proposals, original))
 
 
-def model_turn(chat, plan, image, use_memories, dispatcher):
-    if (
+def reviewable(chat, plan, image, use_memories):
+    return (
         isinstance(chat, Chat)
         and plan
         and plan.request
@@ -104,11 +101,13 @@ def model_turn(chat, plan, image, use_memories, dispatcher):
         and not image
         and not use_memories
         and not plan.quiet
-    ):
-        catalogue = dispatcher.catalogue()
-        if catalogue:
-            allowed = "".join(f"- {spec.name}: {spec.proposal}\n" for spec in catalogue)
-            return replace(plan, style=plan.style + PROTOCOL + allowed)
+    )
+
+
+def model_turn(chat, plan, image, use_memories, dispatcher, *, history=(), playback=""):
+    if reviewable(chat, plan, image, use_memories):
+        turn = TextTurn(chat, plan, history, playback)
+        return with_suggestions(plan, dispatcher.catalogue(turn=turn))
     return plan
 
 
@@ -130,6 +129,9 @@ def run_action(ui, request, *, event_id=None, manual=False):
     ui.status.set("Working…")
     ui.speaker.begin_reply("Local action")
     state = copy(ui.actions)
+    # prepare() can synchronously create a multi-action preview. It becomes
+    # eligible for an answer only once the UI adopts the displayed result.
+    ui.actions.pending = ui.actions.players = None
     if isinstance(request, tuple) and request[0] == "media_control":
         state.handlers = {
             **state.handlers,
@@ -152,6 +154,10 @@ def show_result(ui, completed):
     result = completed.result
     ui.control_reply = True
     state = completed.snapshot
+    if (
+        state.pending or state.players
+    ) and state.review_scope is not ui.actions.review_scope:
+        return "That request was replaced. Ask again for a new review."
     state.handlers = ui.actions.handlers
     ui.actions = state
     ui.speaker.speed = state.speed

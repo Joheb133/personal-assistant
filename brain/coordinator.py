@@ -146,6 +146,65 @@ class Result:
     error: str = ""
 
 
+def paired_plans(chat, query):
+    """Build both final requests without reserving either branch."""
+    for model, style in (
+        (
+            chat.overview(),
+            "Start with a short, intuitive explanation. Use at most two sentences.",
+        ),
+        (
+            chat,
+            "Give a deeper explanation with one concrete example and relevant caveats.",
+        ),
+    ):
+        yield (
+            model,
+            Plan(
+                request=query,
+                quiet=True,
+                override=True,
+                checks=False,
+                style=style + " No follow-up questions.",
+            ),
+        )
+
+
+def task_plan(kind, query, conversation):
+    if kind == "side":
+        # No persistence or pending lesson clarification inside a side question.
+        settings = Conversation(
+            defaults=dict(conversation.defaults),
+            session=dict(conversation.session),
+            started=True,
+        )
+        return settings.plan(query, adaptive=True)
+    return Plan(
+        request=query,
+        quiet=True,
+        checks=False,
+        override=True,
+        style="Give a self-contained answer with no follow-up questions.",
+    )
+
+
+def task_prompt(kind, plan, context=""):
+    """Complete side and thinking prompts, or the smallest legal lookup summary."""
+    if kind == "research":
+        return research.summary_prompt(plan.request, [research.Source("x", "", "x")])
+    if kind == "think":
+        return (
+            "Consider this question carefully. Give a clear conclusion with supporting reasons "
+            "and limitations in at most 180 words. No live lookup has been performed.\n"
+            + plan.request
+        )
+    return (
+        context
+        + "Brief side question. Answer directly in one or two sentences, then stop.\n"
+        + plan.request
+    )
+
+
 class Coordinator:
     """One foreground discussion, one short aside, one explicitly invited task."""
 
@@ -352,30 +411,14 @@ class Coordinator:
         if kind == "pair":
             if not pair_model or not pair_model.quick:
                 raise ValueError("Choose a second model in Assistant Models first.")
-            fast = pair_model.overview()
             side = Job("side", query, paired=True)
             work = Job("think", query, paired=True)
-            branches = []
-            for job, model, style in (
-                (
-                    side,
-                    fast,
-                    "Start with a short, intuitive explanation. Use at most two sentences.",
-                ),
-                (
-                    work,
-                    pair_model,
-                    "Give a deeper explanation with one concrete example and relevant caveats.",
-                ),
-            ):
-                plan = Plan(
-                    request=query,
-                    quiet=True,
-                    override=True,
-                    checks=False,
-                    style=style + " No follow-up questions.",
+            branches = [
+                (job, model, plan)
+                for job, (model, plan) in zip(
+                    (side, work), paired_plans(pair_model, query), strict=True
                 )
-                branches.append((job, model, plan))
+            ]
             budget = getattr(pair_model, "budget", None)
             if isinstance(budget, ProviderBudget):
                 # Both prompts are final here (override style, no history).
@@ -395,14 +438,8 @@ class Coordinator:
                 raise
             return self.work
         job = Job(kind, query)
-        # No persistence or pending lesson clarification inside a side question.
-        settings = Conversation(
-            defaults=dict(conversation.defaults),
-            session=dict(conversation.session),
-            started=True,
-        )
+        plan = task_plan(kind, query, conversation)
         if kind == "side":
-            plan = settings.plan(query, adaptive=True)
             self.cancel_side()
             self.side = job
             self.listening = False
@@ -419,13 +456,6 @@ class Coordinator:
             self.cancel_work()
             self.work = job
             history, context = (), ""
-            plan = Plan(
-                request=query,
-                quiet=True,
-                checks=False,
-                override=True,
-                style="Give a self-contained answer with no follow-up questions.",
-            )
         try:
             self._launch(job, provider, plan, history, context)
         except Exception:
@@ -452,9 +482,7 @@ class Coordinator:
                     # Every usable result needs one nonempty title and excerpt.
                     # Check the smallest legal envelope before disclosing a topic.
                     chat = provider()
-                    minimum = research.summary_prompt(
-                        job.question, [research.Source("x", "", "x")]
-                    )
+                    minimum = task_prompt(job.kind, plan)
                     chat.prepare(minimum, (), None, plan.style)
                     if job.stop.is_set():
                         return
@@ -464,20 +492,8 @@ class Coordinator:
                 if not sources:
                     raise ValueError("No matching Wikipedia sources.")
                 prompt = research.summary_prompt(job.question, sources)
-            elif job.paired:
-                prompt = plan.request
-            elif job.kind == "think":
-                prompt = (
-                    "Consider this question carefully. Give a clear conclusion with supporting reasons "
-                    "and limitations in at most 180 words. No live lookup has been performed.\n"
-                    + job.question
-                )
-            else:
-                prompt = (
-                    context
-                    + "Brief side question. Answer directly in one or two sentences, then stop.\n"
-                    + plan.request
-                )
+            elif not job.paired:
+                prompt = task_prompt(job.kind, plan, context)
             if job.stop.is_set():
                 return
             if self.budget is not None and job.reservation is None:

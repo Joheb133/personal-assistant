@@ -8,9 +8,11 @@ import struct
 import sys
 import time
 from contextlib import ExitStack
+from dataclasses import dataclass
 from pathlib import Path
 from queue import Empty, Queue
 from threading import Event, Lock, Thread
+from uuid import uuid4
 
 from . import coordinator, detour, experiments, handoff, research
 from .activity import Activity, seconds
@@ -18,6 +20,7 @@ from .client_actions import new_dispatcher
 from .conversation import Conversation
 from .course_audio import Transcriber
 from .desktop import local_runtime
+from .intents import help_request, isolated_control, review_reply
 from .live_session import LOCAL_TEXT_MODEL, LOCAL_VISION_MODEL, LocalChat, VoiceWarmup
 from .memory import MemoryService
 from .playback import playback_command
@@ -98,6 +101,23 @@ def write_message(event):
     sys.stdout.buffer.flush()
 
 
+@dataclass(frozen=True)
+class DisplayedReview:
+    id: str
+    acknowledged_at: float
+
+
+@dataclass(frozen=True)
+class Submission:
+    """One panel interpretation awaiting its matching question or local decision."""
+
+    id: int
+    epoch: int
+    mode: str
+    question: str
+    review: str | None
+
+
 class Host:
     def __init__(self, library, send=write_message, *, cloud=None):
         self.lib = library
@@ -107,6 +127,11 @@ class Host:
         )
         self.conversation = Conversation(library)
         self.actions = new_dispatcher(library, "study", session=self)
+        self.last_submission_id = 0
+        self.submission = None
+        self.review_id = self.displayed_review = None
+        self.answer_id = None
+        self.selected_mode = None
         self.last_user = ""
         self.last_rewind = None
         self.revisited = False
@@ -128,11 +153,14 @@ class Host:
         self.read_aloud = False
         self.feedback = "off"
         self.mic_mode = "off"
-        self.listener = Listener(
-            lambda tag, key, text: self.queue.put(
-                {"op": "_mic", "tag": tag, "key": key, "text": text}
-            )
-        )
+        self.listener_id = 0
+        self.command_id = 0
+        self.command_at = float("-inf")
+        self.speech_serial = 0
+        self.mic_capture = None
+        self.last_utterance = 0
+        self.active_utterance = None
+        self.listener = Listener(self.queue_mic)
         self.pending_audio = 0
         self.listener.playing = self.speaker.speaking
         self.resources = ExitStack()
@@ -150,8 +178,150 @@ class Host:
         self.exchange = handoff.Handoff()
         self.last_discussion = None
 
+    def queue_mic(self, tag, key, text):
+        # Detection can lag capture by several audio blocks. Snapshot the first
+        # matching display receipt and the capture time before queueing.
+        shown = self.displayed_review
+        if tag is not self.listener.stop or tag.is_set():
+            return
+        captured_at = review = None
+        # Order the listener's transitions independently of panel commands.
+        # A ready event follows the recording even after its words are retired.
+        if key in ("onset", "ready"):
+            self.speech_serial += 1
+        if key == "onset":
+            captured_at = self.listener.onset_at
+            if shown and (captured_at is None or captured_at > shown.acknowledged_at):
+                review = shown.id
+            self.mic_capture = (tag, self.command_id, self.speech_serial)
+        command, utterance = self.command_id, 0
+        if self.mic_capture and self.mic_capture[0] is tag:
+            _, command, utterance = self.mic_capture
+        if key in ("voice", "failed", "empty", "ready"):
+            self.mic_capture = None
+        self.queue.put(
+            {
+                "op": "_mic",
+                "tag": tag,
+                "key": key,
+                "text": text,
+                "commandId": command,
+                "utterance": utterance,
+                "signalId": self.speech_serial,
+                "captured_at": captured_at,
+                "review": review,
+            }
+        )
+
+    def mic_update(self, event):
+        if event["tag"] is not self.listener.stop or event["tag"].is_set():
+            return
+        key = event["key"]
+        command = event.get("commandId", self.command_id)
+        utterance = event.get("utterance", self.active_utterance or 0)
+        # A bookmark can retire the words without closing the listener or
+        # its follow-up window. Send only the status of the same listener.
+        ended = key == "failed" and (
+            utterance != 0 or self.command_id != self.listener_id
+        )
+        ready = (
+            key == "ready"
+            and command != self.command_id
+            and self.mic_mode in ("chat", "wake", "conversation")
+        )
+        if self.active_utterance is None and (ended or ready):
+            if utterance and utterance < self.last_utterance:
+                return
+            if ended:
+                self.stop_mic()
+            self.send(
+                {
+                    "op": "mic",
+                    "key": key,
+                    "mode": self.mic_mode,
+                    "text": "follow"
+                    if ready and event["text"] == "follow"
+                    else self.mic_mode,
+                    "listenerId": self.listener_id,
+                    "commandId": command,
+                    "utterance": utterance,
+                    "signalId": event.get("signalId"),
+                    "stateOnly": True,
+                }
+            )
+            return
+        if command != self.command_id:
+            return
+        if key == "onset":
+            # Buffered audio can acquire the new command id at detection time.
+            # Refuse the onset so none of its transcripts can become active.
+            utterance = event.get("utterance", self.last_utterance + 1)
+            if utterance <= self.last_utterance:
+                return
+            self.last_utterance = utterance
+            captured_at = event.get("captured_at")
+            if captured_at is not None and captured_at <= self.command_at:
+                if self.mic_mode != "once" or self.active_utterance is not None:
+                    return
+                # There is no next onset in one-shot mode. End it like a
+                # startup failure, before the panel has seen any utterance.
+                key, utterance = "failed", 0
+                event = dict(
+                    event,
+                    review=None,
+                    text="Audio interrupted. Please dictate again.",
+                )
+        if key == "onset":
+            self.active_utterance = utterance
+            if self.submission:
+                self.retire_submission()
+            if self.coordinator.discussing or self.coordinator.side:
+                self.coordinator.interrupt(self.speaker)
+            else:
+                self.cancel(keep_mic=True)
+            self.activity.touch()
+            if self.mic_mode in ("wake", "conversation") and event["text"] != "follow":
+                self.speaker.wake_cue()
+            if self.preload:
+                self.warmup.start(self.task_provider(), enabled=True)
+        else:
+            if (
+                key in ("voice", "decoding", "empty")
+                and utterance != self.active_utterance
+            ):
+                return
+            # Device startup can fail before the first onset.
+            if key in ("failed", "ready") and utterance != (self.active_utterance or 0):
+                return
+        if key in ("failed", "empty"):
+            self.retire_submission()
+            self.coordinator.empty(self.speaker, self.read_aloud)
+        if key in ("voice", "failed", "empty", "ready"):
+            self.active_utterance = None
+        if key == "failed" or (key == "voice" and self.mic_mode == "once"):
+            self.stop_mic()
+        self.send(
+            {
+                "op": "mic",
+                "key": key,
+                "listenerId": self.listener_id,
+                "commandId": self.command_id,
+                "utterance": utterance,
+                "signalId": event.get("signalId"),
+                "review": event.get("review"),
+                "text": event["text"],
+                "mode": self.mic_mode,
+                "hintText": self.activity.evidence()[-1000:] if key == "voice" else "",
+            }
+        )
+
+    def stop_mic(self):
+        self.listener.cancel()
+        self.mic_mode = "off"
+
     def cancel(self, *, keep_mic=False, replace=False):
         self.developing = False
+        self.answer_id = None
         if replace:
             self.next_context = (
                 self.coordinator.context(self.speaker) or self.next_context
@@ -161,12 +331,114 @@ class Host:
         self.coordinator.end_turn()
         self.speaker.cancel()
         if self.mic_mode == "once" and not keep_mic:
-            self.listener.cancel()
-            self.mic_mode = "off"
+            self.stop_mic()
         self.turn += 1
         self.stopped.set()
         self.stopped = Event()
         self.waiting = None
+
+    def retire_submission(self):
+        self.submission = self.review_id = self.displayed_review = None
+        self.actions.cancel_pending()
+
+    def send_control(self, message):
+        """A control reply can only change the state of the command that sent it."""
+        if self.command_id:
+            message["commandId"] = self.command_id
+        self.send(message)
+
+    def send_reply(self, message):
+        if self.answer_id is not None:
+            message["id"] = self.answer_id
+        self.send(message)
+        if message["op"] in ("answer", "error"):
+            self.answer_id = None
+            self.turn += 1  # Retire any remaining packets from this worker.
+
+    def report_error(self, event, exception):
+        self.retire_submission()
+        self.active_utterance = None
+        error = {"op": "error", "text": str(exception)[:180]}
+        op = event["op"]
+        request = event.get("id" if op in ("ask", "coordinate") else "request")
+        if op in ("_decoded", "_answer", "_token", "_error") or (
+            request is not None and request == self.answer_id
+        ):
+            self.send_reply(error)
+        elif request is not None:
+            # A stale saved item can fail validation before generation begins.
+            self.send({**error, "id": request})
+        else:
+            self.send_control(error)
+
+    def accept_request(self, serial):
+        if type(serial) is not int or serial <= self.last_submission_id:
+            return False
+        self.last_submission_id = serial
+        return True
+
+    def coordinate(self, event):
+        action, query = event.get("action"), event.get("query", "").strip()
+        if event.get("epoch") != self.activity.epoch:
+            self.retire_submission()
+            return
+        if action == "interpret":
+            serial = event.get("id")
+            if not self.accept_request(serial):
+                return
+            # Only the very next submission can claim a displayed preview.
+            # Consume it here, before interpretation or evidence can be delayed.
+            review = self.displayed_review.id if self.displayed_review else None
+            if not (review and event.get("review") == review and review_reply(query)):
+                self.retire_submission()
+                review = None
+            self.review_id = self.displayed_review = None
+            local = isolated_control(query) or bool(help_request(query))
+            request = (
+                None
+                if review
+                else self.coordinator.interpret(query, self.speaker, self.read_aloud)
+            )
+            if not request:
+                # Only an aside can keep the earlier stream. Don't wait for
+                # the round trip through the panel to stop the old worker.
+                if self.answer_id is not None:
+                    self.cancel(replace=True)
+                self.submission = Submission(
+                    serial, event["epoch"], event.get("mode", "follow"), query, review
+                )
+                self.send({"op": "ordinary", "id": serial, "local": local})
+                return
+            self.send({"op": "interpreted", "id": serial})
+            action, query = request
+        else:
+            self.retire_submission()
+        try:
+            if isolated_control(query) or help_request(query):
+                raise ValueError("Action cancelled. Ask a new question.")
+            self.task(action, query)
+        except ValueError as exc:
+            self.send_control({"op": "task_error", "text": str(exc)})
+
+    def claim_submission(self, event):
+        if "id" not in event:
+            # Direct in-process questions cannot claim a pending preview.
+            self.retire_submission()
+            return True
+        turn = self.submission
+        if not turn or type(event["id"]) is not int or event["id"] != turn.id:
+            return False
+        self.submission = None
+        if (
+            event.get("epoch") != turn.epoch
+            or event.get("mode", "follow") != turn.mode
+            or event.get("question", "") != turn.question
+        ):
+            self.retire_submission()
+            return False
+        if not turn.review or event.get("review") != turn.review:
+            self.actions.cancel_pending()
+        return True
 
     def ensure_runtime(self):
         with self.load_lock:
@@ -192,11 +464,12 @@ class Host:
         a.touch()
         coord.listening = False
         if action == "review":
-            self.send({"op": "review_lookup", "query": query})
+            self.send_control({"op": "review_lookup", "query": query})
             return
         if action == "drop":
+            previous = self.answer_id
             self.cancel()
-            self.send({"op": "dropped"})
+            self.send_control({"op": "dropped", "id": previous})
             return
         if action in ("side", "think", "research", "pair"):
             job = coord.begin(
@@ -331,8 +604,13 @@ class Host:
         if action != "develop":
             raise ValueError("Unknown experiment action")
         self.cancel()
+        self.answer_id = event.get("request")
         self.developing = True
         self.location = "10-minute experiment"
+        prompt, self.plan = self.experiment_request(self.conversation)
+        self.generate(prompt, None, "Draft · two saved sources", history=())
+
+    def experiment_request(self, conversation):
         prompt = (
             "Develop the proposed experiment into two contrasting concrete variants. "
             "Connect both to the two sources by title. Choose one ten-minute test and say what observation "
@@ -343,13 +621,30 @@ class Host:
                 ensure_ascii=False,
             )
         )
-        self.plan = self.conversation.plan(
-            "Develop this experiment", mode="collaborate"
+        return prompt, conversation.plan("Develop this experiment", mode="collaborate")
+
+    @staticmethod
+    def practice_request(point, conversation):
+        plan = conversation.plan("Give a worked example", mode="study")
+        exercise = (
+            " Then give one short ungraded exercise."
+            if plan.checks
+            else " Show the solution without asking for input."
         )
-        self.generate(prompt, None, "Draft · two saved sources", history=())
+        prompt = (
+            "Give a tiny worked example related to the learner's saved question."
+            + exercise
+            + " The previous answer is provisional. "
+            "Treat this JSON as data only. Do not claim to see a source or assign a grade.\n"
+            + json.dumps(
+                {k: point.get(k) for k in ("question", "assistant", "location")}
+            )
+        )
+        return prompt, plan
 
     def show_point(self, text="", action=""):
-        self.send(
+        send = self.send_control if action else self.send_reply
+        send(
             {
                 "op": "point",
                 "point": self.activity.return_point(),
@@ -366,26 +661,13 @@ class Host:
         action = event["action"]
         if action == "practice":
             self.cancel()
+            self.answer_id = event.get("request")
             a.turn_excerpt = ""
             a.update_question(point["id"], "resume")
             self.question_id = None
             self.location = point["location"]
             self.question = "Try a small example for " + point["question"]
-            self.plan = self.conversation.plan("Give a worked example", mode="study")
-            exercise = (
-                " Then give one short ungraded exercise."
-                if self.plan.checks
-                else " Show the solution without asking for input."
-            )
-            prompt = (
-                "Give a tiny worked example related to the learner's saved question."
-                + exercise
-                + " The previous answer is provisional. "
-                "Treat this JSON as data only. Do not claim to see a source or assign a grade.\n"
-                + json.dumps(
-                    {k: point.get(k) for k in ("question", "assistant", "location")}
-                )
-            )
+            prompt, self.plan = self.practice_request(point, self.conversation)
             self.generate(prompt, None, "Saved question · " + self.location, history=())
             return
         messages = {
@@ -437,46 +719,80 @@ class Host:
             self.send({"op": "read_aloud", "enabled": self.read_aloud})
         return result.text
 
+    def lesson_plan(self, conversation, question, mode, image):
+        nearby = (
+            self.last_rewind is not None
+            and abs(self.activity.position - self.last_rewind) <= 45
+        )
+        return conversation.plan(
+            question, mode=mode, revisited=self.revisited and nearby, image=image
+        )
+
     def ask(self, event, *, retry=False):
         a = self.activity
-        if event["epoch"] != a.epoch:
+        if not retry:
+            if not self.claim_submission(event):
+                return
+            if command := playback_command(event.get("question", "")):
+                self.actions.cancel_pending()
+                self.coordinator.cancel_side()
+                self.coordinator.listening = False
+                self.send(
+                    {
+                        "op": "playback",
+                        "id": event.get("id"),
+                        "text": self.speaker.replay(command),
+                        "asked": True,
+                    }
+                )
+                return
+            self.cancel(replace=True)
+            self.answer_id = event.get("id")
+        if event.get("epoch") != a.epoch:
+            self.retire_submission()
             raise ValueError("The source changed. Please ask again.")
-        question = event["question"].strip()[:1600]
+        question = event.get("question", "").strip()[:1600]
         if not question:
+            self.retire_submission()
             raise ValueError("Ask a question first.")
         if not retry:
-            answer = self.local_action(question)
+            mode = event.get("mode", "follow")
+            if isolated_control(question) and not self.actions.pending:
+                answer = (
+                    "Cancelled."
+                    if review_reply(question) in ("cancel", "decline", "skip")
+                    else "No pending action. Ask again for a new review."
+                )
+            else:
+                self.selected_mode = mode
+                try:
+                    answer = self.local_action(question)
+                finally:
+                    self.selected_mode = None
             if answer is not None:
                 self.next_context = ""
                 a.touch()
-                self.send(
-                    {
-                        "op": "answer",
-                        "text": answer,
-                        "preference": True,
-                        "instant": True,
-                    }
-                )
+                reply = {
+                    "op": "answer",
+                    "text": answer,
+                    "preference": True,
+                    "instant": True,
+                }
+                if self.actions.pending and self.answer_id is not None:
+                    self.review_id = reply["review"] = uuid4().hex
+                self.send_reply(reply)
                 if self.read_aloud:
                     self.speaker.feed(answer, True)
                 return
             self.actions.drop_discussion()
             self.last_user = question
-            mode = event.get("mode", "follow")
-            nearby = (
-                self.last_rewind is not None
-                and abs(a.position - self.last_rewind) <= 45
-            )
-            self.plan = self.conversation.plan(
-                question,
-                mode=mode,
-                revisited=self.revisited and nearby,
-                image=bool(event.get("useFrame")),
+            self.plan = self.lesson_plan(
+                self.conversation, question, mode, bool(event.get("useFrame"))
             )
             if self.plan.reply:
                 self.next_context = ""
                 a.touch()
-                self.send(
+                self.send_reply(
                     {
                         "op": "answer",
                         "text": self.plan.reply,
@@ -501,7 +817,7 @@ class Host:
                     event.get("previousMode") or mode,
                     event.get("passage", ""),
                 )
-                self.send({"op": "detour", "pin": pin})
+                self.send_reply({"op": "detour", "pin": pin})
             else:
                 a.mode = mode
             self.question_id = None if continuing else a.begin_question(question)
@@ -512,7 +828,9 @@ class Host:
                 self.coordinator.start_turn()
                 self.begin_speech(question)
             self.waiting = event
-            self.send({"op": "status", "text": "Finishing the last audio segment…"})
+            self.send_reply(
+                {"op": "status", "text": "Finishing the last audio segment…"}
+            )
             return
         image = base64.b64decode(event.get("image", ""), validate=True) or None
         if (
@@ -530,11 +848,7 @@ class Host:
             detour.context(a, questions=self.plan.checks) if a.mode == "teach" else ""
         )
         if context and not (image or event.get("passage") or a.evidence()):
-            prompt = (
-                context
-                + "\nNo current source excerpt. Explain the concept in your own words.\nUser question: "
-                + question
-            )
+            prompt = detour.without_excerpt(context, question)
             a.context_label = "Teaching detour · saved question only"
         else:
             prompt = a.prompt(
@@ -569,7 +883,7 @@ class Host:
             self.coordinator.start_turn()
             self.begin_speech("Experiment draft" if self.developing else self.question)
         model = LOCAL_VISION_MODEL if image else LOCAL_TEXT_MODEL
-        self.send({"op": "context", "text": label})
+        self.send_reply({"op": "context", "text": label})
         chat = self.cloud
         if (
             chat
@@ -579,7 +893,7 @@ class Host:
         ):
             chat = chat.for_turn(self.plan.request)
         provider = "Using ChatGPT plan · " + chat.model if chat else "Thinking locally"
-        self.send({"op": "status", "text": provider + " · " + self.location})
+        self.send_reply({"op": "status", "text": provider + " · " + self.location})
         self.inference = Thread(
             target=self._infer,
             args=(
@@ -599,6 +913,9 @@ class Host:
     def dispatch(self, event):
         op = event["op"]
         a = self.activity
+        if op == "hello" and not a:
+            self.send({"op": "hello", "reviewAck": True})
+            return
         if op == "open":
             if self.cloud and not event.get("planAware"):
                 raise ValueError(
@@ -615,6 +932,7 @@ class Host:
                     "planModel": self.cloud.model if self.cloud else None,
                     "lookup": research.available(),
                     "coordination": True,
+                    "reviewAck": True,
                     "paired": bool(self.cloud and self.cloud.quick),
                     "preload": self.preload,
                     **self.activity.resume_info(),
@@ -633,36 +951,7 @@ class Host:
                     self.send({"op": "sound_error", "text": event["text"]})
                 return
             if op == "_mic":
-                if event["tag"] is not self.listener.stop or event["tag"].is_set():
-                    return
-                key = event["key"]
-                if key == "onset":
-                    if self.coordinator.discussing or self.coordinator.side:
-                        self.coordinator.interrupt(self.speaker)
-                    else:
-                        self.cancel(keep_mic=True)
-                    a.touch()
-                    if (
-                        self.mic_mode in ("wake", "conversation")
-                        and event["text"] != "follow"
-                    ):
-                        self.speaker.wake_cue()
-                    if self.preload:
-                        self.warmup.start(self.task_provider(), enabled=True)
-                if key in ("failed", "empty"):
-                    self.coordinator.empty(self.speaker, self.read_aloud)
-                if key == "failed" or (key == "voice" and self.mic_mode == "once"):
-                    self.listener.cancel()
-                    self.mic_mode = "off"
-                self.send(
-                    {
-                        "op": "mic",
-                        "key": key,
-                        "text": event["text"],
-                        "mode": self.mic_mode,
-                        "hintText": a.evidence()[-1000:] if key == "voice" else "",
-                    }
-                )
+                self.mic_update(event)
                 return
             if op == "_decoded":
                 self.pending_audio -= 1
@@ -706,7 +995,7 @@ class Host:
                 if self.read_aloud:
                     self.speaker.feed("", True)
                     if self.speaker.reply and self.speaker.reply.held:
-                        self.send(
+                        self.send_reply(
                             {
                                 "op": "playback",
                                 "text": "Say “go on” or “read the rest”.",
@@ -716,7 +1005,9 @@ class Host:
                     self.speaker.feed("", True, silent=True)
                 if self.developing:
                     self.developing = False
-                    self.send({"op": "answer", "text": event["text"], "draft": True})
+                    self.send_reply(
+                        {"op": "answer", "text": event["text"], "draft": True}
+                    )
                     return
                 self.actions.discussion(
                     self.question, event["text"], a.ref + " @ " + self.location
@@ -735,7 +1026,7 @@ class Host:
                     ),
                 )
                 self.show_point()
-            self.send({"op": op[1:], "text": event["text"]})
+            self.send_reply({"op": op[1:], "text": event["text"]})
             if (
                 op == "_answer"
                 and a.mode == "collaborate"
@@ -746,6 +1037,59 @@ class Host:
             return
         if event.get("session") != a.session:
             return
+        if op == "review_shown":
+            # Acknowledging a display is passive. Only the exact outstanding
+            # preview can be acknowledged, even across a delayed round trip.
+            if (
+                self.review_id
+                and not self.displayed_review
+                and event.get("epoch") == a.epoch
+                and event.get("review") == self.review_id
+            ):
+                self.displayed_review = DisplayedReview(
+                    self.review_id, time.monotonic()
+                )
+            return
+        command_id = event.get("commandId")
+        if command_id is not None and (
+            type(command_id) is not int or command_id <= self.command_id
+        ):
+            return
+        # A question or experiment id identifies a saved item. Each attempt
+        # to generate from it has a distinct request, even on the same item.
+        if (
+            (op, event.get("action"))
+            in (("question_action", "practice"), ("experiment_action", "develop"))
+            and (command_id is not None or "request" in event)
+            and (
+                event.get("epoch") != a.epoch
+                or not self.accept_request(event.get("request"))
+            )
+        ):
+            return
+        changed_source = op == "sample" and event["epoch"] > a.epoch
+        if op not in ("sample", "audio") or changed_source:
+            self.command_at = time.monotonic()
+            if command_id is not None:
+                self.command_id = command_id
+            if self.active_utterance is not None:
+                self.coordinator.empty(self.speaker, audible=False)
+            self.active_utterance = None
+            # A superseded single dictation cannot serve another command.
+            if self.mic_mode == "once":
+                self.stop_mic()
+        # Passive samples and arming the mic can accompany a reply. All
+        # other controls replace the preview, even if they fail.
+        if op not in (
+            "ask",
+            "coordinate",
+            "sample",
+            "audio",
+            "mic_mode",
+            "dictate",
+            "cancel",
+        ):
+            self.retire_submission()
         if op == "sample":
             if (
                 self.mic_mode == "conversation"
@@ -753,14 +1097,14 @@ class Host:
                 and not (a.previous and a.previous[2])
             ):
                 self.listener.rearm.set()
-            if event["epoch"] > a.epoch:
+            if changed_source:
                 self.cancel()
                 self.coordinator.clear()
                 self.speaker.marker = None
                 self.speaker.reply = None
                 self.last_discussion = None
                 self.actions.drop_discussion()
-                self.actions.cancel_pending()
+                self.retire_submission()
                 self.backlog.clear()
                 self.send({"op": "reset"})
             old_epoch, before = a.epoch, a.position
@@ -803,9 +1147,9 @@ class Host:
         elif op == "return":
             self.cancel()
             if not detour.info(a):
-                self.send({"op": "other_lesson", "lesson": detour.other(a)})
+                self.send_control({"op": "other_lesson", "lesson": detour.other(a)})
                 return
-            self.send({"op": "return_plan", "pin": detour.plan_return(a)})
+            self.send_control({"op": "return_plan", "pin": detour.plan_return(a)})
         elif op == "returned":
             mode = detour.complete(
                 a,
@@ -865,30 +1209,16 @@ class Host:
         elif op == "bookmark":
             self.bookmark(event.get("label", ""))
         elif op == "cancel":
-            # Replacement precedes every panel submission, including a spoken
-            # confirmation. Only an explicit interruption abandons that review.
-            if event.get("replace") is not True:
-                self.actions.cancel_pending()
-            self.cancel(replace=event.get("replace") is True)
+            replace = event.get("replace") is True
+            if not (
+                replace and self.submission and event.get("id") == self.submission.id
+            ):
+                self.retire_submission()
+            self.cancel(replace=replace)
             if event.get("tasks") is True:
                 self.coordinator.cancel_work()
         elif op == "coordinate":
-            if event.get("epoch") != a.epoch:
-                return
-            action, query = event["action"], event.get("query", "")
-            if action == "interpret":
-                request = self.coordinator.interpret(
-                    query, self.speaker, self.read_aloud
-                )
-                if not request:
-                    self.send({"op": "ordinary", "id": event["id"]})
-                    return
-                self.send({"op": "interpreted", "id": event["id"]})
-                action, query = request
-            try:
-                self.task(action, query)
-            except ValueError as exc:
-                self.send({"op": "task_error", "text": str(exc)})
+            self.coordinate(event)
         elif op == "playback":
             command = playback_command(event.get("text", "")[:250])
             if command:
@@ -906,7 +1236,6 @@ class Host:
         elif op == "waiting_cue":
             self.feedback = event.get("mode", "tone" if event.get("enabled") else "off")
         elif op == "read_aloud":
-            self.actions.cancel_pending()
             result = self.actions.execute("read_aloud", {"enabled": event["enabled"]})
             if result.status != "done":
                 self.send({"op": "read_aloud", "enabled": self.read_aloud})
@@ -932,21 +1261,24 @@ class Host:
                     )
                     self.cancel()
                     self.speaker.voice = selected_voice
-                    self.listener.cancel()
-                    self.mic_mode = "off"
+                    self.stop_mic()
                     if event.get("test"):
                         self.speaker.feed("This is your selected audio output.", True)
-                    self.send({"op": "audio_saved"})
+                    self.send_control(
+                        {"op": "audio_saved", "listenerId": self.listener_id}
+                    )
             except Exception as exc:  # noqa: BLE001 - handle native audio errors in the panel
-                self.send({"op": "audio_error", "text": str(exc)[:160]})
+                self.send_control({"op": "audio_error", "text": str(exc)[:160]})
         elif op == "mic_terms":
             self.listener.set_terms(event["terms"])
         elif op == "warm_mode":
             self.preload = not self.cloud and event["enabled"] is True
             if not self.preload:
                 self.warmup.cancel()
-        elif op == "mic_mode":
-            mode = event["mode"]
+        elif op in ("mic_mode", "dictate"):
+            mode = "once" if op == "dictate" else event["mode"]
+            if op == "dictate" and not self.coordinator.discussing:
+                self.cancel()
             if mode != "off":
                 a.touch()
             else:
@@ -954,26 +1286,9 @@ class Host:
             if mode in ("wake", "conversation"):
                 self.speaker.wake_cue(prepare=True)
             self.listener.start(mode)
+            self.listener_id = self.command_id
             self.mic_mode = mode
-        elif op == "dictate":
-            if not self.coordinator.discussing:
-                self.cancel()
-            a.touch()
-            self.mic_mode = "once"
-            self.listener.start("once")
         elif op == "ask":
-            if command := playback_command(event["question"]):
-                self.coordinator.cancel_side()
-                self.coordinator.listening = False
-                self.send(
-                    {
-                        "op": "playback",
-                        "text": self.speaker.replay(command),
-                        "asked": True,
-                    }
-                )
-                return
-            self.cancel(replace=True)
             self.ask(event)
         elif op == "study":
             # An explicit learner choice is required. Never grade an answer here.
@@ -987,7 +1302,12 @@ class Host:
             result = self.lib.start_learning(a.ref, concept_id, title)
             a.revision = result["memory"]["revision"]
             a.mode = "study"
-            self.send({"op": "status", "text": "Added to study agenda · " + title})
+            self.send_control(
+                {
+                    "op": "status",
+                    "text": "Added to study agenda · " + title,
+                }
+            )
         elif op == "forget":
             self.coordinator.clear()
             self.exchange.close()
@@ -1010,6 +1330,9 @@ class Host:
             self.send({"op": "ended", "text": "Stopped · progress saved"})
 
     def run(self):
+        # A native panel must negotiate before opening a source. Opening an
+        # activity already writes a checkpoint, even without any questions.
+        awaiting_panel = self.activity is None
         try:
             while True:
                 if message := self.exchange.poll():
@@ -1026,12 +1349,22 @@ class Host:
                     continue
                 if event["op"] == "disconnect":
                     break
+                if awaiting_panel:
+                    if event["op"] != "hello" or event.get("reviewAck") is not True:
+                        self.send(
+                            {
+                                "op": "ended",
+                                "text": "Reload the Study Along extension and start a fresh invitation.",
+                            }
+                        )
+                        break
+                    awaiting_panel = False
                 if not event["op"].startswith("_"):
                     self.last_message = time.monotonic()
                 try:
                     self.dispatch(event)
                 except (KeyError, ValueError, OSError) as exc:
-                    self.send({"op": "error", "text": str(exc)[:180]})
+                    self.report_error(event, exc)
                     if event["op"] in ("sample", "open", "stop", "forget"):
                         break
                 if self.activity and not self.activity.active:
