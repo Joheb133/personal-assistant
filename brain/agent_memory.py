@@ -73,8 +73,15 @@ class SelectedMemory:
 
 # Remove delimited links as a unit. Treat ambiguous paths as private through
 # the whole line, since spaces can be part of the filename.
+# Match at the closing bracket even if the label is nested. When parentheses
+# are ambiguous, conservatively withhold the rest of the destination line.
+_DESTINATION = re.compile(
+    r"(?:!?\[[^\[\]]*)?\](?:"
+    r""":[ \t]*(?:\n[ \t]*)?[^\n]*(?:\n[ \t]*["'(][^\n]*)?"""
+    r"|\s*\((?:(?:[^()]|\([^()]*\))*\)|[ \t]*\n?[^\n]*))"
+)
 _LINK = re.compile(
-    r"!?\[\[[^\[\]]*\]\]|!?\[[^\[\]]*\]\s*(?:\([^()]*\)|\[[^\[\]]*\])"
+    r"!?\[\[[^\[\]]*\]\]|!?\[[^\[\]]*\]\s*\[[^\[\]]*\]"
     r"|<[^<>]*\b(?:href|src)\s*=[^<>]*>"
     r"|\b(?:https?|ftp)://[^\s<>]+"
     r"|(?<![\w-])[a-z][a-z0-9_-]*:[^\s:/\\]+\.md\b",
@@ -83,7 +90,7 @@ _LINK = re.compile(
 _FRACTION = re.compile(r"(?<![\w./:\\-])\d+/\d+(?![\w/\\-]|\.\w)")
 _PRIVATE = re.compile(
     r"[/\\]|(?<![\w-])[a-z_-][a-z0-9_-]*:\S|\bfile:|[a-f0-9]{32}|\[\[|\]\s*[:(\[]"
-    r"|[\w-]\.[a-z][a-z0-9]{1,14}\b",
+    r"|\.\d*[a-z]",
     re.IGNORECASE,
 )
 
@@ -92,14 +99,28 @@ def _safe(text, limit, *, passage=None, display=False):
     # Mask at original offsets before clipping. A window that starts inside a
     # path must not turn its tail into apparently ordinary, searchable text.
     start, end = passage or (0, len(text))
-    masked = _LINK.sub(lambda match: "\0" * len(match[0]), text)
+
+    def mask(match):
+        return "\0" * len(match[0])
+
+    # A preceding reference can otherwise consume the next link's label.
+    masked = _LINK.sub(mask, _DESTINATION.sub(mask, text))
     left = masked.rfind("\n", 0, start) + 1
     right = masked.find("\n", end)
     lines = masked[left : None if right == -1 else right].split("\n")
     for i, line in enumerate(lines):
         if _PRIVATE.search(_FRACTION.sub(" ", line)):
             lines[i] = "\0" * len(line)
-    value = "\n".join(lines)[start - left : end - left]
+    window = "\n".join(lines)
+    lo, hi = start - left, end - left
+    # Keep whole fractions. A clipped numerator can change the number or
+    # leave a leading slash that makes the broker reject the entire passage.
+    for number in _FRACTION.finditer(window):
+        if number.start() < lo < number.end():
+            lo = number.end()
+        if number.start() < hi < number.end():
+            hi = number.start()
+    value = window[lo:hi]
     if "\0" in value:
         # A marker is for the passage reader only, never for retrieval.
         value = re.sub(r"\x00+", " [path withheld] " if display else " ", value).strip()

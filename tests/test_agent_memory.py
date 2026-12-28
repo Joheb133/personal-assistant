@@ -602,6 +602,10 @@ def test_undated_checkpoints_sort_last_in_service_and_block_preview(library, sta
         "old:outside-selection-canary.md",
         "old-notes:outside-selection-canary",
         "outside-selection-canary.md",
+        "outside-selection-canary budget (1).md",
+        "outside-selection-canary.c",
+        "outside-selection-canary.7z",
+        "[fold]:\n  <outside-selection-canary>",
     ],
 )
 def test_no_paths_from_titles_passages_or_excerpts_in_provider_requests(library, path):
@@ -633,6 +637,15 @@ def test_no_paths_from_titles_passages_or_excerpts_in_provider_requests(library,
         "https://example.invalid/sources/outside-selection-canary",
         "[paper](outside-selection-canary)",
         "[paper](\noutside-selection-canary\n)",
+        "[paper](\n  <outside-selection-canary(1)>\n)",
+        "[paper](\n  <outside-selection-canary(1(2))>\n)",
+        "[paper]\n[fold](\n  outside-selection-canary\n)",
+        "[label [tag]](\n  outside-selection-canary\n)",
+        "[fold]:\n  <outside-selection-canary>",
+        "[paper]\n[fold]:\n  outside-selection-canary",
+        "outside-selection-canary budget (1).md",
+        "outside-selection-canary.c",
+        "outside-selection-canary.7z",
         "[[outside-selection-canary|paper]]",
         "old:outside-selection-canary.md",
         "outside-selection-canary/private.txt",
@@ -725,6 +738,32 @@ def test_safe_fractions_and_adjacent_prose_stay_searchable(library, extra):
     assert prose in evidence["one"]["results"][0]["excerpt"]
     assert prose in evidence["three"]["body"]
     assert PRIVATE not in client.payload
+
+
+@pytest.mark.parametrize("offset", [0, 1, 2])
+def test_window_inside_fraction_still_returns_safe_prose(library, offset):
+    prose = "Origami cranes need crisp edges."
+    body = "Fold 13/4.\n" + prose
+    note = selection(
+        library,
+        library.capture_memory(body, title="Practice"),
+        (body.index("13/4") + offset, len(body)),
+    )
+    client = Client(
+        library,
+        (note,),
+        permit(SEARCH, "ref excerpt", reuse="turn"),
+        permit(read(note.ref), "body"),
+    )
+
+    def follow(request):
+        return batch(read(outputs(request)["one"]["results"][0]["ref"]))
+
+    assert client.turn(batch(SEARCH), follow, Reply("Done")).run().status == "answered"
+    evidence = outputs(client.requests[-1])
+    for field in (evidence["one"]["results"][0]["excerpt"], evidence["three"]["body"]):
+        assert prose in field and "[path withheld]" not in field
+        assert ("3/4" in field) == (offset == 0)
 
 
 @pytest.mark.parametrize(
