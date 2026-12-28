@@ -37,6 +37,14 @@ Default to quiet during ordinary thinking pauses. After a longer hold, allow one
 
 **Implementation experiment.** Start with the existing timing rules as a baseline. Compare improved clause rules against a small local end-of-turn classifier on tentative transcripts, optionally adding acoustic cues if they improve ambiguous cases. Evaluate only at candidate pauses. Bound CPU time and context, ignore late results and fall back to local rules when unavailable. No provider, general-purpose local assistant or new model download is required by this design. See the [decision record](../DECISIONS.md#8-detecting-the-end-of-a-spoken-turn).
 
+### Local baseline
+
+The [listener](../../brain/voice.py) keeps a single onset across pauses. It continues reading the microphone during local decoding, queues at most three final segments in capture order and replays 480 ms across a 60-second cut. Only that overlap is eligible for word matching. A gap during composition, an unreadable continuation or decoder backlog beyond the bound stops the recording without submitting a prefix.
+
+The [draft rules](../../brain/spoken_draft.py) inspect up to 512 trailing characters. An uncertain opening gets an extra 700 ms. An unfinished purpose clause waits for more speech. A standalone “Let me think out loud” holds even complete sentences until “I'm done, go ahead” or “Discard that draft”. The listener can request one local acknowledgement after a second of quiet. Ordinary pauses are silent. No classifier, new model or external service is involved.
+
+After 30 seconds of quiet the listener parks unfinished text. A draft can also cross the 12,000-character submission limit. Recovery includes the crossing segment up to 24,000 characters in total. Beyond that bound recognition fails visibly and sends nothing. The [synthetic cases](../../tests/test_spoken_draft.py) exercise the listener and fake device callback. They cannot establish recognition accuracy, acoustic echo rejection or comfort with natural pauses.
+
 ## 6.6 Spoken draft acceptance tests
 
 Run paired transcript and timed synthetic audio trials without a physical microphone. Use invented examples alongside the motivating case. Verify the actual submitted text, number of requests, timing, audio playback and resulting state.
