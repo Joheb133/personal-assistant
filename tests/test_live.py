@@ -551,6 +551,18 @@ def test_conversation_controls_without_buttons(desktop, tmp_path, monkeypatch):
             service.read_memory(client.actions.focus["ref"])["body"]
             == "learn about KV cache"
         )
+        assert "Save this" in ask("I'd like to build a bike")
+        assert client.actions.pending
+        stop = next(
+            w
+            for w in client.activity_bar.winfo_children()
+            if w.cget("text") == "Stop mic & work"
+        )
+        stop.invoke()
+        assert client.status.get() == "Stopped"
+        assert not client.actions.pending
+        assert "Saved" not in ask("Yes")
+        assert service.reindex_memories()["documents"] == 3
         transcript = client.output.get("1.0", "end")
         assert "Travel home" in transcript and "moon" in transcript
         client.pause()
@@ -622,3 +634,46 @@ def test_conversation_layout_and_recovery(desktop, monkeypatch):
         assert "A question" not in client.output.get("1.0", "end")
     finally:
         root.destroy()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="optional Windows desktop")
+@pytest.mark.parametrize("scale", [96 / 72, 144 / 72])
+def test_busy_window_keeps_controls_and_transcript_readable(desktop, scale):
+    import tkinter as tk
+    from tkinter import font
+
+    from brain.live import Client
+
+    previous = desktop.tk.call("tk", "scaling")
+    desktop.tk.call("tk", "scaling", scale)
+    root = tk.Toplevel(desktop)
+    try:
+        root.geometry("+10000+10000")
+        client = Client(root, None, None, [])
+        client.start_message("A question")
+        client.write("A long answer. " * 120)
+        root.update()
+        for size in ("900x600", "780x400"):
+            root.geometry(size)
+            root.update()
+            for row in (0, 1, 5):
+                bar = root.grid_slaves(row=row)[0]
+                for widget in bar.winfo_children():
+                    if widget.winfo_manager():
+                        assert widget.winfo_ismapped()
+                        assert widget.winfo_width() >= widget.winfo_reqwidth(), widget
+        client.mic_label.set("Mic on · follow-ups (30s)")
+        client.mic_name.set("Synthetic test microphone")
+        client.playback_status.set("Replay paused · say go on to continue")
+        client.work_status.set("Background task in progress")
+        client.show_side("A short side answer")
+        root.update()
+        line = font.Font(root=root, font=client.output["font"]).metrics("linespace")
+        assert client.output.winfo_height() - 2 * int(client.output["pady"]) >= 3 * line
+        assert client.output.dlineinfo("end-1c")[3] >= line
+        for widget in client.side_bar.winfo_children():
+            assert widget.winfo_ismapped()
+            assert widget.winfo_width() >= widget.winfo_reqwidth()
+    finally:
+        root.destroy()
+        desktop.tk.call("tk", "scaling", previous)

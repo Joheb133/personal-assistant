@@ -4,7 +4,7 @@ The current release is a personal assistant with a T3 MCP interface, a Windows c
 
 ## Handoff for the next session
 
-**Windows conversation window · [#58](https://github.com/Joheb133/personal-assistant/issues/58).** The desktop now labels each speaker and groups Send with the draft. [Local controls](LIVE.md#try-it) still work offline. Synthetic Tk checks at 96 DPI covered 900×600 and 780×400, including long replies, resizing, interruption, errors and declined review. Other display scales, physical audio, real capture and signed-in sessions remain untested for this change.
+**Windows conversation window · [#58](https://github.com/Joheb133/personal-assistant/issues/58).** The desktop now labels each speaker and groups Send with the draft. [Local controls](LIVE.md#try-it) still work offline. Synthetic Tk checks at 96 DPI covered 900×600 and 780×400, including long replies, resizing, interruption, errors and declined review. The minimum grows to fit scaled controls and optional activity rows. Synthetic checks at 100% and 150% Tk scaling verified control widths and readable transcript lines during simultaneous microphone, replay, side question and background activity. Physical display scaling, audio, real capture and signed-in sessions remain untested for this change.
 
 **Before phase 5.** Follow the [branch and release workflow](DEVELOPMENT.md). This public baseline includes the phase 4 pilot. Earlier commit identifiers and tags in historical reports refer to the private development history.
 

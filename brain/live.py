@@ -157,7 +157,7 @@ class Client:
         self.tick_id = None
         root.bind("<Destroy>", self.on_destroy, add="+")
         root.bind("<Escape>", lambda _: self.pause())
-        root.bind("<Control-Shift-M>", lambda _: self.stop())
+        root.bind("<Control-Shift-M>", lambda _: self.stop_and_cancel())
         root.columnconfigure(0, weight=1)
         root.rowconfigure(2, weight=1)
 
@@ -228,10 +228,10 @@ class Client:
             )
 
         for label, callback, color in (
+            ("Interrupt", self.cancel_request, "#344e65"),
+            ("Pause all · Esc", self.pause, "#344e65"),
             ("Advanced", self.show_advanced, ink),
             ("Audio settings", self.audio_settings, ink),
-            ("Pause all · Esc", self.pause, "#344e65"),
-            ("Interrupt", self.cancel_request, "#344e65"),
         ):
             action(header, label, callback, color).pack(side="right", padx=3)
         bar = row(0)
@@ -255,7 +255,7 @@ class Client:
             fg=ink,
             font=("Segoe UI", 10, "bold"),
         ).pack(side="left")
-        button(self.activity_bar, "Stop mic & work", self.stop)
+        button(self.activity_bar, "Stop mic & work", self.stop_and_cancel)
         self.end_capture = ttk.Button(
             self.activity_bar, text="Clear screen", command=self.stop_screen
         )
@@ -286,6 +286,8 @@ class Client:
         scroll.pack(side="right", fill="y")
         self.output = tk.Text(
             transcript,
+            width=1,
+            height=4,
             state="disabled",
             wrap="word",
             padx=16,
@@ -405,7 +407,7 @@ class Client:
         button(bar, "Save", lambda: self.send("Save"))
         button(bar, "Briefing", self.briefing)
         button(bar, "Experiment", self.experiment)
-        bar = row(5)
+        bar = toolbar = row(5)
         bar.configure(style="Conversation.TFrame", padding=(15, 8, 18, 4))
         button(bar, "Dictate", self.listen)
         self.speak = tk.BooleanVar()
@@ -431,9 +433,6 @@ class Client:
         self.mode.pack(side="left", padx=5)
         self.mode.bind("<<ComboboxSelected>>", self.change_mode)
         self.mic_activity = time.monotonic()
-        ttk.Label(
-            bar, style="Conversation.TLabel", text="Shift+Enter for a new line"
-        ).pack(side="left", padx=5)
         self.add_memories = tk.BooleanVar()
         ttk.Checkbutton(
             bar,
@@ -441,6 +440,9 @@ class Client:
             text="Discuss with related notes",
             variable=self.add_memories,
         ).pack(side="right")
+        ttk.Label(
+            bar, style="Conversation.TLabel", text="Shift+Enter for a new line"
+        ).pack(side="left", padx=5)
         self.status = tk.StringVar(value="Ready")
         bar = row(6)
         bar.configure(style="Conversation.TFrame", padding=(18, 3, 18, 8))
@@ -567,6 +569,7 @@ class Client:
             side="left", padx=6
         )
         activity = row(16)
+        activity.configure(padding=(16, 2))
         activity.grid_remove()
 
         def show_activity(*_):
@@ -584,18 +587,21 @@ class Client:
             side="right"
         )
         self.side_bar = row(15)
+        self.side_bar.configure(padding=(16, 2))
+        button(self.side_bar, "Back to answer", lambda: self.task("continue"))
+        button(self.side_bar, "Dismiss", self.dismiss_side)
         self.side_text = tk.Text(
             self.side_bar,
-            height=3,
-            width=58,
+            font=("Segoe UI", 10),
+            foreground=ink,
+            height=2,
+            width=1,
             state="disabled",
             wrap="word",
             padx=6,
             pady=4,
         )
         self.side_text.pack(side="left", expand=True, fill="x")
-        button(self.side_bar, "Back to answer", lambda: self.task("continue"))
-        button(self.side_bar, "Dismiss", self.dismiss_side)
         self.side_bar.grid_remove()
         inputs = row(17)
         self.shortcuts = tk.BooleanVar()
@@ -629,6 +635,25 @@ class Client:
             state="normal" if self.context.enabled else "disabled",
             command=self.context.toggle_shortcuts,
         ).pack(side="left", padx=8)
+
+        # Leave four lines for the transcript even when optional rows appear.
+        # Measure actual themed controls, including scaled fonts, after geometry
+        # negotiation. Only fixed controls should determine the minimum width.
+        def fit_window(_=None):
+            width = max(
+                780,
+                header.winfo_reqwidth(),
+                toolbar.winfo_reqwidth(),
+                self.activity_bar.winfo_reqwidth(),
+            )
+            height = max(400, root.winfo_reqheight())
+            if root.minsize() != (width, height):
+                root.minsize(width, height)
+
+        for child in root.winfo_children():
+            if isinstance(child, (tk.Frame, ttk.Frame)):
+                for event in ("<Configure>", "<Map>", "<Unmap>"):
+                    child.bind(event, fit_window, add="+")
         self.tick()
 
     def show_advanced(self):
@@ -1128,13 +1153,21 @@ class Client:
             self.status.set("Use headphones · Ctrl+Shift+M to stop the mic")
 
     def cancel_request(self):
+        self.discard_proposals()
+        self.interrupt()
+        self.status.set("Interrupted")
+
+    def stop_and_cancel(self):
+        # Internal mode changes and typed turns also call stop().
+        self.discard_proposals()
+        self.stop()
+
+    def discard_proposals(self):
         self.actions.pending = self.actions.players = None
         if self.lookup_window and self.lookup_window.winfo_exists():
             self.lookup_window.destroy()
         self.context.cancel_review()
         self.context.question = None
-        self.interrupt()
-        self.status.set("Interrupted")
 
     def interrupt(self):
         self.context.clip_stop.set()
