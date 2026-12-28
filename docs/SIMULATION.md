@@ -1,5 +1,7 @@
 ﻿# Testing the assistant without a personal vault
 
+For authorised signed-in trials, the plan and turn benchmarks print a final `plan_usage` JSON record. The Luna pilot includes `usage_by_request` for each case and route. Compare input and cached input per call, output, reasoning, duration and missing reports before changing caching or retrieval. Keep unreported cache counts unknown. Use start offsets and durations to identify overlapping calls in session exports. Offline fixtures do not measure real plan consumption.
+
 Double-click **Test Assistant.cmd** for the short offline check. The launcher prints a pass/fail summary and the path to a fresh JSON report under `data/simulation-reports`. A run never replaces an existing report. A failed, skipped or unverified requested trial produces a nonzero exit code.
 
 ## Selecting a run

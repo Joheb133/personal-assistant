@@ -596,6 +596,16 @@ class Client:
                 from .plan_auth import USAGE
 
                 button(provider, "Manage usage", lambda: webbrowser.open(USAGE))
+        from .provider_budget import ProviderBudget
+
+        self.plan_usage = None
+        if self.cloud and isinstance(getattr(chat, "budget", None), ProviderBudget):
+            self.plan_usage = chat.budget.usage
+            self.usage_version = -1
+            usage_bar = row(18)
+            self.usage_label = ttk.Label(usage_bar, wraplength=570)
+            self.usage_label.pack(side="left", fill="x", expand=True)
+            button(usage_bar, "Usage details", self.show_usage)
         playback = row(13)
         self.playback_status = tk.StringVar()
         self.waiting_cue = tk.StringVar(value="Off")
@@ -2091,10 +2101,57 @@ class Client:
             ]
         )
 
+    def show_usage(self):
+        import json
+        import tkinter as tk
+        import webbrowser
+        from tkinter import ttk
+        from tkinter.scrolledtext import ScrolledText
+
+        from .plan_auth import USAGE
+
+        window = tk.Toplevel(self.root)
+        window.title("ChatGPT usage for this session")
+        report = ScrolledText(window, width=86, height=18, wrap="word")
+        report.pack(fill="both", expand=True)
+        meter = self.plan_usage
+
+        def refresh():
+            summary, details = meter.display()
+            report.configure(state="normal")
+            report.delete("1.0", "end")
+            report.insert(
+                "end",
+                summary + "\n\nInput / cached input / output / reasoning tokens\n"
+                "Cached and reasoning counts are subsets. -- means unreported.\n\n"
+                + details,
+            )
+            report.configure(state="disabled")
+
+        def copy_report():
+            window.clipboard_clear()
+            window.clipboard_append(json.dumps(meter.snapshot(), indent=2))
+
+        refresh()
+        for label, command in (
+            ("Refresh", refresh),
+            ("Copy counters as JSON", copy_report),
+            ("Manage usage", lambda: webbrowser.open(USAGE)),
+        ):
+            ttk.Button(window, text=label, command=command).pack(
+                side="left", padx=6, pady=6
+            )
+
     def tick(self):
         if self.tick_id:
             self.root.after_cancel(self.tick_id)
             self.tick_id = None
+        if (
+            getattr(self, "plan_usage", None)
+            and self.usage_version != self.plan_usage.version
+        ):
+            self.usage_version = self.plan_usage.version
+            self.usage_label.configure(text=self.plan_usage.display()[0])
         self.context.tick()
         if self.mode.current() > 0 and time.monotonic() - self.mic_activity > 900:
             self.stop()

@@ -94,7 +94,10 @@ def main():
         chat = selected()
         if chat is None:
             parser.error("Select a ChatGPT model first.")
-        run(chat)
+        try:
+            run(chat)
+        finally:
+            print(json.dumps({"plan_usage": chat.budget.usage.snapshot()}), flush=True)
     else:
         with (
             local_runtime() as (port, names),

@@ -299,6 +299,14 @@ def compare(provider, drive=direct, *, emit=lambda row: None):
             )
             usage = provider.stats[offset:]
             row["route"] = route
+            row["usage_by_request"] = [
+                {
+                    "tokens": s.get("usage"),
+                    "elapsed_ms": s.get("elapsed_ms"),
+                    "quota": s.get("quota"),
+                }
+                for s in usage
+            ]
             row["input_bytes"] = sum(s.get("input_bytes", 0) for s in usage)
             row["tokens"] = (
                 sum(s["usage"]["total_tokens"] for s in usage)

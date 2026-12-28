@@ -173,6 +173,11 @@
       <p id="status" role="status">No capture yet</p>
       <section id="input" hidden>
         <small id="provider"></small>
+        <details id="planUsage" hidden>
+          <summary id="usageSummary" style="white-space: pre-line"></summary>
+          <small>Input / cached input / output / reasoning tokens. Cached and reasoning counts are subsets. -- means unreported.</small>
+          <div id="usageRows" style="white-space: pre-line; max-height: 12em; overflow: auto"></div>
+        </details>
         <a id="usage" href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer" hidden>Manage usage</a>
         <div class="row">
           <select id="listening" aria-label="Microphone mode">

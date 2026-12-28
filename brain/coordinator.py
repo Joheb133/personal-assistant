@@ -9,7 +9,7 @@ import re
 from dataclasses import dataclass, field
 from threading import Event, Thread
 
-from . import research
+from . import research, usage
 from .conversation import Conversation, Plan
 from .intents import BACKGROUND_STOPS, control_phrase
 from .provider_budget import BudgetError, ProviderBudget, Reservation
@@ -467,6 +467,7 @@ class Coordinator:
         ).start()
 
     def _run(self, job, provider, plan, history, context):
+        scope = usage.branch.set(job.kind)
         try:
             if job.stop.is_set():
                 return
@@ -523,6 +524,7 @@ class Coordinator:
                 error="Could not finish the request. Check the selected model and connection.",
             )
         finally:
+            usage.branch.reset(scope)
             if job.reservation:
                 job.reservation.release()
         if not job.stop.is_set():

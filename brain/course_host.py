@@ -1333,8 +1333,18 @@ class Host:
         # A native panel must negotiate before opening a source. Opening an
         # activity already writes a checkpoint, even without any questions.
         awaiting_panel = self.activity is None
+        meter = (
+            self.budget.usage
+            if self.cloud and isinstance(self.budget, ProviderBudget)
+            else None
+        )
+        usage_version = -1
         try:
             while True:
+                if meter and self.activity and usage_version != meter.version:
+                    usage_version = meter.version
+                    summary, details = meter.display()
+                    self.send({"op": "usage", "summary": summary, "details": details})
                 if message := self.exchange.poll():
                     self.send(message)
                 if time.monotonic() - self.last_message > 45 or (

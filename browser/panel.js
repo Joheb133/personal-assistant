@@ -899,6 +899,7 @@ function startSession(msg) {
     ? "Using ChatGPT plan · " + msg.planModel + " · Text only unless you select a frame for this turn."
     : "Local discussion";
   $("usage").hidden = !msg.planModel;
+  $("planUsage").hidden = true;
   $("preload").disabled = !!msg.planModel;
   if (msg.planModel) {
     $("evidence").value = "text";
@@ -978,6 +979,12 @@ $("follow").onclick = () => {
     }
     if (closed) {
       if (msg.op === "error") show(msg.text);
+      return;
+    }
+    if (msg.op === "usage") {
+      $("usageSummary").textContent = msg.summary;
+      $("usageRows").textContent = msg.details;
+      $("planUsage").hidden = false;
       return;
     }
     if (msg.op === "mic" || msg.op === "audio_saved") {
