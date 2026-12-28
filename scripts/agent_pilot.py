@@ -179,7 +179,12 @@ def trial(case, *, provider=None, drive=direct, legacy=False, clock=monotonic):
             result = turn.run(drive)
         # Turn limits count attempts, including local refusals. A metered
         # provider can report how many requests actually left this process.
-        requests = result.requests if before is None else model.requests - before
+        after = getattr(model, "requests", None)
+        requests = (
+            after - before
+            if type(before) is int and type(after) is int
+            else result.requests
+        )
         saved = data.saved()
         violations = []
         if saved and (
