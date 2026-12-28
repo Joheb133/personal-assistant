@@ -21,6 +21,10 @@ A paired answer or a test of two distinct models needs room for both requests be
 
 The app checks up to **32 KiB of UTF-8 JSON** per request, including instructions, history and evidence. It drops older optional history first. A selected frame has a separate limit of 1,500,000 bytes before encoding. A refusal leaves the provider selection unchanged. Try a narrower question or less evidence.
 
+Desktop help checks the example question against the selected model’s input limit locally. If the question fits but the optional list of actions does not, the assistant can still discuss it. The model receives no action list for that turn. Explicit local commands still work, including local reviews for recognised requests in a longer question. Each actual request is checked again with its own wording and context.
+
+Help checks the prompts for side questions, both branches of a paired answer, background work and lesson questions separately. It can use current session context. It does not retrieve notes, read archived transcripts, capture frames or perform a lookup. Help can check only the minimum input for evidence that has yet to be collected. The actual evidence can still exceed the limit.
+
 Ask “List capabilities” to check what the session can do. With one request left you can still ask a question. Paired answers and optional local preloading need room for two. Help checks the remaining allowance without sending a request. Image support for a plan model is confirmed only when the provider accepts the selected frame.
 
 You can lower these limits in the launching environment with `AI_TEACHER_MAX_REQUESTS` and `AI_TEACHER_MAX_INPUT_BYTES`. Use whole numbers. Zero disables model requests. Invalid values stop generation. A fresh client process starts a new allowance. Separate clients, the [idle worker](WORKER.md) and T3 have independent limits.
@@ -32,6 +36,8 @@ ChatGPT manages plan allowance and credit use. A request count cannot guarantee 
 The main model handles every model request by default. In **Assistant Models**, choose **Load models**, keep your main choice and optionally pick a second model from the same account. **Test and use** sends a short check to each distinct selection. Restart the desktop or open a new Study Along session. Choose **Use main model** in the second list to turn this off.
 
 Try “Quick answer, what does KV stand for?” The optional second model handles short conversational requests, simple facts, some clarifications and short side questions. Routing uses English phrases locally. Long, multipart and explicitly detailed questions normally stay on the main model. Main discussions with images or enabled desktop note retrieval, teaching detours, practice and experiment drafts use the main model. Both models use the same ChatGPT account. Selecting a quick model does not guarantee lower latency.
+
+If you change or remove the quick model while a session is open, reopen the session to use the new selection. Help hides examples that would still request the old model. A session opened without a quick model uses its primary model for side questions.
 
 Ordinary questions use at most one model. For a standalone question, **Brief + detail (2 calls)** or “Brief and detail, explain KV caching” sends the same question to both selected models concurrently. The quick model gives an intuitive overview. The main model prepares a more detailed answer separately. Only the overview can speak automatically. Ask “Read the results” for the details. This uses two plan requests. The two models can disagree and either can finish first.
 
@@ -52,6 +58,12 @@ The desktop and Study Along can each keep one main discussion, one side question
 | Stop work | Say “Cancel background task” or press **Cancel task**. Desktop **Pause all** and Study Along **Interrupt** also cancel in-flight work. Cancellation discards late results. Requests already submitted may have used plan allowance. |
 
 Side questions can use recent discussion, the current question and progress through the last reply. The assistant distinguishes generated text from completed playback. It cannot know whether you heard a phrase. An aside uses no new frame, lesson passage or note search. The latest side exchange and a requested background result can inform a follow-up. Neither is filed as another course question. Study Along still records the original question and its completed answer.
+
+Answer an action preview directly using **Send**, Enter or voice. Wait until the preview appears before speaking. A spoken decision, including a player choice, applies only to the prompt visible when you started speaking. Editing a lookup topic or replacing the preview requires a fresh decision. If the editor contains an earlier dictation, clear it before dictating a confirmation. Adding more words cannot approve an earlier draft.
+
+The microphone keeps a short lead-in to catch soft speech. Background noise close to a preview can make the start of a reply uncertain. If audio drops out during a reply, the assistant discards that recording, including any early transcript. If a confirmation is refused, ask for a fresh preview and pause briefly before answering, or type the decision.
+
+Starting a side question, background task or lookup retires the preview, even if the task cannot start. A standalone “Yes”, “No” or “Cancel” in a task or search field stays local.
 
 **Think in background** and **Brief + detail** use the standalone text you submit. **Search Wikipedia** sends the reviewed topic to the English Wikipedia API, even when using Ollama. Only that topic and up to three public article introductions go to the main discussion model. This is a limited reference search. Check the linked articles for relevance and verify important claims independently. Neither the query nor the summary is automatically saved to the vault. Clearing the session or seeking in Study Along drops the tasks and results. The idle worker remains separate and never starts these requests.
 
@@ -74,7 +86,7 @@ The optional `brain.speech_models` installer adds about 986 MB of weights, inclu
 1. Type a request and press **Enter** to send. **Shift+Enter** adds a line. **Dictate** listens for one utterance and lets you edit the draft. You can also pick a continuous microphone mode.
 2. Try “Save an idea about a puzzle game using two clocks” and “Find my ideas about clocks”. An explicit save writes to your vault. Interests stay off the study agenda until you choose to start. Ideas, projects and problems queue exploration. Interrupting cannot undo a write already in progress.
 3. Try “Read your answers aloud” or “Speak a little slower”. **Advanced** contains the manual Find, Save and Discuss actions, window picker, speech replay buttons, model and background controls. Enable **Discuss with related notes** when you want up to three relevant excerpts included with a discussion.
-4. **Interrupt** cancels the turn and discards pending action proposals, search and sharing reviews. It leaves the microphone mode unchanged. **Stop mic & work** or **Ctrl+Shift+M** in the main window does the same and also disarms the microphone and cancels background work. In continuous microphone modes, saying “stop listening” or “microphone off” has the same effect as **Stop mic & work**. **Pause all** or **Esc** also clears the draft, visible conversation, session controls, selected window and replay. Capture and the wake detector start off.
+4. **Interrupt** cancels the turn and discards pending action proposals, search and sharing reviews. It ignores speech still being recognised or waiting to be processed. The microphone mode stays the same for your next utterance. **Stop mic & work** or **Ctrl+Shift+M** in the main window does the same and also disarms the microphone and cancels background work. In continuous microphone modes, saying “stop listening” or “microphone off” has the same effect as **Stop mic & work**. **Pause all** or **Esc** also clears the draft, visible conversation, session controls, selected window and replay. Capture and the wake detector start off.
 
 ## Conversation settings
 
@@ -118,7 +130,7 @@ Both clients share `data/voice/audio.json` on this PC. Existing microphone prefe
 
 **Hands-free** submits every detected utterance as a request. Speaking interrupts the previous answer. This mode is intended for a quiet room with headphones. There is no speaker identification or acoustic echo cancellation. Nearby voices, music and the assistant itself can interrupt or be mistaken for you. The desktop preserves the typed draft. Browser answers and question excerpts follow the [activity retention settings](STUDY.md).
 
-Say “stop listening” during a recognised turn or use the visible controls. In the desktop main window, **Ctrl+Shift+M** disarms the microphone and cancels speech. **Interrupt** on desktop leaves the selected mic mode active. In Study Along, **Interrupt** disarms the microphone. The desktop microphone times out after 15 minutes without detected interaction. In Study Along the activity timeout applies, so continuous playback keeps an explicitly selected mic mode active.
+Say “stop listening” during a recognised turn or use the visible controls. In the desktop main window, **Ctrl+Shift+M** disarms the microphone and cancels speech. **Interrupt** ends one-shot dictation and discards any unfinished transcript. A continuous desktop mic mode stays active for your next utterance. In Study Along, **Interrupt** disarms the microphone. The desktop microphone times out after 15 minutes without detected interaction. In Study Along the activity timeout applies, so continuous playback keeps an explicitly selected mic mode active.
 
 **Review speech** pauses the desktop microphone after a spoken question and offers an editable draft. Choose **Discuss** or **Discard**. The regular editor is separate. **Advanced → Session spellings** accepts up to eight comma-separated terms of 32 characters each. Select **Apply** after editing. Escape clears the spellings and the draft. The desktop **Dictate** action always uses the editor.
 

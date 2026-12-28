@@ -468,6 +468,18 @@ class Activity:
             )
         self.context_label = "Used " + " + ".join(sources)
         self.turn_excerpt = evidence[-900:]
+        return self.lesson_prompt(
+            question,
+            evidence,
+            frame_at=frame_at if visual else None,
+            questions=questions,
+        )
+
+    def lesson_prompt(
+        self, question, evidence, *, frame_at=None, questions=True, mode=None
+    ):
+        """Format supplied evidence without reading an archive or changing a turn."""
+        mode = mode or self.mode
         outline = self.state["outline"]
         previous = [
             (k, v)
@@ -479,7 +491,7 @@ class Activity:
             "position": self.location(),
             "current_evidence": evidence,
             "frame_position": clock(seconds(frame_at))
-            if visual and frame_at is not None
+            if frame_at is not None
             else None,
             "other_topic_hints": previous[-3:],
             "previous_questions": [
@@ -491,8 +503,8 @@ class Activity:
             "study": "Explain one step from this source. Ask one short check only if it helps choose the next step.",
             "teach": "Teach one small step. If needed, ask one question about a prerequisite or application. Do not assign a grade.",
             "collaborate": "Propose a small testable implementation step.",
-        }[self.mode]
-        if not questions and self.mode in ("study", "teach"):
+        }[mode]
+        if not questions and mode in ("study", "teach"):
             instruction = "Explain one step with a worked example. Do not grade or ask for a response."
         return (
             instruction

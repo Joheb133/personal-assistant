@@ -6,13 +6,13 @@ instead and never has access to execute(), device handlers or IDs.
 
 import json
 import re
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from time import monotonic
 from uuid import uuid4
 
 from .availability import Availability
-from .intents import intent, split_requests
+from .intents import intent, review_reply, split_requests
 from .inventory import CAPABILITIES, MEMORY, REVIEWABLE, TEACHING
 from .library import digest
 from .models import now
@@ -25,6 +25,7 @@ __all__ = [
     "Capability",
     "Dispatcher",
     "Kind",
+    "PlayerChoice",
     "Result",
     "Status",
 ]
@@ -42,6 +43,19 @@ def _offer_text(item):
     ).strip()
 
 
+@dataclass(frozen=True, eq=False)
+class PlayerChoice:
+    """The command and player names offered in one displayed prompt."""
+
+    expires: float
+    command: str
+    options: tuple[str, ...]
+
+    def match(self, text):
+        key = text.strip(" .?!").casefold()
+        return next((name for name in self.options if name.casefold() == key), None)
+
+
 class Dispatcher:
     def __init__(self, service, *, client="desktop", handlers=None, available=None):
         self.service = service
@@ -51,8 +65,8 @@ class Dispatcher:
         self.clear()
 
     def clear(self):
-        self.pending = self.focus = self.offer = self.weekly = self.players = None
-        self._grant = None
+        self.focus = self.offer = self.weekly = None
+        self.cancel_pending()
         self.speed = 1.0
         self.read_aloud = False
         self.outcome = None
@@ -70,10 +84,11 @@ class Dispatcher:
     def unavailable_reason(self, name):
         return Availability(self).reason(CAPABILITIES[name])
 
-    def catalogue(self):
-        """Only reviewed desktop suggestions for an otherwise eligible text turn."""
+    def catalogue(self, *, turn=None):
+        """Suggestions that fit this text turn, or the example shown in help."""
         return tuple(
-            spec for spec, _, _ in Availability(self).project(proposals_only=True)
+            spec
+            for spec, _, _ in Availability(self).project(proposals_only=True, turn=turn)
         )
 
     def inventory(self):
@@ -154,6 +169,9 @@ class Dispatcher:
         return f"{prompt} {options}{end} {details}"
 
     def cancel_pending(self):
+        # A desktop worker holds a shallow snapshot. Retiring a review also
+        # invalidates any prompt that worker has yet to display.
+        self.review_scope = object()
         self.pending = self.players = self._grant = None
 
     def _confirm(self, name, args, prompt, remaining=()):
@@ -167,63 +185,40 @@ class Dispatcher:
         self._grant = None
         players, self.players = self.players, None
         if players:
-            until, command, options = players
-            key = text.strip(" .?!").casefold()
-            if key in ("cancel", "nevermind", "never mind", "no"):
+            if review_reply(text) in ("cancel", "decline"):
                 return Result("media_control", "cancelled", "Playback left alone.")
-            for target in options:
-                if key == target.casefold() and monotonic() <= until:
-                    return (
+            if target := players.match(text):
+                if monotonic() > players.expires:
+                    return Result(
                         "media_control",
-                        {"command": command, "target": target},
-                        False,
+                        "cancelled",
+                        "That player choice expired. Ask again.",
                     )
+                return (
+                    "media_control",
+                    {"command": players.command, "target": target},
+                    False,
+                )
         pending, self.pending = self.pending, None
         if pending:
             until, name, args, remaining = pending
-            key = text.casefold().strip(" !.,?")
-            if key in (
-                "yes",
-                "yes please",
-                "do it",
-                "go ahead",
-                "confirm",
-                "yes do it",
-                "yes, please",
-                "yes, do it",
-                "save it",
-                "sure",
-            ):
+            decision = review_reply(text)
+            if decision == "approve":
                 if monotonic() > until:
                     return Result(
                         name, "cancelled", "That request expired. Please ask again."
                     )
                 self._grant = (until, name, json.dumps(args, sort_keys=True), remaining)
                 return name, args, self._grant
-            if key in (
-                "skip",
-                "skip this",
-                "no",
-                "no thanks",
-                "no, thanks",
-                "no thank you",
-            ):
+            if decision in ("skip", "decline"):
                 if remaining and monotonic() <= until:
                     return self._confirm(*remaining[0], remaining[1:])
                 return Result(
                     name,
                     "cancelled",
-                    "Skipped." if key.startswith("skip") else "Cancelled.",
+                    "Skipped." if decision == "skip" else "Cancelled.",
                 )
-            if key in (
-                "cancel all",
-                "cancel",
-                "cancel that",
-                "never mind",
-                "nevermind",
-                "don't",
-                "stop",
-            ):
+            if decision == "cancel":
                 return Result(name, "cancelled", "Cancelled.")
         if self.client == "desktop":
             requests, discussion = split_requests(text)
@@ -440,10 +435,10 @@ class Dispatcher:
                     and result.status == "pending"
                     and result.data.get("choices")
                 ):
-                    self.players = (
+                    self.players = PlayerChoice(
                         monotonic() + 30,
                         args["command"],
-                        result.data["choices"],
+                        tuple(result.data["choices"]),
                     )
                 return result
             return self._execute(name, args, confirmed, event_id, stopped)
