@@ -985,6 +985,59 @@ def test_uncertainty_never_overrides_withdrawal_of_the_partial_answer(event):
     assert result.outcomes == ("unknown",) and len(f.requests) == 1
 
 
+@pytest.mark.parametrize("event", ["timeout", "stop", "withdraw", "expire"])
+def test_late_receipt_cannot_erase_a_submitted_write_or_start_another(event):
+    second = replace(
+        SAVE, call_id="next", arguments={**SAVE.arguments, "title": "Deck"}
+    )
+    f = Fixture(permission(SAVE), permission(second))
+
+    def persist(scope, action, projection, args, fields, stopped):
+        assert not stopped()
+        receipt = Fixture.invoke(f, scope, action, projection, args, fields, stopped)
+        if event == "timeout":
+            f.now += 31
+        elif event == "stop":
+            f.stop = True
+        elif event == "withdraw":
+            f.grant = None
+        else:
+            f.now = f.grant.expires
+        return receipt
+
+    f.invoke = persist
+    turn = f.turn(
+        batch(SAVE, second, text="Here is the draft."),
+        review=lambda p: Decision(p.token, "yes"),
+    )
+    result = turn.run()
+    assert result.outcomes == ("unknown",) and result.operations == 1
+    assert len(f.requests) == len(f.effects) == result.reviews == 1
+    assert not result.disclosed and not turn.broker.writes
+    if event == "timeout":
+        assert result.reason == "unknown_effect" and result.answer == "Here is the draft."
+    else:
+        assert result.status == "cancelled" and not result.answer
+
+
+def test_stop_after_verification_preserves_local_status_without_sending_or_speaking():
+    f = Fixture(permission(SAVE))
+    turn = f.turn(batch(SAVE, text=PRIVATE), review=lambda p: Decision(p.token, "yes"))
+    dispatch = turn.broker.dispatch
+
+    def stop_after_verification(*args):
+        outcome = dispatch(*args)
+        assert outcome.status == "verified"
+        f.stop = True
+        return outcome
+
+    turn.broker.dispatch = stop_after_verification
+    result = turn.run()
+    assert result.status == "cancelled" and result.outcomes == ("verified",)
+    assert len(f.requests) == len(f.effects) == turn.broker.writes == 1
+    assert not result.answer and not result.disclosed and not turn.continuation
+
+
 def test_approval_deadline_applies_to_submission_not_receipt_delivery():
     f = Fixture(permission(SAVE))
 
