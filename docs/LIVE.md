@@ -27,6 +27,24 @@ You can lower these limits in the launching environment with `AI_TEACHER_MAX_REQ
 
 ChatGPT manages plan allowance and credit use. A request count cannot guarantee a monetary ceiling. Setting `AI_TEACHER_MAX_SPEND_CENTS` to any value, including zero, blocks plan inference. Local models have no provider charge. No setting here enables paid API access or permits an autonomous plan job.
 
+### Offline tool turn
+
+The [Windows client](../brain/live.py) can exercise [one tool-using turn](specifications/agent.md#desktop-submission) with synthetic data. The ordinary launcher and Send button keep the existing discussion route. There is no stored switch, account connection or new vault access.
+
+On Windows with Tk and the project test dependencies, run the [disposable client checks](../tests/test_desktop_turn.py) from the project root.
+
+```powershell
+$env:PYTHONUTF8 = "1"
+$env:AI_TEACHER_EMBEDDINGS = "off"
+.\.venv\Scripts\python.exe -m pytest -q -s tests/test_desktop_turn.py
+```
+
+The tests drive hidden client windows with a recording fake provider, in-memory tools and a speech queue without an audio device. The timing check prints first and repeated measurements for a direct answer, visible progress and the answer after a read. It deliberately holds the second reply until progress is visible. These figures measure local delivery only.
+
+To try a different synthetic exchange, adapt `Fixture.prepare` and the linked-read test. The trusted caller passes `client.send(native=fixture.prepare)` with a draft in the editor, or `client.send(spoken=words, native=fixture.prepare)` for a simulated transcription. Keep the frame detached and related notes off. Supply a session budget on the fake discussion client. A task preview accepts **Save once**, **Skip** or **Cancel all** in its own window. Speech cannot approve a task.
+
+**Interrupt** stops outstanding work and dismisses review. **Pause all** also clears the session. A save already submitted can remain unconfirmed. Check its target before trying again. To switch off, omit `native` on the next new submission. The recovery tests check ordinary discussion and local controls in the same client. A failed trial never resubmits the draft or restores spent requests.
+
 ### Choosing a second model
 
 The main model handles every model request by default. In **Assistant Models**, choose **Load models**, keep your main choice and optionally pick a second model from the same account. **Test and use** sends a short check to each distinct selection. Restart the desktop or open a new Study Along session. Choose **Use main model** in the second list to turn this off.

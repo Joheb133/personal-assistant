@@ -39,6 +39,16 @@ Stream useful discussion when safe. Hold action status until the application can
 
 A stop invalidates outstanding calls and pending prompts, silences queued speech and rejects late completions. A side question may suspend a task without granting its permissions to the aside. Before resumption recheck evidence, deadlines and approvals. A write already submitted may require reconciliation. Recover its status independently of cancelled speech.
 
+### Desktop submission
+
+The [offline opt-in](../LIVE.md#offline-tool-turn) applies to one accepted Windows discussion. Only trusted host code can pass the issuer to `Client.send`. Stop, privacy, mute, speech navigation and direct controls stay local. Manual Save and Find retain their own paths. The selected tool route receives the complete submitted words and bypasses legacy discussion planning, background routing, text proposals and automatic note or frame attachment.
+
+The issuer receives the accepted observation and its cancellation event on a worker. It returns a local clarification or a [binding](../../brain/desktop_turn.py) containing the synthetic provider, adapter, live grant lookup and [selection](context.md#standalone-selection-contract). Use the observation's turn ID as the submission. Issue a [standalone grant](permissions.md#standalone-adapter-contract) for that exact prompt and selection. Use a fresh offset-aware selection time and the same monotonic clock throughout. The live grant, source and destination checks must be nonblocking and safe on both the worker and UI threads.
+
+Charge each complete synthetic request to the session before handing it to the provider. The envelope contains the instructions, input items and tools. Only completed typed replies and canonical call pairs qualify. This boundary has no signed-in transport. A future bridge must validate its actual wire bytes, stream events and replay requirements independently.
+
+Only the current Tk preview can approve a task. Show application-verified outcomes separately from discussion. Recheck authority before delivery and during replay. Keep the answer temporarily available in the window and local speech queue. Drop it on interruption, replacement or withdrawal. Keep provider evidence, previews and native replies out of reusable discussion history, capture suggestions and playback hints for later requests.
+
 ## 6.9 Agent acceptance tests
 
 ### Five unfamiliar goals

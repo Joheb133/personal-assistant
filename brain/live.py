@@ -13,7 +13,6 @@ from . import client_actions, coordinator, research
 from . import windows as win
 from .conversation import Conversation, Plan
 from .desktop_context import DesktopContext
-from .desktop_turn import DesktopTurn
 from .intents import intent
 from .live_session import (
     LiveSession,
@@ -24,6 +23,18 @@ from .live_session import (
 )
 from .playback import playback_command
 from .voice import Listener, Speaker, audio_options, save_audio
+
+_STOP_TURN = {
+    "stop",
+    "cancel",
+    "cancel all",
+    "cancel that",
+    "never mind",
+    "nevermind",
+    "stop answering",
+    "interrupt",
+}
+_REVIEW_WORDS = {"yes", "yes please", "approve", "do it", "confirm", "no", "skip"}
 
 
 def identify(hwnd, excluded=()):
@@ -129,7 +140,7 @@ class Client:
         )
         self.last_user = ""
         self.control_reply = False
-        self.native = self.native_dialog = None
+        self.native = self.native_dialog = self.native_onset = None
         self.messages = queue.Queue()
         self.results = queue.Queue()
         self.coordinator = coordinator.Coordinator(
@@ -1170,6 +1181,7 @@ class Client:
             self.speaker.replay("pause")
 
     def change_mode(self, event=None):
+        self.native_onset = None
         self.mic_activity = time.monotonic()
         mode = ("off", "wake", "chat", "conversation")[self.mode.current()]
         self.mic_mode = mode
@@ -1188,8 +1200,8 @@ class Client:
 
     def cancel_request(self):
         self.discard_proposals()
-        self.interrupt()
-        self.status.set("Interrupted")
+        effects = self.interrupt()
+        self.status.set("Interrupted" + (" · " + effects if effects else ""))
 
     def stop_and_cancel(self):
         # Internal mode changes and typed turns also call stop().
@@ -1204,8 +1216,7 @@ class Client:
         self.context.question = None
 
     def interrupt(self):
-        if self.native:
-            self.native.cancel()
+        effects = self.native.cancel() if self.native else ""
         self.context.clip_stop.set()
         self.coordinator.end_turn()
         self.show_side("")
@@ -1222,9 +1233,10 @@ class Client:
                     self.output.delete(*span)
                     self.output.configure(state="disabled")
             self.native = None
+        return effects
 
     def stop(self, *, keep_work=False):
-        self.interrupt()
+        effects = self.interrupt()
         if (
             not keep_work
             and self.coordinator.work
@@ -1236,7 +1248,7 @@ class Client:
         self.discard_heard()
         self.mode.current(0)
         self.change_mode()
-        self.status.set("Stopped")
+        self.status.set("Stopped" + (" · " + effects if effects else ""))
 
     def pause(self):
         self.stop()
@@ -1269,6 +1281,7 @@ class Client:
         self.dictated, self.reply, self.draft = "", "", None
         self.action_text = ""
         self.editor.delete("1.0", "end")
+        self.status.set("Stopped")
         self.write("Session cleared. Microphone and screen off.", clear=True)
 
     def on_destroy(self, event):
@@ -1335,15 +1348,23 @@ class Client:
         elif key == "onset":
             self.context.voice_start = time.monotonic()
             self.mic_activity = time.monotonic()
-            if not self.native and (
-                self.coordinator.discussing or self.coordinator.side
-            ):
+            self.native_onset = None
+            if self.native and not self.native.delivered:
+                self.native_onset = tag
+                self.cancel_request()
+            elif self.native or self.coordinator.discussing or self.coordinator.side:
                 self.coordinator.interrupt(self.speaker)
             else:
                 self.interrupt()
             if self.mode.current() in (1, 3) and text != "follow":
                 self.speaker.wake_cue()
-            if not self.cloud and self.mode.current() and self.preload.get():
+            if (
+                not self.native
+                and not self.native_onset
+                and not self.cloud
+                and self.mode.current()
+                and self.preload.get()
+            ):
                 chat = (
                     self.chat
                     if self.frame.current() > 0
@@ -1352,6 +1373,10 @@ class Client:
                 self.warmup.start(chat, enabled=True)
             self.mic_label.set("Listening...")
         elif key == "empty":
+            self.native_onset = None
+            if self.native and self.native.invalid():
+                self.cancel_request()
+                return
             self.coordinator.empty(self.speaker, self.speak.get())
         elif key == "decoding":
             self.mic_label.set("Transcribing...")
@@ -1361,11 +1386,21 @@ class Client:
             self.discard_review()
             self.status.set(text)
         elif key == "voice":
+            interrupted = self.native_onset is tag
+            self.native_onset = None
             if self.mode.current() and text.casefold().strip(" .!?") in (
                 "stop listening",
                 "microphone off",
             ):
                 self.stop_and_cancel()
+                return
+            # Onset already revoked the worker. Never send its stop or review
+            # response to the ordinary discussion provider after transcription.
+            if (
+                interrupted
+                and self.mode.current()
+                and text.casefold().strip(" .!?") in _STOP_TURN | _REVIEW_WORDS
+            ):
                 return
             if self.mode.current() == 0:
                 self.change_mode()
@@ -1424,35 +1459,13 @@ class Client:
             if key in ("stop listening", "microphone off"):
                 self.stop_and_cancel()
                 return
-            if key in (
-                "stop",
-                "cancel",
-                "cancel all",
-                "cancel that",
-                "never mind",
-                "nevermind",
-                "stop answering",
-                "interrupt",
-            ):
+            if key in _STOP_TURN:
                 self.cancel_request()
                 return
             if command := playback_command(text, desktop=True):
                 self.playback(command)
                 return
-            if (
-                self.native
-                and self.native.review
-                and key
-                in (
-                    "yes",
-                    "yes please",
-                    "approve",
-                    "do it",
-                    "confirm",
-                    "no",
-                    "skip",
-                )
-            ):
+            if self.native and self.native.review and key in _REVIEW_WORDS:
                 self.status.set("Use the buttons on the current preview.")
                 return
             if native is not None:
@@ -1497,7 +1510,10 @@ class Client:
             else:
                 # Only standalone controls precede the experiment. Never let a
                 # free-form save, lookup, review or mixed clause consume the goal.
-                control = intent(text)
+                try:
+                    control = intent(text)
+                except ValueError:  # An invalid local control cannot consume a goal.
+                    control = None
                 request = None
                 if control and (
                     control[0] in ("read_aloud", "speech_speed", "help")
@@ -1505,6 +1521,7 @@ class Client:
                     or (
                         control[0] == "media_control"
                         and control[1]["command"] != "catalogue"
+                        and control[1].get("target", "") in ("", "music", "video")
                     )
                 ):
                     request = (*control, False)
@@ -1599,6 +1616,8 @@ class Client:
             return
         self.actions.drop_discussion()
         if action == "Discuss" and native is not None:
+            from .desktop_turn import DesktopTurn
+
             self.control_reply = True
             self.last_user = self.action_text = self.reply = ""
             self.conversation.pending = ""
@@ -1698,7 +1717,7 @@ class Client:
             wraplength=500,
         ).pack(anchor="w", padx=12, pady=8)
         words = tk.Text(dialog, wrap="word", width=64, height=14)
-        words.insert("end", p.title + "\n\n" + p.body)
+        words.insert("end", f"Title\n{p.title!r}\n\nTask\n{p.body!r}")
         words.configure(state="disabled")
         words.pack(fill="both", expand=True, padx=12)
 
@@ -1721,8 +1740,8 @@ class Client:
     def poll_native(self):
         native = self.native
         if problem := native.invalid():
-            self.interrupt()
-            self.status.set(problem)
+            effects = self.interrupt()
+            self.status.set(problem + (" " + effects if effects else ""))
             return
         if native.delivered:
             return
@@ -1743,6 +1762,9 @@ class Client:
                 start = self.output.index("end-1c")
                 self.write(self.reply)
                 self.output.tag_add("native", start, "end-1c")
+                if native.invalid():
+                    self.cancel_request()
+                    return
                 self.read_aloud(self.reply, False)
             self.read_aloud("", True)
             self.status.set(answer.status)

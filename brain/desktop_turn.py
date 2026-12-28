@@ -1,5 +1,6 @@
 """One explicitly composed desktop discussion. No default provider or tool access."""
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
@@ -90,6 +91,7 @@ class _Provider:
         if (
             type(reply) is not Reply
             or type(reply.text) is not str
+            or len(reply.text.encode()) > 32768
             or type(reply.calls) is not tuple
             or type(reply.replay) is not tuple
             or len(reply.replay) != len(reply.calls)
@@ -109,14 +111,35 @@ class _Provider:
         # Even a verified write doesn't authorise model-generated status for
         # this client. Only the application reports the observed outcomes.
         _discussion(reply.text, False)
+        if re.search(
+            r'@suggest\b|"(?:encrypted_content|function_call_output|tool_calls)"\s*[:,}]'
+            r"|\b(?:tasks?|notes?|records?) (?:is |are |were |have been )?"
+            r"(?:saved|scheduled|created|added|deleted)\b",
+            reply.text,
+            re.IGNORECASE,
+        ):
+            raise PilotError("invalid_response")
         return reply
+
+
+def _saves(verified, unknown):
+    messages = []
+    if verified:
+        messages.append(
+            "Task save verified."
+            if verified == 1
+            else f"{verified} task saves verified."
+        )
+    if unknown:
+        messages.append("Save unconfirmed. Check the target before trying again.")
+    return " ".join(messages)
 
 
 def _status(result, error):
     messages = []
+    if saves := _saves(result.outcomes.count("verified"), "unknown" in result.outcomes):
+        messages.append(saves)
     for status, explanation in (
-        ("verified", "Task save verified."),
-        ("unknown", "Save unconfirmed. Check the target before trying again."),
         ("denied", "Operation declined or outside this turn’s permissions."),
         ("duplicate", "Repeated operation skipped."),
         ("invalid", "Invalid operation skipped."),
@@ -126,6 +149,13 @@ def _status(result, error):
             messages.append(explanation)
     if error:
         messages.append(error)
+    elif result.reason == "denied":
+        if not {"denied", "duplicate", "invalid"}.intersection(result.outcomes):
+            messages.append("This operation isn’t available for this turn.")
+    elif result.reason == "disclosure_limit":
+        messages.append("Sharing permission ended before the next step.")
+    elif result.reason == "provider_failure":
+        messages.append("The provider response was missing or unusable.")
     elif result.reason in ("context_limit", "evidence_limit"):
         messages.append("Input limit reached. Try a narrower request.")
     elif result.reason == "timeout":
@@ -150,6 +180,8 @@ class DesktopTurn:
         self.review = None
         self.answer = None
         self.delivered = False
+        self.outcomes = ()
+        self._approved = 0
         self._broker = None
         self._current = None
 
@@ -158,11 +190,16 @@ class DesktopTurn:
 
     def cancel(self):
         self.turn.stopped.set()
-        if broker := self._broker:
+        broker = self._broker
+        if broker:
             broker.revoke()
         if review := self.review:
             review.ready.set()
         self._current = self.answer = None
+        # A stopped client cannot wait for an outstanding receipt. Report any
+        # unresolved approval conservatively and never replay the write.
+        verified = broker.writes if broker else self.outcomes.count("verified")
+        return _saves(verified, self._approved > verified)
 
     def invalid(self):
         """Check again while waiting, at delivery and throughout local replay."""
@@ -188,6 +225,8 @@ class DesktopTurn:
         # Tk callbacks are bound to an individual preview. An earlier button,
         # transcript, nearby voice or another turn cannot approve this one.
         if review is self.review and not review.ready.is_set() and not self.invalid():
+            if choice == "yes":
+                self._approved += 1
             review.choice = choice
             review.ready.set()
 
@@ -217,9 +256,11 @@ class DesktopTurn:
         if not isinstance(self.budget, ProviderBudget) or self.invalid():
             return Answer("", "No session allowance available.")
         binding = prepare(note, self.turn.stopped)
+        if self.invalid():
+            return Answer("", "Time limit reached.")
         if type(binding) is Clarification:
             return Answer(binding.question, "Choose an activity before continuing.")
-        if type(binding) is not Binding or self.invalid():
+        if type(binding) is not Binding:
             return Answer("", "No permission for this turn.")
         current, adapter, destination = (
             binding.current,
@@ -234,6 +275,10 @@ class DesktopTurn:
             or type(binding.context) is not Selection
             or binding.context.scope != grant.scope
             or binding.context.prompt_digest != grant.prompt_digest
+            or binding.context.permission(
+                reuse=grant.context.reuse if grant.context else "once"
+            )
+            != grant.context
         ):
             return Answer("", "No permission for this turn.")
 
@@ -269,4 +314,5 @@ class DesktopTurn:
         # Include setup time, even when the issuer blocked before the first send.
         turn.start = self.started
         result = turn.run()
+        self.outcomes = result.outcomes
         return Answer(result.answer, _status(result, provider.error))

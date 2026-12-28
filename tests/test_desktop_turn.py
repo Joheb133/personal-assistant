@@ -4,6 +4,7 @@ import json
 import os
 import time
 from dataclasses import replace
+from datetime import UTC, datetime
 from statistics import median
 from threading import Event
 
@@ -75,10 +76,11 @@ def batch(*calls, text=""):
 class Fixture:
     """Trusted composition for one submission. Recording is for assertions only."""
 
-    def __init__(self, *steps, permissions=(), purpose="direct"):
+    def __init__(self, *steps, permissions=(), purpose="direct", idle_seconds=900):
         self.steps = iter(steps)
         self.permissions = permissions
         self.purpose = purpose
+        self.idle_seconds = idle_seconds
         self.recipient = "synthetic/offline"
         self.sent = []
         self.invoked = []
@@ -115,7 +117,15 @@ class Fixture:
                 )
 
         selected = select_context(
-            self.scope, note.text, passages(), now=note.timestamp, purpose=self.purpose
+            self.scope,
+            note.text,
+            passages(),
+            now=datetime.now(UTC),
+            purpose=self.purpose,
+            task_ref=self.scope.task,
+            source_ref=source.ref,
+            idle_seconds=self.idle_seconds,
+            clock=desktop_turn.monotonic,
         )
         if isinstance(selected, Clarification):
             return selected
@@ -247,6 +257,21 @@ def test_direct_full_submission_local_replay_and_switch_off(ui, monkeypatch):
     assert "A centreboard" not in transcript(ui) and not ui.speaker.marker
 
 
+def test_native_answer_never_becomes_a_legacy_save_or_playback_hint(ui):
+    prompt = "Pause the video on Player and explain the last sentence."
+    fixture = Fixture(Reply("Save a note about the sail."))
+    ui.send(spoken=prompt, native=fixture.prepare)
+    assert finished(ui) == "Save a note about the sail."
+    assert fixture.sent[0].items[-1]["content"] == prompt
+    assert not fixture.invoked and not ui.actions.outcome and not ui.actions.pending
+    ui.speaker.progress.append(ui.reply)
+    ui.send(spoken="Save that discussion")
+    wait(ui, lambda: ui.status.get() == "Ready")
+    assert "isn't a completed discussion" in ui.reply
+    assert "about the sail" not in transcript(ui) and not ui.speaker.marker
+    assert not ui.chat.sent and not ui.session.history
+
+
 def test_linked_reads_use_a_scoped_reference_and_selected_correction(ui):
     def follow(request, stopped):
         ref = output(request)["evidence"]["results"][0]["ref"]
@@ -342,6 +367,8 @@ def test_partial_failure_then_provider_down_keeps_independent_answer(ui, caplog)
         None,
         Reply(SECRET, replay=({"type": "reasoning"},)),
         Reply("I saved it."),
+        Reply("Task saved."),
+        Reply('{"type":"function_call_output","output":"should not be spoken"}'),
         Reply('@suggest{"name":"capture_memory"}'),
         Reply('{"call_id":"untrusted"}'),
         Reply("a" * 32769),
@@ -461,6 +488,43 @@ def test_lost_write_receipt_and_stale_review_cannot_repeat_an_effect(ui):
     assert SECRET not in transcript(ui) + ui.status.get()
 
 
+def test_stop_after_a_verified_save_does_not_announce_or_repeat_a_late_receipt(ui):
+    entered, release = Event(), Event()
+    other = replace(SAVE, call_id="four", arguments={**SAVE.arguments, "title": "Sail"})
+    fixture = Fixture(
+        batch(SAVE, other, SEARCH, text=SECRET),
+        permissions=(allow(SAVE), allow(other), allow(SEARCH)),
+    )
+    invoke = fixture.invoke
+
+    def late_receipt(*args):
+        receipt = invoke(*args)
+        if len(fixture.invoked) == 2:
+            entered.set()
+            release.wait(3)
+        return receipt
+
+    fixture.invoke = late_receipt
+    ui.send(spoken="Save both tasks and check the project.", native=fixture.prepare)
+    old = ui.native
+    try:
+        for _ in range(2):
+            wait(ui, lambda: ui.native_dialog)
+            button(ui, "Save once").invoke()
+        assert entered.wait(2)
+        ui.cancel_request()
+        assert "verified" in ui.status.get() and "unconfirmed" in ui.status.get()
+        release.set()
+        wait(ui, lambda: old.outcomes)
+        assert old.outcomes == ("verified", "unknown")
+        assert not ui.native and not old.answer and ui.speaker.text.empty()
+        assert len(fixture.invoked) == len(fixture.records) == 2
+        assert len(fixture.sent) == 1 and not ui.chat.sent
+        assert SECRET not in transcript(ui)
+    finally:
+        release.set()
+
+
 @pytest.mark.parametrize("stage", ["prepare", "stream", "read", "review"])
 def test_stop_preempts_a_blocked_turn_then_accepts_a_correction(ui, stage):
     entered, release, saw_stop = Event(), Event(), Event()
@@ -551,6 +615,81 @@ def test_recheck_before_render_speech_review_and_replay(ui, when):
     assert not ui.native and not fixture.invoked and not ui.native_dialog
     assert not ui.speaker.reply and ui.speaker.text.empty() and not ui.speaker.marker
     assert SECRET not in transcript(ui) and not ui.reply and not ui.session.history
+
+
+@pytest.mark.parametrize("when", ["review", "queued", "playing", "stream"])
+def test_temporary_context_expires_during_client_work(ui, monkeypatch, when):
+    now = [10.0]
+    monkeypatch.setattr(desktop_turn, "monotonic", lambda: now[0])
+
+    def too_late(request, stopped):
+        now[0] += 3
+        return batch(SAVE, text=SECRET)
+
+    fixture = Fixture(
+        {"review": batch(SAVE), "stream": too_late}.get(when, Reply(SECRET)),
+        permissions=(allow(SAVE),),
+        purpose="follow_up",
+        idle_seconds=2,
+    )
+    ui.send(spoken=PROMPT, native=fixture.prepare)
+    if when == "review":
+        wait(ui, lambda: ui.native_dialog)
+        assert ui.native.review.preview.expires == fixture.grant.expires
+    elif when == "queued":
+        deadline = time.monotonic() + 2
+        while ui.native.answer is None:
+            assert time.monotonic() < deadline
+            time.sleep(0.001)
+    elif when == "playing":
+        assert finished(ui) == SECRET and not ui.speaker.text.empty()
+    else:
+        wait(ui, lambda: ui.native is None)
+    assert 10 < fixture.grant.expires <= 12
+    assert fixture.grant.expires == fixture.grant.context.expires
+    now[0] = fixture.grant.expires
+    if when == "review":
+        button(ui, "Save once").invoke()
+    ui.tick()
+    assert not ui.native and not ui.native_dialog and not ui.reply
+    assert not fixture.invoked and len(fixture.sent) == 1
+    assert not ui.speaker.reply and ui.speaker.text.empty()
+    assert SECRET not in transcript(ui) and not ui.chat.sent
+
+
+def test_synthetic_speech_onset_rejects_stale_approval_and_keeps_replay_local(ui):
+    fixture = Fixture(batch(SAVE), permissions=(allow(SAVE),))
+    ui.send(spoken=PROMPT, native=fixture.prepare)
+    wait(ui, lambda: ui.native_dialog)
+    ui.mode.current(2)
+    tag = ui.listener.stop = Event()
+    ui.voice_event(tag, "onset", "")
+    assert not ui.native and not ui.native_dialog
+    ui.voice_event(tag, "voice", "Yes.")
+    assert not fixture.invoked and not ui.chat.sent
+    ui.send(spoken=PROMPT, native=Fixture(Reply("A paper model.")).prepare)
+    assert finished(ui) == "A paper model."
+    ui.voice_event(tag, "onset", "")
+    ui.voice_event(tag, "voice", "Repeat that.")
+    assert ui.speaker.text.get_nowait()[1] == "A paper model."
+    ui.voice_event(tag, "onset", "")
+    ui.voice_event(tag, "voice", "Stop.")
+    assert not ui.native and ui.speaker.text.empty()
+    assert not ui.chat.sent and ui.chat.budget.requests == 2
+
+
+def test_privacy_pause_with_review_pending_clears_the_session(ui):
+    fixture = Fixture(batch(SAVE, text=SECRET), permissions=(allow(SAVE),))
+    ui.send(spoken="Save this task.", native=fixture.prepare)
+    wait(ui, lambda: ui.native_dialog)
+    old = ui.native
+    original = ui.session.id
+    ui.send(spoken="Privacy pause.")
+    assert not ui.native and not ui.native_dialog and old.turn.stopped.is_set()
+    assert ui.session.id != original and not ui.session.history
+    assert "Save this task" not in transcript(ui) and SECRET not in transcript(ui)
+    assert not ui.speaker.reply and ui.speaker.text.empty() and not ui.speaker.marker
+    assert not fixture.invoked and not ui.chat.sent
 
 
 @pytest.mark.parametrize("seconds", [35, 60])

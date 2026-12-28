@@ -90,6 +90,8 @@ Keep the current delivery paths enabled. The text pilot needed 29 model requests
 
 **Standalone continuity.** Resolve the [return point and eligible evidence](specifications/context.md#standalone-selection-contract) locally before issuing a turn grant. Bind the projected messages separately from the user's submission. A model sees only the approved evidence that fits. Requiring the client to identify a follow-up, recall or return limits automatic discovery and keeps self-contained requests free of personal search. End the whole grant when any selected temporary item expires, even if the request budget later trimmed it. This can stop a turn early. A partial reply or a provider replay item may already depend on the expired or withdrawn source.
 
+**Windows trial boundary.** Choose the [tool route](specifications/agent.md#desktop-submission) by supplying a trusted issuer for one submission. This lets the [offline checks](LIVE.md#offline-tool-turn) exercise real interruption, review and playback without installing a provider or retaining a switch. Wait for a complete validated reply before queuing speech. This costs potential streaming latency and avoids speaking a provisional claim or carrying withdrawn evidence into the ordinary conversation. Revisit streaming once an adapter can verify which text is safe to release early.
+
 ## Maintaining the record
 
 When a choice changes, add the reason, alternatives considered, evidence and consequences. Mark the earlier entry as superseded and link to its replacement. Keep experimental results and open checks in [status](STATUS.md). Record a proposal as tentative until it has actually been adopted.
