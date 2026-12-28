@@ -11,8 +11,10 @@ from threading import Event, Thread
 
 from . import client_actions, coordinator, research
 from . import windows as win
-from .conversation import Conversation
+from .conversation import Conversation, Plan
 from .desktop_context import DesktopContext
+from .desktop_turn import DesktopTurn
+from .intents import intent
 from .live_session import (
     LiveSession,
     LocalChat,
@@ -127,6 +129,7 @@ class Client:
         )
         self.last_user = ""
         self.control_reply = False
+        self.native = self.native_dialog = None
         self.messages = queue.Queue()
         self.results = queue.Queue()
         self.coordinator = coordinator.Coordinator(
@@ -650,6 +653,9 @@ class Client:
         # Measure actual themed controls, including scaled fonts, after geometry
         # negotiation. Only fixed controls should determine the minimum width.
         def fit_window(_=None):
+            # Unmap can arrive during shutdown after a sibling was destroyed.
+            if not all(w.winfo_exists() for w in (header, toolbar, self.activity_bar)):
+                return
             width = max(
                 780,
                 header.winfo_reqwidth(),
@@ -878,6 +884,9 @@ class Client:
                 self.show_work()
 
     def playback(self, command):
+        if self.native and self.native.invalid():
+            self.cancel_request()
+            return
         self.coordinator.cancel_side()
         self.coordinator.listening = False
         self.playback_status.set(self.speaker.replay(command))
@@ -1195,11 +1204,24 @@ class Client:
         self.context.question = None
 
     def interrupt(self):
+        if self.native:
+            self.native.cancel()
         self.context.clip_stop.set()
         self.coordinator.end_turn()
         self.show_side("")
         self.session.interrupt()
         self.speaker.cancel()
+        if self.native:
+            self.close_native_review()
+            # Local replay must never become the next model's playback hint.
+            if self.native.delivered:
+                self.speaker.reply = self.speaker.marker = None
+                self.reply = ""
+                if span := self.output.tag_ranges("native"):
+                    self.output.configure(state="normal")
+                    self.output.delete(*span)
+                    self.output.configure(state="disabled")
+            self.native = None
 
     def stop(self, *, keep_work=False):
         self.interrupt()
@@ -1251,6 +1273,8 @@ class Client:
 
     def on_destroy(self, event):
         if event.widget is self.root:
+            if self.native:
+                self.native.cancel()
             self.context.shortcut_stop.set()
             if self.tick_id:
                 self.root.after_cancel(self.tick_id)
@@ -1311,7 +1335,9 @@ class Client:
         elif key == "onset":
             self.context.voice_start = time.monotonic()
             self.mic_activity = time.monotonic()
-            if self.coordinator.discussing or self.coordinator.side:
+            if not self.native and (
+                self.coordinator.discussing or self.coordinator.side
+            ):
                 self.coordinator.interrupt(self.speaker)
             else:
                 self.interrupt()
@@ -1378,7 +1404,8 @@ class Client:
     def briefing(self):
         self.manual_action("get_briefing")
 
-    def send(self, action="Discuss", spoken=None):
+    def send(self, action="Discuss", spoken=None, *, native=None):
+        """Only trusted host code can supply a native issuer for this submission."""
         text = spoken or self.editor.get("1.0", "end").strip()
         if not text:
             self.status.set("Enter or dictate some text first.")
@@ -1393,6 +1420,43 @@ class Client:
         ):
             self.pause()
             return
+        if action == "Discuss" and (self.native or native is not None):
+            if key in ("stop listening", "microphone off"):
+                self.stop_and_cancel()
+                return
+            if key in (
+                "stop",
+                "cancel",
+                "cancel all",
+                "cancel that",
+                "never mind",
+                "nevermind",
+                "stop answering",
+                "interrupt",
+            ):
+                self.cancel_request()
+                return
+            if command := playback_command(text, desktop=True):
+                self.playback(command)
+                return
+            if (
+                self.native
+                and self.native.review
+                and key
+                in (
+                    "yes",
+                    "yes please",
+                    "approve",
+                    "do it",
+                    "confirm",
+                    "no",
+                    "skip",
+                )
+            ):
+                self.status.set("Use the buttons on the current preview.")
+                return
+            if native is not None:
+                self.discard_proposals()
         if (
             action == "Discuss"
             and self.lookup_window
@@ -1428,7 +1492,22 @@ class Client:
                 return
         context.question = None
         if action == "Discuss":
-            request = self.actions.prepare(text, previous=self.last_user)
+            if native is None:
+                request = self.actions.prepare(text, previous=self.last_user)
+            else:
+                # Only standalone controls precede the experiment. Never let a
+                # free-form save, lookup, review or mixed clause consume the goal.
+                control = intent(text)
+                request = None
+                if control and (
+                    control[0] in ("read_aloud", "speech_speed", "help")
+                    or control == ("screen", {"command": "stop"})
+                    or (
+                        control[0] == "media_control"
+                        and control[1]["command"] != "catalogue"
+                    )
+                ):
+                    request = (*control, False)
             if request:
                 self.action_text = text
                 self.start_message(text)
@@ -1446,7 +1525,7 @@ class Client:
             self.playback(command)
             return
         hint = ""
-        if action == "Discuss":
+        if action == "Discuss" and native is None:
             if request := self.coordinator.interpret(
                 text, self.speaker, self.speak.get()
             ):
@@ -1459,6 +1538,15 @@ class Client:
             self.stop(keep_work=True)
         turn = self.session.begin()
         attachment, image = None, None
+        if (
+            action == "Discuss"
+            and native is not None
+            and (self.frame.current() > 0 or self.add_memories.get())
+        ):
+            self.status.set(
+                "Detach the frame and turn off related notes for this text trial."
+            )
+            return
         if action == "Discuss" and self.frame.current() > 0:
             attachment = self.frame_ids[self.frame.current() - 1]
             try:
@@ -1509,8 +1597,19 @@ class Client:
                 self, request, event_id=note.event_id, manual=True
             )
             return
-        self.last_user = text
         self.actions.drop_discussion()
+        if action == "Discuss" and native is not None:
+            self.control_reply = True
+            self.last_user = self.action_text = self.reply = ""
+            self.conversation.pending = ""
+            self.start_message(text)
+            self.playback_status.set("")
+            self.speaker.begin_reply("Local trial")
+            self.status.set("Working on this turn…")
+            self.native = DesktopTurn(turn, self.coordinator.budget)
+            self.native.start(note, native)
+            return
+        self.last_user = text
         plan = None
         if action == "Discuss":
             try:
@@ -1575,6 +1674,82 @@ class Client:
             )
         self.run(action, source)
 
+    def close_native_review(self):
+        if self.native_dialog:
+            self.native_dialog.destroy()
+            self.native_dialog = None
+
+    def show_native_review(self, native, review):
+        import tkinter as tk
+        from tkinter import ttk
+
+        p = review.preview
+        dialog = self.native_dialog = tk.Toplevel(self.root)
+        dialog.title("Review one task · Local trial")
+        dialog.transient(self.root)
+        dialog.bind("<Escape>", lambda _: self.pause())
+        dialog.bind("<Control-Shift-M>", lambda _: self.stop_and_cancel())
+        ttk.Label(
+            dialog,
+            text=(
+                f"Save one task to {p.object_id} · revision {p.revision}\n"
+                f"Share status with {p.recipient}\nDue {p.due}"
+            ),
+            wraplength=500,
+        ).pack(anchor="w", padx=12, pady=8)
+        words = tk.Text(dialog, wrap="word", width=64, height=14)
+        words.insert("end", p.title + "\n\n" + p.body)
+        words.configure(state="disabled")
+        words.pack(fill="both", expand=True, padx=12)
+
+        def choose(choice):
+            if self.native is native and self.native_dialog is dialog:
+                native.choose(review, choice)
+                self.close_native_review()
+
+        dialog.protocol("WM_DELETE_WINDOW", lambda: choose("cancel"))
+        for label, choice in (
+            ("Save once", "yes"),
+            ("Skip", "skip"),
+            ("Cancel all", "cancel"),
+        ):
+            ttk.Button(dialog, text=label, command=lambda c=choice: choose(c)).pack(
+                side="left", padx=12, pady=8
+            )
+        self.status.set("Review the proposed task. No voice approval.")
+
+    def poll_native(self):
+        native = self.native
+        if problem := native.invalid():
+            self.interrupt()
+            self.status.set(problem)
+            return
+        if native.delivered:
+            return
+        if review := native.review:
+            if not self.native_dialog and not review.ready.is_set():
+                self.show_native_review(native, review)
+            return
+        self.close_native_review()
+        if answer := native.answer:
+            native.delivered = True
+            native.answer = None
+            # Never enqueue replay, evidence or a provisional text delta. The
+            # visible answer and local speech live only with this submission.
+            if answer.text:
+                settings = self.conversation.defaults | self.conversation.session
+                plan = Plan(request="", quiet=not settings.get("questions", True))
+                self.reply = "".join(plan.filter([answer.text]))
+                start = self.output.index("end-1c")
+                self.write(self.reply)
+                self.output.tag_add("native", start, "end-1c")
+                self.read_aloud(self.reply, False)
+            self.read_aloud("", True)
+            self.status.set(answer.status)
+        elif native.progress.is_set():
+            native.progress.clear()
+            self.status.set("Checking the tool result…")
+
     def read_aloud(self, part, final):
         if self.speak.get():
             self.speaker.feed(part, final)
@@ -1602,6 +1777,8 @@ class Client:
             self.voice_event(*self.voice_events.get_nowait())
         while not self.results.empty():
             self.task_result(self.results.get_nowait())
+        if self.native:
+            self.poll_native()
         self.refresh_frames()
         if (
             self.session.window or self.frame_ids
@@ -1612,7 +1789,7 @@ class Client:
         self.sharing.set("Frame selected" if self.frame.current() > 0 else "")
         while not self.messages.empty():
             turn, action, part = self.messages.get_nowait()
-            if turn is not self.session.turn:
+            if turn is not self.session.turn or self.native:
                 continue
             if isinstance(part, Exception):
                 self.speaker.cancel()

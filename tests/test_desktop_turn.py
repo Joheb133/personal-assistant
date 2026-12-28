@@ -1,0 +1,798 @@
+"""The Windows client with a recording transport, synthetic tools and no devices."""
+
+import json
+import os
+import time
+from dataclasses import replace
+from statistics import median
+from threading import Event
+
+import pytest
+
+from brain import client_actions, desktop_turn, voice
+from brain.agent_policy import ClientGrant, ContextSource, Permission, Scope, compact
+from brain.agent_types import Call, Reply
+from brain.client_context import Clarification, Origin, Passage, select_context
+from brain.desktop_turn import Binding
+from brain.inventory import CAPABILITIES, TOOLS
+from brain.live import Client
+from brain.live_session import Chat
+from brain.provider_budget import ProviderBudget, encode
+
+pytestmark = pytest.mark.skipif(os.name != "nt", reason="optional Windows desktop")
+
+PROMPT = "Which project uses a centreboard?"
+SECRET = "never display or send this field"
+SEARCH = Call("one", "search", {"query": "boat"})
+READ = Call("two", "read", {"ref": "private-row-id"})
+SAVE = Call(
+    "three",
+    "save_record",
+    {
+        "title": "Hull",
+        "body": "Fold a paper hull",
+        "due": "2027-01-03",
+    },
+)
+
+
+def allow(call, *, share=True, reuse="once"):
+    tool = TOOLS[call.name]
+    fields = {
+        "read": {"body"},
+        "search": {"results.ref", "results.title"},
+        "recent": {"results.title"},
+        "save_record": {"status", "due"},
+    }[call.name]
+    return Permission(
+        operation=CAPABILITIES[tool.operation].id,
+        projection=tool.id,
+        arguments=call.arguments,
+        observe=frozenset() if tool.review else frozenset(fields),
+        disclose=frozenset(fields) if share else frozenset(),
+        retain=tool.review,
+        act=tool.review,
+        reuse=reuse,
+    )
+
+
+def batch(*calls, text=""):
+    return Reply(
+        text,
+        calls,
+        tuple(
+            {
+                "type": "function_call",
+                "call_id": c.call_id,
+                "name": c.name,
+                "arguments": compact(c.arguments),
+            }
+            for c in calls
+        ),
+    )
+
+
+class Fixture:
+    """Trusted composition for one submission. Recording is for assertions only."""
+
+    def __init__(self, *steps, permissions=(), purpose="direct"):
+        self.steps = iter(steps)
+        self.permissions = permissions
+        self.purpose = purpose
+        self.recipient = "synthetic/offline"
+        self.sent = []
+        self.invoked = []
+        self.records = {}
+        self.rows = [{"ref": READ.arguments["ref"], "title": "Dinghy", "path": SECRET}]
+
+    def prepare(self, note, stop):
+        source = ContextSource(ref="lesson", revision="v2")
+        self.scope = Scope(
+            client="desktop",
+            mode="standalone",
+            owner="synthetic",
+            task="lesson",
+            recipient=self.recipient,
+            submission=note.turn_id,
+            activation=note.session_id,
+            object_id="paper models",
+            revision="version 2",
+            available=frozenset(p.operation for p in self.permissions),
+            context_sources=(source,),
+        )
+
+        def passages():
+            for kind, text in (("exchange", "Old spelling"), ("correction", "Dinghy")):
+                yield Passage(
+                    origin=Origin.of(self.scope),
+                    source=source,
+                    at=note.timestamp,
+                    activation=note.session_id,
+                    text=text,
+                    kind=kind,
+                    key="boat",
+                    speaker="user",
+                )
+
+        selected = select_context(
+            self.scope, note.text, passages(), now=note.timestamp, purpose=self.purpose
+        )
+        if isinstance(selected, Clarification):
+            return selected
+        self.grant = ClientGrant(
+            scope=self.scope,
+            prompt=note.text,
+            expires=desktop_turn.monotonic() + 180,
+            permissions=self.permissions,
+            context=selected.permission(reuse="turn"),
+        )
+        return Binding(self, self, lambda: self.grant, selected)
+
+    def active(self):
+        return self.scope
+
+    def invoke(self, scope, action, tool, args, fields, stopped):
+        if stopped() or self.scope != scope:
+            raise RuntimeError(SECRET)
+        self.invoked.append((tool.name, args, fields))
+        if tool.review:
+            self.records.setdefault(args["operation_id"], args)
+            return {
+                "status": "verified",
+                "ref": SECRET,
+                "due": args["due"],
+                "receipt_revision": scope.revision,
+            }
+        if tool.name == "read":
+            return {"ref": args["ref"], "body": "Pivoting foil", "path": SECRET}
+        return {"results": self.rows, "private": SECRET}
+
+    def complete(self, request, stopped):
+        if stopped():
+            raise RuntimeError(SECRET)
+        self.sent.append(request)
+        item = next(self.steps)
+        return item(request, stopped) if callable(item) else item
+
+
+class Legacy(Chat):
+    model = "offline"
+
+    def __init__(self):
+        self.sent = []
+        self.budget = ProviderBudget(plan=False)
+
+    def _stream(self, question, history, image, stopped, style):
+        with self.budget.reserve(stopped=stopped) as reservation:
+            self.budget.dispatch(reservation, encode([question, history, style]))
+            self.sent.append((question, history, style))
+            yield "Ordinary answer."
+
+
+@pytest.fixture
+def ui(desktop, monkeypatch):
+    import tkinter as tk
+
+    monkeypatch.setattr(voice, "preferences", dict)
+    monkeypatch.setattr(voice.Speaker, "_start", lambda self: None)
+    callbacks = []
+    monkeypatch.setattr(
+        desktop, "report_callback_exception", lambda *exc: callbacks.append(exc)
+    )
+    root = tk.Toplevel(desktop)
+    root.withdraw()
+    client = Client(root, None, Legacy(), [])
+    client.speak.set(True)
+    try:
+        yield client
+    finally:
+        client.close()
+        assert not callbacks
+
+
+def wait(ui, check):
+    deadline = time.monotonic() + 3
+    while not check():
+        assert time.monotonic() < deadline, ui.status.get()
+        time.sleep(0.002)
+        ui.tick()
+
+
+def finished(ui):
+    wait(ui, lambda: ui.native and ui.native.delivered)
+    return ui.reply
+
+
+def transcript(ui):
+    return ui.output.get("1.0", "end")
+
+
+def output(request):
+    return json.loads(request.items[-1]["output"])
+
+
+def unavailable(*args):
+    raise OSError(SECRET)
+
+
+def test_direct_full_submission_local_replay_and_switch_off(ui, monkeypatch):
+    fixture = Fixture(Reply("A centreboard pivots."))
+    prompt = "Save a note: paper boats. Explain why.\nActually, use a dinghy instead."
+    ui.editor.insert("end", prompt)
+    with monkeypatch.context() as m:
+        for name in ("model_turn", "contextual_turn"):
+            m.setattr(client_actions, name, pytest.fail)
+        m.setattr(ui.actions, "prepare", pytest.fail)
+        m.setattr(ui.conversation, "plan", pytest.fail)
+        ui.send(native=fixture.prepare)
+        assert finished(ui) == "A centreboard pivots."
+    assert len(fixture.sent) == 1
+    assert fixture.sent[0].items == ({"role": "user", "content": prompt},)
+    assert not fixture.sent[0].tools and not ui.chat.sent and not fixture.invoked
+    assert not ui.actions.outcome and not ui.actions.pending and not ui.last_user
+    assert not ui.session.history and not ui.coordinator.context(ui.speaker)
+    assert "A centreboard" in transcript(ui)
+    ui.speaker.progress.append(ui.reply)
+    ui.send(spoken="Repeat that.", native=pytest.fail)
+    assert ui.playback_status.get() == "Local playback."
+    assert ui.speaker.text.get_nowait()[1] == "A centreboard pivots."
+    assert ui.chat.budget.requests == 1
+    ui.speaker.progress.append(ui.reply)
+    ui.send(spoken="Continue the example, please.")
+    wait(ui, lambda: ui.status.get() == "Ready")
+    assert ui.chat.sent[0][:2] == ("Continue the example, please.", ())
+    assert "@suggest" in ui.chat.sent[0][2]
+    assert ui.chat.budget.requests == 2 and ui.reply == "Ordinary answer."
+    assert not ui.native and len(ui.session.history) == 2
+    assert "A centreboard" not in transcript(ui) and not ui.speaker.marker
+
+
+def test_linked_reads_use_a_scoped_reference_and_selected_correction(ui):
+    def follow(request, stopped):
+        ref = output(request)["evidence"]["results"][0]["ref"]
+        return batch(replace(READ, arguments={"ref": ref}))
+
+    fixture = Fixture(
+        batch(SEARCH),
+        follow,
+        Reply("The dinghy uses a pivoting foil."),
+        permissions=(allow(SEARCH, reuse="turn"), allow(READ)),
+        purpose="follow_up",
+    )
+    ui.send(spoken=PROMPT, native=fixture.prepare)
+    assert finished(ui) == "The dinghy uses a pivoting foil."
+    assert [a[:2] for a in fixture.invoked] == [
+        ("search", SEARCH.arguments),
+        ("read", READ.arguments),
+    ]
+    assert len(fixture.sent) == 3 and ui.chat.budget.requests == 3
+    assert output(fixture.sent[-1])["evidence"] == {"body": "Pivoting foil"}
+    wires = []
+    for request in fixture.sent:
+        assert "correction" in request.items[0]["content"]
+        assert request.items[1]["content"] == PROMPT
+        wire = encode(
+            {
+                "instructions": request.instructions,
+                "input": request.items,
+                "tools": request.tools,
+            }
+        )
+        assert b"Old spelling" not in wire and SECRET.encode() not in wire
+        assert b"private-row-id" not in wire
+        wires.append(wire)
+    assert sum(map(len, wires)) == ui.chat.budget.input_bytes
+    assert "Pivoting foil" not in transcript(ui) and not ui.session.history
+    assert not ui.actions.outcome and not ui.actions.pending
+    ref = output(fixture.sent[1])["evidence"]["results"][0]["ref"]
+    stale = Fixture(
+        batch(replace(READ, arguments={"ref": ref})), permissions=(allow(READ),)
+    )
+    ui.send(spoken=PROMPT, native=stale.prepare)
+    assert not finished(ui) and not stale.invoked and len(stale.sent) == 1
+    assert "declined" in ui.status.get()
+
+
+def test_missing_fact_provider_clarification_and_local_resume_question(ui):
+    missing = Fixture(
+        batch(SEARCH), Reply("I couldn't find that fact."), permissions=(allow(SEARCH),)
+    )
+    missing.rows = []
+    ui.send(spoken=PROMPT, native=missing.prepare)
+    assert finished(ui) == "I couldn't find that fact."
+    assert output(missing.sent[-1])["evidence"]["results"] == []
+    question = Fixture(Reply("Which model do you mean?"))
+    ui.send(spoken="Which one?", native=question.prepare)
+    assert finished(ui) == "Which model do you mean?" and len(question.sent) == 1
+    resume = Fixture(purpose="resume")
+    ui.send(spoken="Continue", native=resume.prepare)
+    assert "no current checkpoint" in finished(ui)
+    assert not resume.sent and not ui.chat.sent and ui.chat.budget.requests == 3
+
+
+def test_partial_failure_then_provider_down_keeps_independent_answer(ui, caplog):
+    recent = Call("two", "recent", {"limit": 1})
+    fixture = Fixture(
+        batch(SEARCH, recent, text="A keel is fixed."),
+        unavailable,
+        permissions=(allow(SEARCH), allow(recent)),
+    )
+    invoke = fixture.invoke
+
+    def partial(scope, action, tool, *args):
+        if tool.name == "recent":
+            raise OSError(SECRET)
+        return invoke(scope, action, tool, *args)
+
+    fixture.invoke = partial
+    ui.send(spoken=PROMPT, native=fixture.prepare)
+    assert finished(ui) == "A keel is fixed."
+    assert "source was unavailable" in ui.status.get()
+    assert len(fixture.sent) == 2 and len(fixture.invoked) == 1
+    assert output(fixture.sent[-1]) == {"status": "unavailable", "evidence": {}}
+    assert "Dinghy" not in transcript(ui) and SECRET not in caplog.text
+    assert SECRET not in transcript(ui) + ui.status.get() + str(ui.speaker.reply)
+    assert not ui.chat.sent and not ui.session.history
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        unavailable,
+        None,
+        Reply(SECRET, replay=({"type": "reasoning"},)),
+        Reply("I saved it."),
+        Reply('@suggest{"name":"capture_memory"}'),
+        Reply('{"call_id":"untrusted"}'),
+        Reply("a" * 32769),
+        Reply("", (SEARCH,), ({"call_id": "one"},)),
+        replace(
+            batch(SEARCH), replay=({**batch(SEARCH).replay[0], "namespace": "extra"},)
+        ),
+        batch(SEARCH, SEARCH),
+        batch(replace(SEARCH, arguments={"query": 7})),
+        batch(replace(SEARCH, arguments={"query": "q" * 8193})),
+        batch(replace(SEARCH, name="run_host_command")),
+    ],
+)
+def test_malformed_provider_failure_and_prose_never_fall_back(ui, reply):
+    fixture = Fixture(reply, permissions=(allow(SEARCH),))
+    ui.send(
+        spoken="Save a note: if permitted. Explain my options.", native=fixture.prepare
+    )
+    assert not finished(ui) and not fixture.invoked and len(fixture.sent) == 1
+    assert ui.chat.budget.requests == 1 and not ui.chat.sent
+    assert not ui.actions.pending and not ui.session.history
+    assert SECRET not in transcript(ui) + ui.status.get()
+    assert ui.speaker.text.empty() and ui.status.get() != "Ready"
+
+
+def test_no_disclosure_no_replay_and_no_duplicate_dispatch(ui):
+    local = Fixture(batch(SEARCH), permissions=(allow(SEARCH, share=False),))
+    ui.send(spoken=PROMPT, native=local.prepare)
+    assert not finished(ui) and not local.invoked and not local.sent[0].tools
+    for reuse in ("once", "turn"):
+        second = replace(SEARCH, call_id="another")
+        fixture = Fixture(
+            batch(SEARCH, text="Independent answer."),
+            batch(second),
+            permissions=(allow(SEARCH, reuse=reuse),),
+        )
+        ui.send(spoken=PROMPT, native=fixture.prepare)
+        assert finished(ui) == "Independent answer."
+        assert len(fixture.invoked) == 1 and len(fixture.sent) == 2
+        assert ui.status.get() != "Ready"
+    assert "Repeated" in ui.status.get()
+
+
+def button(ui, label):
+    return next(
+        widget
+        for widget in ui.native_dialog.winfo_children()
+        if widget.winfo_class() == "TButton" and widget.cget("text") == label
+    )
+
+
+@pytest.mark.parametrize("decision", ["Save once", "Skip", "Cancel all"])
+def test_exact_review_requires_the_current_button_and_uses_receipts(ui, decision):
+    fixture = Fixture(
+        batch(SAVE, text="Here is the draft."),
+        Reply("The hull needs two folds."),
+        permissions=(allow(SAVE),),
+    )
+    ui.actions.pending = (time.monotonic() + 60, "capture_memory", {"body": SECRET}, ())
+    ui.send(spoken="Please save that task.", native=fixture.prepare)
+    wait(ui, lambda: ui.native_dialog)
+    assert not ui.actions.pending
+    preview = ui.native.review.preview
+    assert (preview.title, preview.body, preview.due) == tuple(SAVE.arguments.values())
+    assert preview.object_id == fixture.scope.object_id
+    assert preview.recipient == fixture.recipient
+    assert preview.token not in transcript(ui) and ui.speaker.text.empty()
+    ui.send(spoken="Yes")
+    assert ui.native_dialog and not fixture.invoked and not ui.chat.sent
+    button(ui, decision).invoke()
+    answer = finished(ui)
+    assert not ui.native_dialog
+    if decision == "Save once":
+        assert answer == "The hull needs two folds."
+        assert ui.status.get() == "Task save verified."
+        assert len(fixture.invoked) == len(fixture.records) == 1
+        assert len(fixture.sent) == 2
+        receipt = output(fixture.sent[1])
+        assert receipt["status"] == "verified" and "receipt_revision" not in str(
+            receipt
+        )
+    else:
+        assert not fixture.invoked and len(fixture.sent) == 1
+        assert answer == ("Here is the draft." if decision == "Skip" else "")
+        assert "verified" not in ui.status.get()
+    assert SECRET not in transcript(ui) + ui.status.get()
+    assert not ui.actions.outcome and not ui.session.history
+
+
+def test_lost_write_receipt_and_stale_review_cannot_repeat_an_effect(ui):
+    other = replace(SAVE, call_id="four", arguments={**SAVE.arguments, "title": "Sail"})
+    fixture = Fixture(
+        batch(SAVE, other, text="Two paper shapes."),
+        permissions=(allow(SAVE), allow(other)),
+    )
+    invoke = fixture.invoke
+
+    def lose_receipt(*args):
+        data = invoke(*args)
+        if len(fixture.invoked) == 2:
+            raise TimeoutError(SECRET)
+        return data
+
+    fixture.invoke = lose_receipt
+    ui.send(spoken="Save both tasks.", native=fixture.prepare)
+    wait(ui, lambda: ui.native_dialog)
+    old = ui.native.review
+    button(ui, "Save once").invoke()
+    wait(ui, lambda: ui.native_dialog)
+    ui.native.choose(old, "yes")
+    assert not ui.native.review.ready.is_set()
+    assert len(fixture.invoked) == 1
+    button(ui, "Save once").invoke()
+    assert finished(ui) == "Two paper shapes."
+    assert "verified" in ui.status.get() and "unconfirmed" in ui.status.get()
+    assert len(fixture.sent) == 1 and len(fixture.invoked) == len(fixture.records) == 2
+    assert SECRET not in transcript(ui) + ui.status.get()
+
+
+@pytest.mark.parametrize("stage", ["prepare", "stream", "read", "review"])
+def test_stop_preempts_a_blocked_turn_then_accepts_a_correction(ui, stage):
+    entered, release, saw_stop = Event(), Event(), Event()
+    fixture = Fixture(
+        batch(SAVE) if stage == "review" else batch(SEARCH),
+        Reply(SECRET),
+        permissions=(allow(SAVE), allow(SEARCH)),
+    )
+
+    def block(stopped):
+        entered.set()
+        release.wait(3)
+        if stopped():
+            saw_stop.set()
+
+    def prepare(note, stop):
+        if stage == "prepare":
+            block(stop.is_set)
+        return fixture.prepare(note, stop)
+
+    def late(request, stopped):
+        block(stopped)
+        return batch(SEARCH, text=SECRET)
+
+    def slow_read(*args):
+        block(args[-1])
+        return {"results": [{"title": SECRET}]}
+
+    if stage == "stream":
+        fixture.steps = iter([late])
+    if stage == "read":
+        fixture.invoke = slow_read
+    ui.send(spoken=PROMPT, native=prepare)
+    try:
+        if stage == "review":
+            wait(ui, lambda: ui.native_dialog)
+            review = ui.native.review
+        else:
+            assert entered.wait(2)
+        old = ui.native
+        ui.send(spoken="Stop.")
+        assert not ui.native and old.turn.stopped.is_set()
+        assert not ui.native_dialog and ui.speaker.text.empty()
+        if stage == "review":
+            old.choose(review, "yes")
+            assert review.choice == "cancel"
+        elif stage == "prepare":
+            assert ui.chat.budget.requests == 0
+        corrected = Fixture(Reply("The corrected answer."))
+        ui.send(spoken="Actually, the second one.", native=corrected.prepare)
+        ui.messages.put((old.turn, "Discuss", SECRET))
+        ui.messages.put((ui.session.turn, "Discuss", SECRET))
+        release.set()
+        if stage != "review":
+            assert saw_stop.wait(2)
+        assert finished(ui) == "The corrected answer."
+        assert len(fixture.sent) == (0 if stage == "prepare" else 1)
+        assert not fixture.invoked and not fixture.records and not ui.chat.sent
+        assert SECRET not in transcript(ui) + str(ui.speaker.reply)
+        assert not ui.session.history
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize("when", ["queued", "playing", "replay", "review"])
+def test_recheck_before_render_speech_review_and_replay(ui, when):
+    fixture = Fixture(
+        batch(SAVE) if when == "review" else Reply(SECRET), permissions=(allow(SAVE),)
+    )
+    ui.send(spoken=PROMPT, native=fixture.prepare)
+    if when == "queued":
+        deadline = time.monotonic() + 2
+        while ui.native.answer is None:
+            assert time.monotonic() < deadline
+            time.sleep(0.001)
+        fixture.recipient = "different account"
+    elif when == "review":
+        wait(ui, lambda: ui.native_dialog)
+        fixture.scope = replace(fixture.scope, revision="changed")
+        button(ui, "Save once").invoke()
+    else:
+        assert finished(ui) == SECRET and SECRET in transcript(ui)
+        assert not ui.speaker.text.empty()
+        fixture.grant = None
+        if when == "replay":
+            ui.playback("restart")
+    ui.tick()
+    assert not ui.native and not fixture.invoked and not ui.native_dialog
+    assert not ui.speaker.reply and ui.speaker.text.empty() and not ui.speaker.marker
+    assert SECRET not in transcript(ui) and not ui.reply and not ui.session.history
+
+
+@pytest.mark.parametrize("seconds", [35, 60])
+def test_active_clock_pauses_only_for_a_live_review(ui, monkeypatch, seconds):
+    now = [1]
+    monkeypatch.setattr(desktop_turn, "monotonic", lambda: now[0])
+    fixture = Fixture(batch(SAVE), Reply("Draft ready."), permissions=(allow(SAVE),))
+    ui.send(spoken="Save one task.", native=fixture.prepare)
+    wait(ui, lambda: ui.native_dialog)
+    now[0] += seconds
+    button(ui, "Save once").invoke()
+    if seconds < 60:
+        assert finished(ui) == "Draft ready."
+        assert len(fixture.records) == 1
+    else:
+        ui.tick()
+        assert not fixture.invoked and not ui.native_dialog
+        assert len(fixture.sent) == 1
+
+
+def test_deadline_prevents_a_late_dispatch_and_counts_setup(ui, monkeypatch):
+    now = [0]
+    monkeypatch.setattr(desktop_turn, "monotonic", lambda: now[0])
+
+    def delayed(request, stopped):
+        now[0] += 30
+        return batch(SEARCH, text=SECRET)
+
+    fixture = Fixture(delayed, permissions=(allow(SEARCH),))
+    ui.send(spoken=PROMPT, native=fixture.prepare)
+    wait(ui, lambda: "Time limit" in ui.status.get())
+    assert len(fixture.sent) == 1 and not fixture.invoked and not ui.reply
+    assert SECRET not in transcript(ui) and not ui.chat.sent
+
+    def prepare(note, stop):
+        now[0] += 30
+        return fixture.prepare(note, stop)
+
+    ui.send(spoken=PROMPT, native=prepare)
+    wait(ui, lambda: not ui.native or ui.native.delivered)
+    assert len(fixture.sent) == 1 and not fixture.invoked
+
+
+def test_budget_reserved_by_other_work_and_continuation_exhaustion(ui):
+    budget = ui.chat.budget
+    ui.send(spoken="Tell me about weather.")
+    wait(ui, lambda: ui.status.get() == "Ready")
+    assert budget.requests == 1 and budget is ui.coordinator.budget
+    reserved = budget.reserve_many(budget.remaining - 1)
+    fixture = Fixture(
+        batch(SEARCH, text="This part is independent."),
+        Reply(SECRET),
+        permissions=(allow(SEARCH),),
+    )
+    ui.send(spoken=PROMPT, native=fixture.prepare)
+    assert finished(ui) == "This part is independent."
+    assert "request limit" in ui.status.get()
+    assert len(fixture.sent) == 1 and budget.remaining == 0 and budget.requests == 2
+    ui.send(spoken="Repeat that.", native=pytest.fail)
+    assert ui.playback_status.get() == "Local playback."
+    ui.send(spoken="Mute yourself", native=pytest.fail)
+    wait(ui, lambda: ui.status.get() == "Ready")
+    assert not ui.speak.get() and len(ui.chat.sent) == 1
+    for slot in reserved:
+        slot.release()
+
+
+def test_multibyte_draft_and_tighter_session_wire_limit_are_checked_before_send(
+    ui, monkeypatch
+):
+    for size, limit in ((12000, 32768), (500, 1400)):
+        monkeypatch.setenv("AI_TEACHER_MAX_INPUT_BYTES", str(limit))
+        ui.chat.budget = ui.coordinator.budget = ProviderBudget(plan=False)
+        text = "界" * size
+        ui.editor.delete("1.0", "end")
+        ui.editor.insert("1.0", text)
+        fixture = Fixture(Reply(SECRET))
+        ui.send(native=fixture.prepare)
+        assert not finished(ui) and "limit" in ui.status.get()
+        assert ui.editor.get("1.0", "end-1c") == text
+        assert not fixture.sent and not ui.chat.budget.requests and not ui.chat.sent
+
+
+def test_four_requests_six_calls_and_required_replay_limit(ui):
+    calls = [Call(str(i), "search", {"query": str(i)}) for i in range(7)]
+    permissions = tuple(allow(c, reuse="turn") for c in calls)
+    for steps, dispatches, requests in (
+        ([batch(c) for c in calls], 3, 4),
+        ([batch(*calls[:6]), batch(calls[-1])], 6, 2),
+        ([batch(*calls)], 0, 1),
+    ):
+        fixture = Fixture(*steps, permissions=permissions)
+        ui.send(spoken=PROMPT, native=fixture.prepare)
+        assert not finished(ui)
+        assert len(fixture.sent) == requests and len(fixture.invoked) == dispatches
+        if dispatches:
+            assert "No more operations" in fixture.sent[-1].instructions
+
+    fields = frozenset(
+        {
+            "results." + name
+            for name in ("ref", "title", "excerpt", "date", "origin", "kind")
+        }
+    )
+    large = Fixture(
+        batch(*calls[:6], text="A usable fact."),
+        Reply(SECRET),
+        permissions=tuple(
+            replace(p, arguments=c.arguments, observe=fields, disclose=fields)
+            for p, c in zip(permissions, calls)
+        ),
+    )
+    large.rows = [
+        {
+            "ref": str(i),
+            "title": "a" * 70,
+            "excerpt": "e" * 180,
+            "date": "2026-03-01",
+            "origin": "assistant",
+            "kind": "activity",
+        }
+        for i in range(3)
+    ]
+    ui.send(spoken=PROMPT, native=large.prepare)
+    assert finished(ui) == "A usable fact." and "Input limit" in ui.status.get()
+    assert len(large.invoked) == 6 and len(large.sent) == 1
+    assert not ui.chat.sent
+
+
+@pytest.mark.parametrize(
+    "mode", ["notes", "frame", "different_client", "stale_id", "stale_grant"]
+)
+def test_incompatible_inputs_or_issuer_never_reach_a_provider(ui, mode):
+    fixture = Fixture(Reply(SECRET))
+    issued = []
+
+    def prepare(note, stop):
+        issued.append(note.turn_id)
+        binding = fixture.prepare(note, stop)
+        if mode == "stale_grant":
+
+            def rotate():
+                previous = fixture.grant
+                fixture.grant = ClientGrant(
+                    scope=fixture.scope, prompt=note.text, expires=previous.expires
+                )
+                return previous
+
+            return replace(binding, current=rotate)
+        if mode == "different_client":
+            scope = replace(fixture.scope, client="study")
+        else:
+            scope = replace(fixture.scope, submission="another")
+        fixture.scope = scope
+        fixture.grant = ClientGrant(
+            scope=scope, prompt=note.text, expires=fixture.grant.expires
+        )
+        return replace(binding, context=replace(binding.context, scope=scope))
+
+    if mode == "notes":
+        ui.add_memories.set(True)
+    if mode == "frame":
+        ui.frame["values"] = ("No attachment", "Synthetic")
+        ui.frame.current(1)
+    ui.send(spoken=PROMPT, native=prepare)
+    if mode in ("notes", "frame"):
+        assert not issued and "Detach" in ui.status.get()
+    else:
+        wait(ui, lambda: not ui.native or ui.native.delivered)
+        assert issued
+    assert not fixture.sent and not ui.chat.sent and not ui.chat.budget.requests
+    assert SECRET not in transcript(ui) and ui.speaker.text.empty()
+
+
+def test_legacy_proposal_and_local_controls_continue_after_disabling(ui):
+    fixture = Fixture(unavailable)
+    ui.send(spoken=PROMPT, native=fixture.prepare)
+    assert not finished(ui) and not ui.chat.sent
+    ui.send(spoken="Speak slower.", native=pytest.fail)
+    wait(ui, lambda: ui.status.get() == "Ready")
+    assert ui.speaker.speed == 0.9 and not ui.native
+    ui.send(spoken="List capabilities.", native=pytest.fail)
+    wait(ui, lambda: ui.status.get() == "Ready")
+    assert "Available here" in ui.reply and not ui.chat.sent
+    ui.send(spoken="Tell me about boats.")
+    wait(ui, lambda: ui.status.get() == "Ready")
+    assert ui.reply == "Ordinary answer." and len(ui.chat.sent) == 1
+    assert "@suggest" in ui.chat.sent[0][2]
+    ui.send(spoken="Privacy pause", native=pytest.fail)
+    assert not ui.native and not ui.speaker.reply and not ui.session.history
+    assert not ui.speaker.marker and "Ordinary answer." not in transcript(ui)
+
+
+def test_direct_and_progress_timing_at_the_desktop_speech_queue(ui):
+    """Measure Tk delivery, excluding synthesis, hardware and model latency."""
+    measurements = {"direct": [], "progress": [], "after_read": []}
+    for _ in range(21):
+        for path in ("direct", "after_read"):
+            release = Event()
+
+            def blocked(request, stopped, release=release):
+                if release.wait(2):
+                    return Reply("The model floats.")
+                raise TimeoutError
+
+            fixture = (
+                Fixture(Reply("The model floats."))
+                if path == "direct"
+                else Fixture(batch(SEARCH), blocked, permissions=(allow(SEARCH),))
+            )
+            # Start just after the normal 50 ms poll. Only release the second
+            # answer when the progress label has actually reached the window.
+            ui.tick()
+            started = time.perf_counter()
+            ui.send(spoken=PROMPT, native=fixture.prepare)
+            deadline = started + 3
+            while ui.speaker.text.empty():
+                ui.root.update()
+                if (
+                    not release.is_set()
+                    and ui.status.get() == "Checking the tool result…"
+                ):
+                    assert (
+                        path == "after_read"
+                        and not ui.reply
+                        and ui.speaker.text.empty()
+                    )
+                    measurements["progress"].append(
+                        1000 * (time.perf_counter() - started)
+                    )
+                    release.set()
+                assert time.perf_counter() < deadline
+                time.sleep(0.001)
+            measurements[path].append(1000 * (time.perf_counter() - started))
+            assert ui.speaker.text.get_nowait()[1] == "The model floats."
+            assert len(fixture.sent) == (1 if path == "direct" else 2)
+    assert len(measurements["progress"]) == 21
+    assert all(
+        p < a for p, a in zip(measurements["progress"], measurements["after_read"])
+    )
+    for name, (first, *warm) in measurements.items():
+        print(
+            f"{name} first {first:.1f} ms, 20 repeats median {median(warm):.1f} ms, "
+            f"p95 {sorted(warm)[18]:.1f} ms"
+        )
