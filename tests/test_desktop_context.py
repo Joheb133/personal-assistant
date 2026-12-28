@@ -69,8 +69,8 @@ def app(monkeypatch, tmp_path, desktop):
     monkeypatch.setattr(windows, "media_result", media)
     ui = sim.ui = live.Client(root, service, chat, ["secret.exe"])
 
-    def wait(condition):
-        deadline = time.monotonic() + 4
+    def wait(condition, *, timeout=4):
+        deadline = time.monotonic() + timeout
         while not condition():
             assert time.monotonic() < deadline, (
                 ui.status.get(),
@@ -80,9 +80,9 @@ def app(monkeypatch, tmp_path, desktop):
             root.update()
             time.sleep(0.005)
 
-    def ask(text):
+    def ask(text, *, timeout=4):
         ui.send(spoken=text)
-        wait(lambda: ui.status.get() == "Ready")
+        wait(lambda: ui.status.get() == "Ready", timeout=timeout)
         return ui.reply
 
     sim.wait = wait
@@ -99,8 +99,14 @@ def _edit(ui, text):
     ui.editor.insert("end", text)
 
 
+def _save_note(app):
+    # The first vault write includes database setup on the Windows runner.
+    # Allow for slow storage only before the timed approval interactions.
+    app.ask("Save a note: Keep this", timeout=15)
+
+
 def _deletion(app):
-    app.ask("Save a note: Keep this")
+    _save_note(app)
     ref = app.ui.actions.focus["ref"]
     assert "Delete" in app.ask("Forget that note")
     assert app.ui.actions.pending
@@ -137,7 +143,7 @@ def test_desktop_task_buttons_never_forward_or_apply_decisions(app, monkeypatch,
 
 def test_desktop_replaced_preview_cannot_return_from_worker(app):
     ui = app.ui
-    app.ask("Save a note: Keep this")
+    _save_note(app)
     ref = ui.actions.focus["ref"]
     ui.send(spoken="Forget that note")
     completed = ui.messages.get(timeout=3)
@@ -267,7 +273,7 @@ def test_speech_captured_before_the_preview_cannot_gain_approval_during_detectio
 
 def test_desktop_buffered_audio_requires_display_before_capture(app, captured_yes):
     ui = app.ui
-    app.ask("Save a note: Keep this")
+    _save_note(app)
     ref = ui.actions.focus["ref"]
     ui.mode.current(2)
 
@@ -374,7 +380,7 @@ def test_queued_desktop_speech_requires_an_already_displayed_prompt(
 ):
     ui = app.ui
     if action == "delete":
-        app.ask("Save a note: Keep this")
+        _save_note(app)
         ref = ui.actions.focus["ref"]
         request, words = "Forget that note", "Yes."
     else:
