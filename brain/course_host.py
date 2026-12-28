@@ -21,6 +21,7 @@ from .desktop import local_runtime
 from .live_session import LocalChat, VoiceWarmup
 from .memory import MemoryService
 from .playback import playback_command
+from .provider_budget import ProviderBudget
 from .voice import Listener, Speaker, audio_options, save_audio
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -101,6 +102,9 @@ class Host:
     def __init__(self, library, send=write_message, *, cloud=None):
         self.lib = library
         self.cloud = cloud
+        self.budget = (
+            getattr(cloud, "budget", None) if cloud else ProviderBudget(plan=False)
+        )
         self.conversation = Conversation(library)
         self.actions = new_dispatcher(library, "study", session=self)
         self.last_user = ""
@@ -109,7 +113,8 @@ class Host:
         self.send = send
         self.queue = Queue(maxsize=64)
         self.coordinator = coordinator.Coordinator(
-            lambda result: self.queue.put({"op": "_result", "result": result})
+            lambda result: self.queue.put({"op": "_result", "result": result}),
+            budget=self.budget,
         )
         self.next_context = ""
         self.activity = None
@@ -171,13 +176,15 @@ class Host:
                 port, self.models = self.resources.enter_context(local_runtime())
                 os.environ["AI_TEACHER_OLLAMA_PORT"] = str(port)
 
-    def task_provider(self):
-        if self.cloud:
-            return self.cloud
+    def ensure_model(self, model):
         self.ensure_runtime()
-        if "qwen3:8b" not in self.models:
-            raise ValueError("Missing discussion model.")
-        return LocalChat("qwen3:8b")
+        if model not in self.models:
+            raise ValueError("Missing local model " + model)
+
+    def task_provider(self):
+        return self.cloud or LocalChat(
+            "qwen3:8b", budget=self.budget, ensure_model=self.ensure_model
+        )
 
     def task(self, action, query=""):
         coord = self.coordinator
@@ -270,10 +277,9 @@ class Host:
             if stop.is_set():
                 return
             if chat is None:
-                self.ensure_runtime()
-                if model not in self.models:
-                    raise ValueError("Missing local model " + model)
-                chat = LocalChat(model)
+                chat = LocalChat(
+                    model, budget=self.budget, ensure_model=self.ensure_model
+                )
             answer = ""
             for part in chat.stream(prompt, history, image, stop, plan=plan):
                 if stop.is_set():
@@ -640,11 +646,7 @@ class Host:
                     ):
                         self.speaker.wake_cue()
                     if self.preload:
-                        self.warmup.start(
-                            LocalChat("qwen3:8b"),
-                            prepare=self.ensure_runtime,
-                            enabled=True,
-                        )
+                        self.warmup.start(self.task_provider(), enabled=True)
                 if key in ("failed", "empty"):
                     self.coordinator.empty(self.speaker, self.read_aloud)
                 if key == "failed" or (key == "voice" and self.mic_mode == "once"):

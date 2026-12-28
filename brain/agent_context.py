@@ -4,6 +4,7 @@ from dataclasses import dataclass, replace
 
 from .agent_policy import Grant, compact
 from .agent_types import PilotError, Request
+from .provider_budget import MAX_EVIDENCE_CHARS, MAX_INPUT_BYTES
 
 
 @dataclass(frozen=True)
@@ -81,7 +82,7 @@ def build_request(instructions, prompt, tools, segments, continuation, *, prefix
         for item in continuation
         if item.get("type") == "function_call_output"
     )
-    if evidence > 6000:
+    if evidence > MAX_EVIDENCE_CHARS:
         raise PilotError("evidence_limit")
     items = ({"role": "user", "content": prompt}, *continuation)
     # Standalone projections are already ranked. Charge the complete attributed
@@ -89,7 +90,7 @@ def build_request(instructions, prompt, tools, segments, continuation, *, prefix
     ranked = []
     for item in prefix:
         evidence += len(item["content"])
-        if evidence > 6000:
+        if evidence > MAX_EVIDENCE_CHARS:
             break
         ranked.append(item)
     selected = []
@@ -99,7 +100,7 @@ def build_request(instructions, prompt, tools, segments, continuation, *, prefix
             if (
                 len(segment.text) > 600
                 or count >= 3
-                or evidence + len(segment.text) > 6000
+                or evidence + len(segment.text) > MAX_EVIDENCE_CHARS
             ):
                 continue
             count += 1
@@ -117,7 +118,7 @@ def build_request(instructions, prompt, tools, segments, continuation, *, prefix
     while True:
         full = (*ranked, *reversed(selected), *items)
         # Allow room for the transport envelope. The plan adapter checks exact bytes.
-        if len(compact([instructions, full, tools]).encode()) <= 32 * 1024 - 512:
+        if len(compact([instructions, full, tools]).encode()) <= MAX_INPUT_BYTES - 512:
             return Request(instructions, full, tools)
         if ranked:
             ranked.pop()

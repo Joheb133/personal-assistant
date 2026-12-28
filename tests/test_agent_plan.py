@@ -12,10 +12,12 @@ import httpx
 import pytest
 
 from brain import agent_plan
+from brain.agent_cases import CASES
 from brain.agent_plan import PlanProvider, authorised_luna
 from brain.agent_types import Call, PilotError, Request
 from brain.plan_auth import SCOPE, PlanError
 from scripts import agent_probe
+from scripts.agent_pilot import trial
 
 CALL = {
     "type": "function_call",
@@ -80,7 +82,10 @@ def complete(provider, request=REQUEST):
     return provider.complete(request, lambda: False)
 
 
-def test_fragmented_namespace_call_replays_encrypted_items_without_persisting():
+@pytest.mark.parametrize("low_reasoning", [False, True])
+def test_fragmented_namespace_call_replays_encrypted_items_without_persisting(
+    low_reasoning,
+):
     output = {
         "type": "reasoning",
         "id": "rs_1",
@@ -123,7 +128,10 @@ def test_fragmented_namespace_call_replays_encrypted_items_without_persisting():
             completed(output, message("Wait"), CALL),
         )
 
-    provider = PlanProvider(max_requests=2, transport=httpx.MockTransport(handler))
+    options = {"low_reasoning": True} if low_reasoning else {}
+    provider = PlanProvider(
+        max_requests=2, transport=httpx.MockTransport(handler), **options
+    )
     first = complete(provider)
     assert first.text == "Wait" and first.calls == (Call("call_1", "read_label", {}),)
     assert first.replay[0] == output
@@ -138,6 +146,11 @@ def test_fragmented_namespace_call_replays_encrypted_items_without_persisting():
     )
     assert reply.text == "Done" and not reply.replay
     first_wire, second_wire = recording
+    for body in recording:
+        if low_reasoning:
+            assert body.pop("reasoning") == {"effort": "low"}
+        else:
+            assert "reasoning" not in body
     assert set(first_wire) == {
         "model",
         "instructions",
@@ -159,6 +172,40 @@ def test_fragmented_namespace_call_replays_encrypted_items_without_persisting():
     }
     for secret in ("opaque", "Wait", "private", "fixture", "Synthetic prompt"):
         assert secret not in repr(provider.stats)
+
+
+def test_low_reasoning_counts_towards_context_and_rejection_stops_trial(monkeypatch):
+    baseline = transport(completed(message("ok")))
+    complete(baseline)
+    selected = Mock(model="gpt-6-luna", testing=False, client="fixture")
+    selected.store.locked.return_value = nullcontext(
+        {"accounts": {"fixture": {"scopes": [SCOPE]}}}
+    )
+    selected.store.models.return_value = {"gpt-6-luna": "Luna"}
+    selected.store.token.return_value = "fixture"
+    monkeypatch.setattr(agent_plan, "selected", lambda: selected)
+    reject = Mock(return_value=httpx.Response(400))
+    monkeypatch.setattr(
+        agent_plan,
+        "PlanProvider",
+        lambda **kwargs: PlanProvider(transport=httpx.MockTransport(reject), **kwargs),
+    )
+    options = {"authorised": True, "max_requests": 2, "low_reasoning": True}
+    provider = authorised_luna(**options)
+    with pytest.raises(PilotError, match="rejected_shape"):
+        complete(provider)
+    reject.assert_called_once()
+    wire = reject.call_args.args[0].content
+    assert json.loads(wire)["reasoning"] == {"effort": "low"}
+    assert provider.budget.input_bytes == len(wire) > baseline.budget.input_bytes
+    assert provider.requests == 1
+
+    monkeypatch.setenv("AI_TEACHER_MAX_INPUT_BYTES", str(baseline.budget.input_bytes))
+    capped = authorised_luna(**options)
+    with pytest.raises(PilotError, match="context_limit"):
+        complete(capped)
+    assert not capped.requests
+    reject.assert_called_once()
 
 
 def test_probe_stops_at_one_lookup_and_does_not_log_values(monkeypatch):
@@ -379,6 +426,67 @@ def test_parallel_reservations_cannot_exceed_allowance():
     provider.stats.clear()
     with pytest.raises(PilotError, match="request_limit"):
         complete(provider)
+
+
+@pytest.mark.parametrize("ceiling", [0, 100])
+def test_plan_cannot_enforce_a_monetary_ceiling(monkeypatch, ceiling):
+    selection = Mock(side_effect=AssertionError)
+    monkeypatch.setattr(agent_plan, "selected", selection)
+    with pytest.raises(PilotError, match="^spend_limit$"):
+        authorised_luna(authorised=True, max_requests=2, max_spend_cents=ceiling)
+    selection.assert_not_called()
+
+
+def test_replay_schema_and_result_count_even_without_usage(monkeypatch):
+    captured = []
+
+    def handler(request):
+        captured.append(request.content)
+        event = completed(CALL)
+        del event["response"]["usage"]
+        return sse(event)
+
+    # The first request fits, but repeating the schema with replay and a
+    # multibyte result exceeds the lower run ceiling.
+    monkeypatch.setenv("AI_TEACHER_MAX_INPUT_BYTES", "1024")
+    provider = PlanProvider(max_requests=2, transport=httpx.MockTransport(handler))
+    first = complete(provider)
+    assert first.usage == {}
+    assert provider.requests == 1 and provider.budget.input_bytes == len(captured[0])
+    output = {"type": "function_call_output", "call_id": "call_1", "output": "🙂" * 170}
+    request = replace(REQUEST, items=REQUEST.items + first.replay + (output,))
+    with pytest.raises(PilotError, match="^context_limit$"):
+        complete(provider, request)
+    assert len(captured) == 1 and provider.remaining == 1
+
+
+def test_direct_transport_also_checks_combined_evidence_before_dispatch():
+    second = dict(CALL, call_id="call_2", id="fc_2")
+    provider = transport(completed(CALL, second), limit=2)
+    first = complete(provider)
+    outputs = tuple(
+        {"type": "function_call_output", "call_id": call.call_id, "output": "x" * 3001}
+        for call in first.calls
+    )
+    with pytest.raises(PilotError, match="^evidence_limit$"):
+        complete(
+            provider, replace(REQUEST, items=REQUEST.items + first.replay + outputs)
+        )
+    assert provider.requests == provider.remaining == 1
+
+
+def test_tighter_input_limit_rejects_both_comparison_routes_locally(monkeypatch):
+    monkeypatch.setenv("AI_TEACHER_EMBEDDINGS", "off")
+    monkeypatch.setenv("AI_TEACHER_MAX_INPUT_BYTES", "128")
+    provider = PlanProvider(
+        max_requests=2,
+        transport=httpx.MockTransport(lambda _: pytest.fail("over-limit dispatch")),
+    )
+    for legacy in (True, False):
+        row = trial(CASES[0], provider=provider, legacy=legacy)
+        assert row["reason"] == "context_limit"
+        assert row["requests"] == 0
+    assert not provider.requests and not provider.stats
 
 
 def test_authorisation_and_current_model_are_rechecked_without_secrets(monkeypatch):
