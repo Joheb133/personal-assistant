@@ -563,6 +563,16 @@ def test_conversation_controls_without_buttons(desktop, tmp_path, monkeypatch):
         assert not client.actions.pending
         assert "Saved" not in ask("Yes")
         assert service.reindex_memories()["documents"] == 3
+        for phrase in ("Stop listening.", "Microphone off!"):
+            assert "Save this" in ask("I'd like to build a bike")
+            assert client.actions.pending
+            client.mode.current(2)
+            tag = client.listener.stop = Event()
+            client.voice_event(tag, "voice", phrase)
+            assert tag.is_set() and client.mode.current() == 0
+            assert not client.actions.pending
+            assert "Saved" not in ask("Yes", typed=True)
+            assert service.reindex_memories()["documents"] == 3
         transcript = client.output.get("1.0", "end")
         assert "Travel home" in transcript and "moon" in transcript
         client.pause()
@@ -574,11 +584,14 @@ def test_conversation_controls_without_buttons(desktop, tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(os.name != "nt", reason="optional Windows desktop")
-def test_conversation_layout_and_recovery(desktop, monkeypatch):
+@pytest.mark.parametrize("scale", [96 / 72, 144 / 72])
+def test_conversation_layout_and_recovery(desktop, monkeypatch, scale):
     import tkinter as tk
 
     from brain.live import Client
 
+    previous = desktop.tk.call("tk", "scaling")
+    desktop.tk.call("tk", "scaling", scale)
     root = tk.Toplevel(desktop)
     try:
         root.geometry("+10000+10000")
@@ -606,14 +619,12 @@ def test_conversation_layout_and_recovery(desktop, monkeypatch):
         assert client.status.get() == "Offline"
         assert client.output.dlineinfo("end-1c")
         assert client.output["state"] == "disabled"
+        right = root.winfo_rootx() + root.winfo_width()
+        bottom = root.winfo_rooty() + root.winfo_height()
         for widget in (client.editor, client.mode, *client.review_bar.winfo_children()):
             assert widget.winfo_ismapped()
-            assert (
-                widget.winfo_rootx() + widget.winfo_width() <= root.winfo_rootx() + 780
-            )
-            assert (
-                widget.winfo_rooty() + widget.winfo_height() <= root.winfo_rooty() + 400
-            )
+            assert widget.winfo_rootx() + widget.winfo_width() <= right
+            assert widget.winfo_rooty() + widget.winfo_height() <= bottom
         client.output.yview_moveto(0)
         root.update()
         root.geometry("900x600")
@@ -634,6 +645,7 @@ def test_conversation_layout_and_recovery(desktop, monkeypatch):
         assert "A question" not in client.output.get("1.0", "end")
     finally:
         root.destroy()
+        desktop.tk.call("tk", "scaling", previous)
 
 
 @pytest.mark.skipif(os.name != "nt", reason="optional Windows desktop")

@@ -1314,7 +1314,7 @@ class Client:
                 "stop listening",
                 "microphone off",
             ):
-                self.stop()
+                self.stop_and_cancel()
                 return
             if self.mode.current() == 0:
                 self.change_mode()
