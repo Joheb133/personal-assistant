@@ -123,6 +123,13 @@ def _digest(data):
     return sha256(compact(data).encode()).hexdigest()
 
 
+class _ActiveTimeout(PilotError):
+    """Only the broker's own deadline can end work without revoking a draft."""
+
+    def __init__(self):
+        super().__init__("timeout")
+
+
 class Broker:
     """The frozen disposable pilot. A client name cannot opt into another route."""
 
@@ -216,29 +223,28 @@ class Broker:
         if scope is not None:
             # Resolving the permission may have outlasted the active turn.
             # Only time actually spent in review pauses its active deadline.
-            if not self.valid() or stopped():
-                raise PilotError("cancelled")
-            start = self.clock()
-            if start >= preview.expires or self._revoked or self.timed_out_at(start):
-                raise PilotError("cancelled")
+            start = self._check(stopped, deadline=preview.expires)
         self.decisions += 1
         try:
             decision = self.review(preview)
+            matches = isinstance(decision, Decision) and decision.token == preview.token
+            # Latch an explicit cancellation before any post-review lookup or
+            # clock sample. A simultaneous timeout cannot restore the draft.
+            if matches and decision.choice == "cancel":
+                self.revoke()
+                raise PilotError("cancelled")
         finally:
             self.review_seconds += min(60, self.clock() - start)
-        if (
+        if scope is not None:
+            self._check(stopped, deadline=preview.expires)
+        elif (
             stopped()
             or not self.valid()
             or self.clock() >= preview.expires
             or self._revoked
         ):
             raise PilotError("cancelled")
-        if not isinstance(decision, Decision) or decision.token != preview.token:
-            return False
-        if decision.choice == "cancel":
-            self.revoke()
-            raise PilotError("cancelled")
-        return preview if decision.choice == "yes" else None
+        return preview if matches and decision.choice == "yes" else None
 
     def dispatch(self, call: Call, stopped, *, local=False):
         tool = TOOLS.get(call.name)
@@ -777,21 +783,32 @@ class ClientBroker(Broker):
         self._refs.update(refs)
         return result
 
-    def _interrupted(self, stopped, *, deadline=None):
+    def _check(self, stopped, *, deadline=None):
+        """Check authority and return the time used for this decision."""
         if not self.valid():
-            return True
+            raise PilotError("cancelled")
         halted = stopped()
         now = self.clock()
         if (halted and not self._timed_out) or (
             deadline is not None and now >= deadline
         ):
             self.revoke()
-        # Check both deadlines and withdrawal against the last clock sample.
-        return self.revoked_at(now) or self.timed_out_at(now)
-
-    def _check(self, stopped):
-        if self._interrupted(stopped):
+        if self.revoked_at(now):
             raise PilotError("cancelled")
+        if self.timed_out_at(now):
+            raise _ActiveTimeout()
+        return now
+
+    def _interrupted(self, stopped, *, deadline=None):
+        # Adapters poll a boolean. Keep the specific reason inside the broker.
+        try:
+            self._check(stopped, deadline=deadline)
+        except _ActiveTimeout:
+            return True
+        except PilotError:
+            self.revoke()
+            return True
+        return False
 
     def check_calls(self, reply):
         # Refuse a hidden name or mismatched replay before any effect in a batch.
@@ -859,9 +876,9 @@ class ClientBroker(Broker):
                 self._replay.append(_digest(output))
                 self._outputs.append((permission, outcome.status == "ok"))
             return outcome
-        except PilotError as error:
-            if self._timed_out and not self._revoked and str(error) == "cancelled":
-                raise PilotError("timeout") from None
+        except _ActiveTimeout:
+            raise
+        except PilotError:
             self.revoke()
             raise
         finally:
@@ -896,6 +913,8 @@ class ClientBroker(Broker):
         if tool.review:
             try:
                 preview = self._approve(args, stopped, scope=scope, operation=action.id)
+            except _ActiveTimeout:
+                raise
             except (Exception, AsyncCancelledError):  # noqa: BLE001 - abort review
                 raise PilotError("cancelled") from None
             if not preview:
@@ -920,8 +939,9 @@ class ClientBroker(Broker):
         def interrupted():
             return not active or self._interrupted(stopped, deadline=deadline)
 
-        if p not in self._permissions(tool, local) or interrupted():
+        if p not in self._permissions(tool, local):
             raise PilotError("cancelled")
+        self._check(stopped, deadline=deadline)
         if not tool.review:
             self.reads.append(tool.name)
         try:
@@ -941,6 +961,10 @@ class ClientBroker(Broker):
             else:
                 self._check(stopped)
             result = self._project(tool, args, data, fields, local)
+        except _ActiveTimeout:
+            if tool.review:
+                return Outcome("unknown", {}), p
+            raise
         except (Exception, AsyncCancelledError) as error:  # noqa: BLE001 - no adapter diagnostics
             if isinstance(error, (AsyncCancelledError, FutureCancelledError)) or (
                 isinstance(error, PilotError) and str(error) in ("cancelled", "revoked")

@@ -191,7 +191,23 @@ def test_recall_requires_subject_overlap_before_spending_the_excerpt_budget():
 
 
 @pytest.mark.parametrize(
-    "prompt", ["What did I say about it?", "Do you remember?", "What was that?"]
+    "prompt",
+    [
+        "What did I say about it?",
+        "Do you remember?",
+        "What was that?",
+        "What's that?",
+        "What’s that?",
+        "What’ve I told you about it?",
+        "Can't you recall that?",
+        "Haven’t we talked about this?",
+        "What'd I say?",
+        "I’m sure we've discussed it before.",
+        "Have we ever spoken about this?",
+        "What've I written on that so far?",
+        "What’ve you got on this?",
+        "Do you have any other notes on this?",
+    ],
 )
 def test_recall_without_a_subject_does_not_send_an_unrelated_question(prompt):
     f = Client()
@@ -204,6 +220,49 @@ def test_recall_without_a_subject_does_not_send_an_unrelated_question(prompt):
     assert not f.send(prompt, entries(), purpose="recall")
     assert not opened
     assert SECRET.encode() not in f.sent[0]
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "What's in my notes about the keel?",
+        "What’s in my notes about the keel?",
+        "What have I told you about the keel?",
+        "What’ve we talked about regarding the keel?",
+        "Didn't we discuss the keel?",
+        "What do you know about the keel?",
+        "What did I say last time about the keel?",
+    ],
+)
+def test_recall_framing_cannot_crowd_out_the_subject(prompt):
+    f = Client()
+    entries = [
+        passage("Tomorrow's private appointment"),
+        passage("It’s a recipe I've tried"),
+        passage("Someone told us it's private"),
+        passage("I told them we've talked already"),
+        passage("I couldn't come"),
+        passage("I know the time of the last train"),
+        passage("The keel's dimensions", age=90),
+    ]
+    got = f.send(prompt, entries, purpose="recall")
+    assert [r["text"] for r in got] == ["The keel's dimensions"]
+
+
+def test_recall_keeps_names_and_standalone_letters_distinct_from_suffixes():
+    f = Client()
+    entries = [
+        passage("O'Brien's cabin"),
+        passage("Tomorrow’s agenda"),
+        passage("O'Reilly's lecture"),
+        passage("The S curve"),
+    ]
+    for prompt, expected in (
+        ("Recall O’Reilly", "O'Reilly's lecture"),
+        ("Tell me about S", "The S curve"),
+    ):
+        got = f.send(prompt, entries, purpose="recall")
+        assert [r["text"] for r in got] == [expected]
 
 
 def test_recall_distinguishes_short_subjects_from_common_request_words():
@@ -297,6 +356,25 @@ def test_dependency_cannot_import_another_sources_task_state(purpose, kind):
     got = f.send("Continue", entries, purpose=purpose, source_ref=COURSE.ref)
     assert [r["text"] for r in got if r["kind"] == "goal"] == ["Fit the keel"]
     assert all(r["source"] == COURSE.ref for r in got)
+    assert SECRET.encode() not in f.sent[0]
+
+
+@pytest.mark.parametrize("filters", [{}, {"task_ref": SCOPE.task}])
+@pytest.mark.parametrize("kind", ["goal", "preference", "correction"])
+def test_unique_return_point_also_selects_the_source_of_its_task_state(filters, kind):
+    f = Client()
+    entries = [
+        passage("Pause at the diagram", "checkpoint", COURSE, age=1200),
+        passage("Fit the keel", "goal", COURSE, age=1300),
+        passage("Use diagrams", "preference", COURSE, age=1300),
+        passage(SECRET, kind, ARTICLE, dependencies=(COURSE,)),
+    ]
+    got = f.send("Carry on", entries, purpose="resume", **filters)
+    assert [r["text"] for r in got] == [
+        "Pause at the diagram",
+        "Fit the keel",
+        "Use diagrams",
+    ]
     assert SECRET.encode() not in f.sent[0]
 
 
