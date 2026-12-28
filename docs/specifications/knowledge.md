@@ -53,6 +53,8 @@ An open writable mapping can change content while file metadata stays unchanged.
 
 Search only permitted titles and selected passages, returning at most three matches and 180 characters per excerpt. Recent lookup orders up to five selected checkpoints by their last update. The date field is the capture date. Keep paths, links, source URLs, discussion history, transcripts and derived notes out of the projection.
 
+Mask links and qualified references before clipping a passage so a selection inside a link cannot expose its target. Withhold a whole line when a path may contain spaces. Preserve ordinary fractions such as `3/4`. A passage can show a redaction label. Keep that label out of the search index and excerpts.
+
 For search and recent activity the [service](../../brain/memory.py) builds a temporary in-memory SQLite index over the permitted fields. Search uses lexical retrieval without embeddings. Ordinary library transactions can scan other roots, reconcile persistent indexes and remove obsolete experiments. Previews skip that maintenance and all suggestion, activity and grading updates. The [offline checks](../../tests/test_agent_memory.py) compare service and MCP facts on a disposable vault.
 
 ## 2.4 Personal assistant MCP operations

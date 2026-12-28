@@ -167,18 +167,23 @@ class MemoryService(Library):
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA temp_store=MEMORY")
             conn.executescript(SCHEMA)
-            if query is not None:
-                retrieval.init(conn)
-            for record in records:
-                conn.execute(
-                    """INSERT INTO documents(ref,vault,kind,title,body,status,captured_at,meta)
-                    VALUES(:ref,'personal',:kind,:title,:body,:status,:captured_at,:meta)""",
-                    record,
-                )
-                if query is not None:
-                    retrieval.upsert(conn, record["ref"], record["title"], record["body"])
             if query is None:
+                conn.executemany(
+                    """INSERT INTO documents(ref,vault,kind,status,captured_at,meta)
+                    VALUES(:ref,'personal',:kind,:status,:captured_at,:meta)""",
+                    records,
+                )
                 return [{"ref": row["ref"]} for row in self._recent_rows(conn, limit)]
+            retrieval.init(conn)
+            for record in records:
+                ref, title, body = record["ref"], record["title"], record["body"]
+                if not title and not body:
+                    continue
+                conn.execute(
+                    "INSERT INTO documents(ref,title,body) VALUES(?,?,?)",
+                    (ref, title, body),
+                )
+                retrieval.upsert(conn, ref, title, body)
             return retrieval.search(conn, query, limit=limit, lexical_only=True)["results"]
 
     def recent_activities(self, limit: int = 5) -> list[dict]:

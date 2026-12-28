@@ -71,12 +71,39 @@ class SelectedMemory:
         )
 
 
-def _safe(text, limit):
-    # Check before truncation and snippet generation, including relative paths,
-    # URLs and references embedded in otherwise permitted prose.
-    if re.search(r"(?i)[/\\]|\b(?:file:|[a-z]:\S)|[a-f0-9]{32}", text):
-        return "[path withheld]"
-    return _text(text, limit)
+# Remove delimited links as a unit. Treat ambiguous paths as private through
+# the whole line, since spaces can be part of the filename.
+_LINK = re.compile(
+    r"!?\[\[[^\[\]]*\]\]|!?\[[^\[\]]*\]\s*(?:\([^()]*\)|\[[^\[\]]*\])"
+    r"|<[^<>]*\b(?:href|src)\s*=[^<>]*>"
+    r"|\b(?:https?|ftp)://[^\s<>]+"
+    r"|(?<![\w-])[a-z][a-z0-9_-]*:[^\s:/\\]+\.md\b",
+    re.IGNORECASE,
+)
+_FRACTION = re.compile(r"(?<![\w./:\\-])\d+/\d+(?![\w/\\-]|\.\w)")
+_PRIVATE = re.compile(
+    r"[/\\]|(?<![\w-])[a-z_-][a-z0-9_-]*:\S|\bfile:|[a-f0-9]{32}|\[\[|\]\s*[:(\[]"
+    r"|[\w-]\.[a-z][a-z0-9]{1,14}\b",
+    re.IGNORECASE,
+)
+
+
+def _safe(text, limit, *, passage=None, display=False):
+    # Mask at original offsets before clipping. A window that starts inside a
+    # path must not turn its tail into apparently ordinary, searchable text.
+    start, end = passage or (0, len(text))
+    masked = _LINK.sub(lambda match: "\0" * len(match[0]), text)
+    left = masked.rfind("\n", 0, start) + 1
+    right = masked.find("\n", end)
+    lines = masked[left : None if right == -1 else right].split("\n")
+    for i, line in enumerate(lines):
+        if _PRIVATE.search(_FRACTION.sub(" ", line)):
+            lines[i] = "\0" * len(line)
+    value = "\n".join(lines)[start - left : end - left]
+    if "\0" in value:
+        # A marker is for the passage reader only, never for retrieval.
+        value = re.sub(r"\x00+", " [path withheld] " if display else " ", value).strip()
+    return value if len(value) <= limit else value[: limit - 1] + "…"
 
 
 def _timestamp(value):
@@ -255,18 +282,20 @@ class MemoryAdapter:
             position = meta["activity"]["position"]
             if type(position) not in (int, float) or not 0 <= position <= 1e9:
                 raise ValueError("Invalid checkpoint")
-            row["position_seconds"] = position
+            if "position_seconds" in fields:
+                row["position_seconds"] = position
             row["meta"] = compact(
                 {
                     "updated": _timestamp(meta.get("updated", captured)),
-                    "activity": {"position": position},
+                    "activity": {},
                 }
             )
         elif fields & {"body", "excerpt"}:
-            start, end = source.passage
-            if start >= len(body):
+            if source.passage[0] >= len(body):
                 raise ValueError("Missing passage")
-            row["body"] = _safe(body[start:end], 600)
+            row["body"] = _safe(
+                body, 600, passage=source.passage, display="body" in fields
+            )
         return row
 
     def _guard(self, scope, stopped):

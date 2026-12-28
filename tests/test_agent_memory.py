@@ -498,6 +498,13 @@ def test_recent_uses_only_selected_checkpoints_by_update_time(library, monkeypat
         "../outside-selection-canary",
         "file:///private/outside-selection-canary",
         "personal:" + "1" * 32,
+        "[paper](outside-selection-canary.md)",
+        "![diagram](outside-selection-canary)",
+        '<img src="outside-selection-canary">',
+        "[[outside-selection-canary|paper]]",
+        "old:outside-selection-canary.md",
+        "old-notes:outside-selection-canary",
+        "outside-selection-canary.md",
     ],
 )
 def test_no_paths_from_titles_passages_or_excerpts_in_provider_requests(library, path):
@@ -518,6 +525,109 @@ def test_no_paths_from_titles_passages_or_excerpts_in_provider_requests(library,
     assert result.status == "answered"
     assert outputs(client.requests[-1])["three"] == {"body": "[path withheld]"}
     assert PRIVATE not in client.payload and "personal:" not in client.payload
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        r"C:\Private Folder\outside-selection-canary.md",
+        r"\\server\documents\outside-selection-canary",
+        r"C:\Private Folder\original outside-selection-canary notes.txt",
+        "https://example.invalid/sources/outside-selection-canary",
+        "[paper](outside-selection-canary)",
+        "[paper](\noutside-selection-canary\n)",
+        "[[outside-selection-canary|paper]]",
+        "old:outside-selection-canary.md",
+        "outside-selection-canary/private.txt",
+    ],
+)
+def test_window_inside_path_does_not_expose_a_fragment(library, body, monkeypatch):
+    start = body.index(PRIVATE)
+    note = selection(
+        library,
+        library.capture_memory(body, title="Origami"),
+        (start, start + len(PRIVATE)),
+    )
+    client = Client(
+        library, (note,), permit(SEARCH, reuse="turn"), permit(read(note.ref), "body")
+    )
+    index = retrieval.upsert
+    inputs = []
+
+    def observe(conn, ref, title, passage):
+        inputs.append((title, passage))
+        index(conn, ref, title, passage)
+
+    monkeypatch.setattr(retrieval, "upsert", observe)
+
+    def follow(request):
+        return batch(read(outputs(request)["one"]["results"][0]["ref"]))
+
+    result = client.turn(batch(SEARCH), follow, Reply("Done")).run()
+    assert result.status == "answered"
+    assert PRIVATE not in client.payload
+    assert inputs == [("Origami", "")]
+    assert outputs(client.requests[-1])["three"] == {"body": "[path withheld]"}
+
+
+@pytest.mark.parametrize("query", ["path", "withheld"])
+def test_withheld_fields_cannot_create_matches_or_enter_the_index(
+    library, monkeypatch, query
+):
+    note = selection(
+        library,
+        library.capture_memory("https://example.invalid/" + PRIVATE, title=PRIVATE),
+    )
+    plain = selection(library, library.capture_memory("origami", title=PRIVATE))
+    call = replace(SEARCH, arguments={"query": query})
+    assert not library.recall(query)["results"]
+    client = Client(library, (note, plain), permit(call, "ref excerpt"))
+    search = retrieval.search
+    indexed = []
+
+    def observe(conn, *args, **kwargs):
+        indexed.extend(
+            tuple(row)
+            for row in conn.execute(
+                "SELECT ref,title,body,kind,status,captured_at,meta FROM documents"
+            )
+        )
+        return search(conn, *args, **kwargs)
+
+    monkeypatch.setattr(retrieval, "search", observe)
+    assert client.dispatch(call).result == {"results": []}
+    assert indexed == [(plain.ref, "", "origami", None, None, None, None)]
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "",
+        " [paper](outside-selection-canary.md)",
+        " https://example.invalid/outside-selection-canary",
+        " old:outside-selection-canary.md",
+        "\nold:outside-selection-canary.md",
+    ],
+)
+def test_safe_fractions_and_adjacent_prose_stay_searchable(library, extra):
+    prose = "Fold 3/4 of a sheet for origami."
+    note = selection(library, library.capture_memory(prose + extra, title="Practice"))
+    client = Client(
+        library,
+        (note,),
+        permit(SEARCH, "ref excerpt", reuse="turn"),
+        permit(read(note.ref), "body"),
+    )
+
+    def follow(request):
+        return batch(read(outputs(request)["one"]["results"][0]["ref"]))
+
+    result = client.turn(batch(SEARCH), follow, Reply("Done")).run()
+    assert result.status == "answered"
+    evidence = outputs(client.requests[-1])
+    assert prose in evidence["one"]["results"][0]["excerpt"]
+    assert prose in evidence["three"]["body"]
+    assert PRIVATE not in client.payload
 
 
 @pytest.mark.parametrize(
