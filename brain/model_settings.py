@@ -18,10 +18,22 @@ def launch():
     )
 
 
-def check_model(chat):
-    result = "".join(chat.stream("Reply with only the word ready.", (), None, Event()))
-    if not result.strip():
-        raise PlanError("Model check returned no text.")
+def check_models(store, client, names, budget):
+    prompt = "Reply with only the word ready."
+    chats = [
+        PlanChat(store, client, name, testing=True, budget=budget) for name in names
+    ]
+    slots = budget.reserve_many(len(chats))
+    try:
+        for chat in chats:
+            chat.prepare(prompt, (), None, chat.style(prompt))
+        for chat, slot in zip(chats, slots, strict=True):
+            result = "".join(chat.stream(prompt, (), None, Event(), reservation=slot))
+            if not result.strip():
+                raise PlanError("Model check returned no text.")
+    finally:
+        for slot in slots:
+            slot.release()
 
 
 def main():
@@ -34,6 +46,7 @@ def main():
     bar.pack(fill="both", expand=True)
     bar.columnconfigure(0, weight=1)
     store = Accounts()
+    budget = ProviderBudget(plan=True)
     results = queue.Queue()
     pending = False
     clients = []
@@ -194,10 +207,7 @@ def main():
             models_to_test = [model]
             if other and other != model:
                 models_to_test.append(other)
-            budget = ProviderBudget(plan=True, max_requests=len(models_to_test))
-            budget.check_available(len(models_to_test))
-            for name in models_to_test:
-                check_model(PlanChat(store, client, name, testing=True, budget=budget))
+            check_models(store, client, models_to_test, budget)
             store.select(client, model, quick=other)
             with store.locked(write=True) as data:
                 welcome = not data.get("welcomed")

@@ -1,19 +1,25 @@
 import asyncio
 import json
 import sys
+from contextlib import nullcontext
 from threading import Event, Thread
 from unittest.mock import Mock, patch
 
 import httpx
 import pytest
 
-from brain import desktop, plan_chat
+from brain import desktop, model_settings, plan_chat
 from brain.conversation import Conversation
 from brain.course_host import Host
 from brain.memory import MemoryService
 from brain.plan_auth import API, PlanError
 from brain.plan_chat import PlanChat
-from brain.provider_budget import MAX_FRAME_BYTES, MAX_STREAM_BYTES, BudgetError
+from brain.provider_budget import (
+    MAX_FRAME_BYTES,
+    MAX_STREAM_BYTES,
+    BudgetError,
+    ProviderBudget,
+)
 
 
 def transport(monkeypatch, response):
@@ -40,6 +46,69 @@ def chat():
     store = Mock()
     store.token.return_value = "fixture"
     return PlanChat(store, "test", "model")
+
+
+def test_model_settings_shares_failed_attempts_across_changes_and_retries(
+    desktop, monkeypatch
+):
+    import tkinter as tk
+
+    monkeypatch.setenv("AI_TEACHER_MAX_REQUESTS", "2")
+    requests = transport(monkeypatch, httpx.Response(429))
+    store = Mock()
+    store.token.return_value = "fixture"
+    store.models.return_value = {"main": "Main", "fast": "Fast"}
+    store.locked.return_value = nullcontext(
+        {
+            "active": ["fixture", "main"],
+            "accounts": {"fixture": {"email": "test", "refresh_token": "fixture"}},
+            "welcomed": True,
+        }
+    )
+    monkeypatch.setattr(model_settings, "Accounts", lambda: store)
+    window = tk.Toplevel(desktop)
+    window.withdraw()
+    monkeypatch.setattr(tk, "Tk", lambda: window)
+    monkeypatch.setattr(window, "mainloop", lambda: None)
+    # Execute each background job and its UI callback synchronously.
+    monkeypatch.setattr(
+        model_settings, "Thread", lambda *, target, daemon: Mock(start=target)
+    )
+    monkeypatch.setattr(window, "after", lambda delay, callback: callback())
+    try:
+        model_settings.main()
+        frame = window.winfo_children()[0]
+        frame.grid_slaves(row=3, column=1)[0].invoke()  # Load models
+        test = frame.grid_slaves(row=4, column=2)[0]
+        picker = frame.grid_slaves(row=4, column=0)[0]
+        quick = frame.grid_slaves(row=6, column=0)[0]
+        status = frame.grid_slaves(row=9, column=0)[0].cget("textvariable")
+        quick.current(2)
+        test.invoke()  # Main fails. The unsent second request is released.
+        assert len(requests) == 1
+        test.invoke()
+        assert "Neither was sent" in window.getvar(status)
+        assert len(requests) == 1
+        quick.current(0)
+        picker.current(1)
+        test.invoke()
+        test.invoke()
+        assert "request limit" in window.getvar(status)
+        assert [json.loads(r.content)["model"] for r in requests] == ["main", "fast"]
+        assert store.token.call_count == 2
+        store.select.assert_not_called()
+    finally:
+        window.destroy()
+
+
+def test_model_settings_preflights_both_envelopes_before_testing(monkeypatch):
+    requests = transport(monkeypatch, httpx.Response(500))
+    store = Mock()
+    budget = ProviderBudget(plan=True, max_requests=2)
+    with pytest.raises(BudgetError, match="context limit"):
+        model_settings.check_models(store, "fake", ["main", "x" * 32768], budget)
+    store.token.assert_not_called()
+    assert not requests and budget.remaining == 2
 
 
 def test_optional_quick_model_uses_one_authorized_request(monkeypatch):
