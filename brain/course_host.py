@@ -109,6 +109,7 @@ class Host:
         self.conversation = Conversation(library)
         self.actions = new_dispatcher(library, "study", session=self)
         self.review_turn = None
+        self.review_submission = None
         self.last_user = ""
         self.last_rewind = None
         self.revisited = False
@@ -772,15 +773,16 @@ class Host:
         # A new user action replaces the prompt even if it fails or never
         # reaches ask() (for example a panel recap or unavailable frame).
         # Passive source updates and arming the mic for a reply don't.
-        if op not in (
-            "sample",
-            "audio",
-            "mic_mode",
-            "dictate",
-            "ask",
-            "coordinate",
-            "cancel",
-        ):
+        if op in ("ask", "coordinate"):
+            # The panel may replace an in-flight decision before it receives
+            # the ordinary reply. Only the matching ask can finish that turn.
+            expected, self.review_submission = self.review_submission, None
+            if expected is not None and (
+                op != "ask" or event.get("question") != expected
+            ):
+                self.actions.cancel_pending()
+        elif op not in ("sample", "audio", "mic_mode", "dictate", "cancel"):
+            self.review_submission = None
             self.actions.cancel_pending()
         if op == "sample":
             if (
@@ -904,6 +906,7 @@ class Host:
             # A replacement can precede a typed or spoken confirmation.
             # Interpret retires the review before any other submission.
             if event.get("replace") is not True:
+                self.review_submission = None
                 self.actions.cancel_pending()
             self.cancel(replace=event.get("replace") is True)
             if event.get("tasks") is True:
@@ -925,6 +928,7 @@ class Host:
                     return
                 # The panel still checks that this submitted turn is current.
                 # Only ask() can execute it, with no frame or lesson evidence.
+                self.review_submission = query
                 self.send(
                     {"op": "ordinary", "id": event["id"], "review": self.review_turn}
                 )
@@ -1085,6 +1089,7 @@ class Host:
                 try:
                     self.dispatch(event)
                 except (KeyError, ValueError, OSError) as exc:
+                    self.actions.cancel_pending()
                     self.send({"op": "error", "text": str(exc)[:180]})
                     if event["op"] in ("sample", "open", "stop", "forget"):
                         break

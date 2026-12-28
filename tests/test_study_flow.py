@@ -205,6 +205,28 @@ def test_study_late_confirmation_cannot_approve_a_new_review(lesson):
     generate.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "first, coordinated", [("Cancel", False), ("No", True), ("Yes", True)]
+)
+def test_study_replaced_decision_cannot_leave_deletion_live(lesson, first, coordinated):
+    host, send, sent, generate = lesson
+    ref = _delete_prompt(host, send)
+    send("coordinate", action="interpret", epoch=0, query=first, id=1)
+    # A second submission arrives before the first local reply is handled.
+    # The panel drops the first ordinary event because its id is stale.
+    if coordinated:
+        _review_reply(send, sent, "Yes")
+    else:
+        send("cancel", replace=True)
+        send("ask", epoch=0, question="Yes")
+    assert host.lib.read_memory(ref)["body"].strip() == "Keep this"
+    assert not host.actions.pending
+    send("ask", epoch=0, question="Forget that note")
+    _review_reply(send, sent, "Yes")
+    assert sent[-1]["text"] == "Deleted the note."
+    generate.assert_not_called()
+
+
 def test_study_decisions_cannot_start_a_side_task(lesson):
     host, send, sent, generate = lesson
     ref = _delete_prompt(host, send)

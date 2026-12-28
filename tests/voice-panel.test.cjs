@@ -536,3 +536,22 @@ test("a local recap, edited approval or missing frame retires the previous revie
   assert.equal(host.log.at(-1).op, "dismiss_review");
   assert.ok(!host.log.some((m) => m.op === "ask"));
 });
+
+test("a superseded decision or empty voice draft cannot submit a late Yes", () => {
+  const { host, get } = panel(null, { coordination: true });
+  get("question").value = "Yes";
+  get("ask").onclick();
+  const first = host.log.at(-1);
+  get("question").value = "Cancel";
+  get("ask").onclick();
+  const next = host.log.at(-1);
+  host.receive({ op: "ordinary", id: first.id, review: 3 });
+  assert.ok(!host.log.some((m) => m.op === "ask"));
+  host.receive({ op: "ordinary", id: next.id, review: 3 });
+  assert.equal(host.log.at(-1).question, "Cancel");
+  get("reviewSpeech").checked = true;
+  host.receive({ op: "mic", key: "voice", mode: "chat", text: "Yes" });
+  get("heardText").value = " ";
+  get("submitHeard").onclick();
+  assert.equal(host.log.at(-1).op, "dismiss_review");
+});

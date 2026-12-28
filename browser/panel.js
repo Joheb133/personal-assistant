@@ -385,7 +385,8 @@ function hear(msg) {
 }
 $("submitHeard").onclick = () => {
   const text = $("heardText").value.trim();
-  if (!reviewMoment || !text || closed) return;
+  if (!reviewMoment || closed) return;
+  if (!text) return dismissReview();
   const moment = reviewMoment;
   clearHeard();
   ask(text, moment);
