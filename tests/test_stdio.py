@@ -168,6 +168,16 @@ def test_stdio(tmp_path):
                 "capture_memory", {"kind": "task", "body": "Plan a playtest"}
             )
             ref = json.loads(task.content[0].text)["ref"]
+            # Only explicit MCP arguments reach a task. A previous tool result,
+            # plan or chat history cannot supply a desktop observation.
+            assert (
+                not {"exchange", "lesson_evidence", "events", "history"}
+                & schemas["capture_memory"]["properties"].keys()
+            )
+            opened = await client.call_tool("read_memory", {"ref": ref})
+            record = json.loads(opened.content[0].text)
+            assert record["body"] == "Plan a playtest" and "lesson" not in record
+            assert "rulebook" not in str(record)
             delayed = await client.call_tool(
                 "revise_memory",
                 {"action": "defer", "ref": ref, "until": "2020-01-01T00:00:00+00:00"},
@@ -206,6 +216,7 @@ def test_stdio(tmp_path):
             read = await client.call_tool("read_memory", {"ref": ref})
             checkpoint = json.loads(read.content[0].text)["lesson"]
             assert checkpoint["source"] == ref
+            assert [event["speaker"] for event in checkpoint["events"]] == ["learner"]
             assert checkpoint["learner_explanation"] == "Like a relay."
             assert checkpoint["open_question"] == "Whose turn?"
             assert not checkpoint["tutor_feedback"]

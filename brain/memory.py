@@ -50,6 +50,10 @@ def _result(row):
     }
 
 
+def _capture_key(retry_key):
+    return digest("capture:" + retry_key)[:32] if retry_key else uuid4().hex
+
+
 def _recent_refs(times, limit):
     """Newest instants first, with stable local references breaking ties."""
     epoch = datetime(1970, 1, 1, tzinfo=UTC)
@@ -426,7 +430,7 @@ class MemoryService(Library):
     ):
         if not body.strip():
             raise ValueError("Provide text or a URL")
-        key = digest("capture:" + retry_key)[:32] if retry_key else uuid4().hex
+        key = _capture_key(retry_key)
         ref = "personal:" + key
         if digest(ref) in self.prefs["excluded"]:
             raise ValueError("Forgotten retry key")
@@ -479,6 +483,57 @@ class MemoryService(Library):
                 locator=locator,
                 until=until,
             )
+
+    def save_lesson_task(self, exchange, **selection):
+        """One reviewed local write, even if the answer or acknowledgement was lost."""
+        reminder = exchange.reminder()
+        if not reminder:
+            raise ValueError("Choose a discussion with one explicit task for tomorrow.")
+        body, until = reminder.body, reminder.until
+        for field in ("reasoning", "question"):
+            if selection.get(field, "").strip() not in reminder.discussion:
+                raise ValueError("Select your own words before the task request.")
+        key = "lesson-task:" + exchange.event
+        ref = "personal:" + _capture_key(key)
+        task = {"ref": ref, "title": body[:100], "body": body}
+        approved = lesson.record(task, exchange, **selection)
+        with self.transaction() as conn:
+            result = self._create(
+                conn,
+                body,
+                "task",
+                task["title"],
+                "user",
+                key,
+                [],
+                {},
+                locator="desktop",
+                until=until,
+                lesson_evidence=approved,
+            )
+            # An existing retry key alone cannot authorise an overwrite. An idle
+            # worker may have added offsets since the original approval.
+            row = _row(conn, ref)
+            path = self.managed_path(ref, Path(row["path"]))
+            meta = json.loads(row["meta"])
+            saved = lesson.evidence(row, meta.get("lesson_evidence"))
+            if (
+                row["kind"] != "task"
+                or row["status"] != "deferred"
+                or meta.get("until") != until
+                or digest(path.read_text(encoding="utf-8-sig")) != row["revision"]
+                or not saved
+                or {k: v for k, v in saved.items() if k != "span"}
+                != lesson.evidence(task, approved)
+            ):
+                raise ValueError(
+                    "This task changed. Check the saved task before retrying."
+                )
+            if "span" not in saved:
+                worker.enqueue(
+                    self.db_path, ref, result["revision"], operation="lesson"
+                )
+            return result
 
     def capture_memory(
         self,

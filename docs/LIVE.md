@@ -133,6 +133,18 @@ The task holds the selected text locally, with source and time information. The 
 
 **Mark resolved** removes the old question and feedback. **Remove context…** clears all three excerpts. Correcting the task clears its saved lesson context. Forgetting the task deletes its local record. Previously shared messages, backups and independent teaching records remain separate.
 
+### Review a new task with your explanation
+
+The desktop starts in **Saved tasks only**. To try the local pilot, open **Lessons**, choose **Review new tasks** and close the window. This applies to future discussions in this session. Nothing is saved automatically. To submit locally without a discussion provider, launch `.\.venv\Scripts\python.exe -m brain.live` with no model flags.
+
+1. Submit your explanation followed by one request for tomorrow. For example, “I picture a phone directory. Can I rule out half the names if they are shuffled? I want to study binary search tomorrow, can you add that to my vault?”
+2. Open **Lessons · Review task** and choose **Review tomorrow’s task…**. Opening Lessons interrupts any reply still in progress and clears the ordinary approval prompt. You can proceed even if the answer failed. Only a finished reply offers tutor feedback. Saying “yes” at the ordinary prompt saves the reminder alone.
+3. Check the date and wording. Highlight your own explanation, optionally select an open question and any useful tutor feedback, then choose **Save task and excerpts**. This writes one local reminder. It makes no model request and leaves your study agenda alone. The original discussion still uses your selected discussion provider. Starting a lesson later has its own sharing choice.
+
+Both excerpt paths accept submitted keyboard text, deliberately submitted dictation or speech confirmed through **Review speech**. Hands-free submissions without review, frames and discussions with related notes are ineligible. A quotation or recognised source attribution can disqualify the whole passage, even if you highlight just a few words. Restate your own reasoning in a fresh discussion. The app cannot detect every paraphrase or identify the speaker of recorded audio.
+
+**Private · no excerpts** blocks both paths for new discussions. Switching into or out of this mode asks to clear the session, including drafts and microphone activity. **Pause all** clears the current exchange, turns off new task reviews and keeps an active private setting until you leave it or close the client. Private mode still permits deliberate note saves, opening existing lessons and ordinary provider requests. It does not change settings in T3 or Study Along.
+
 ## Conversation settings
 
 Type a question, ask in Study Along or speak when the mic is active. **Read aloud** also speaks clarification questions and acknowledgements. In a new desktop discussion, an open-ended concept question may get one quick choice between an overview and a lesson. Reply in your own words, for example “I already know about attention.” The assistant keeps your original question for the follow-up. An attached frame, a course or an explicit request for depth skips this opening choice.

@@ -61,8 +61,8 @@ def save(service, case):
     service.capture_memory("AI and neurology", kind="interest")
     service.capture_memory("wrong-lesson · unrelated task", kind="task", title=TASK)
     if example:
-        exchange = Exchange(
-            "discussion-1", EVENING.isoformat(), learner, feedback + " unrelated-tutor"
+        exchange = Exchange("discussion-1", EVENING.isoformat(), learner).answered(
+            feedback + " unrelated-tutor", at=EVENING
         )
         service.edit_lesson(
             ref,
@@ -77,18 +77,54 @@ def save(service, case):
     return ref
 
 
-def trial(folder, case, notes, chat, *, live, pending=False):
-    vault, db = folder / "vault", folder / "index.db"
+def distractors(folder, count):
     legacy = {}
-    if notes > 3:
+    if count > 0:
         legacy["others"] = folder / "other"
-        for i in range(notes - 3):
+        for i in range(count):
             batch = legacy["others"] / str(i // 500)
             if i % 500 == 0:
                 batch.mkdir(parents=True)
             (batch / f"{i}.md").write_text(
                 f"other-person {i}. {TASK}. Always rebuild all keys.", encoding="utf-8"
             )
+
+    return legacy
+
+
+def open_reviewed(item, service, chat, expected, *, live):
+    """Examine the actual model input before releasing any synthetic trial."""
+    captured = []
+    original = chat._stream
+
+    def inspect(prompt, history, image, stopped, style):
+        wire = chat.prepare(prompt, history, image, style)
+        actual = json.loads(prompt.split("\n", 1)[1])
+        if (
+            history
+            or image
+            or actual != expected
+            or len(json.loads(wire)["input"]) != 2
+            or any(word.encode() in wire for word in FORBIDDEN)
+        ):
+            raise AssertionError("Unexpected lesson evidence")
+        captured.append(actual)
+        if live:
+            yield from original(prompt, history, image, stopped, style)
+        else:
+            yield "Offline fixture."
+
+    with patch.object(chat, "_stream", side_effect=inspect):
+        answer = "".join(
+            item.teach(service, chat, Event(), share=True, questions=False)
+        )
+    assert captured == [expected] and answer and "?" not in answer
+    return answer
+
+
+def trial(folder, case, notes, chat, *, live, pending=False):
+    vault, db = folder / "vault", folder / "index.db"
+    legacy = distractors(folder, notes - 3)
 
     def library():
         return closing(MemoryService(vault, db, legacy, watch=True))
@@ -127,30 +163,7 @@ def trial(folder, case, notes, chat, *, live, pending=False):
             )
             assert item.checkpoint["prepared"] is not pending
         assert item.material() == expected
-        captured = []
-        original = chat._stream
-
-        def inspect(prompt, history, image, stopped, style):
-            wire = chat.prepare(prompt, history, image, style)
-            actual = json.loads(prompt.split("\n", 1)[1])
-            if (
-                history
-                or image
-                or actual != expected
-                or any(word.encode() in wire for word in FORBIDDEN)
-            ):
-                raise AssertionError("Unexpected lesson evidence")
-            captured.append(actual)
-            if live:
-                yield from original(prompt, history, image, stopped, style)
-            else:
-                yield "Offline fixture."
-
-        with patch.object(chat, "_stream", side_effect=inspect):
-            answer = "".join(
-                item.teach(service, chat, Event(), share=True, questions=False)
-            )
-        assert captured == [expected] and answer and "?" not in answer
+        answer = open_reviewed(item, service, chat, expected, live=live)
         finished = service.get_briefing()
         assert [x["id"] for x in finished["study"]] == [item.concept]
         assert finished["study"][0]["mastery"] == 0 and not finished["study"][0]["due"]
@@ -160,7 +173,7 @@ def trial(folder, case, notes, chat, *, live, pending=False):
             "notes": notes,
             "pending": pending,
             "open_ms": elapsed,
-            "context": captured[0],
+            "context": expected,
             "answer": answer,
         }
 

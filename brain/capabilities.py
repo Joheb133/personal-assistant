@@ -7,7 +7,7 @@ instead and never has access to execute(), device handlers or IDs.
 import json
 import re
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from time import monotonic
 from uuid import uuid4
 
@@ -18,6 +18,7 @@ from .lesson import task_concept
 from .library import digest
 from .models import now
 from .operations import Capability, Kind, Result, Status
+from .task_evidence import tomorrow as next_midnight
 
 __all__ = [
     "CAPABILITIES",
@@ -334,8 +335,8 @@ class Dispatcher:
                     or "tomorrow" not in original.casefold()
                 ):
                     raise ValueError
-                date = now().astimezone().date() + timedelta(days=1)
-                until = datetime.combine(date, datetime.min.time()).astimezone(UTC)
+                until = next_midnight(now())
+                date = until.astimezone().date()
                 args = {
                     "body": body.strip(),
                     "kind": "task",

@@ -4,6 +4,7 @@ import re
 
 from .conversation import saved_preference
 from .inventory import REVIEWABLE
+from .task_evidence import tomorrow_task
 
 # A conjunction or comma separates requests only when a new request follows.
 # Replay uses the same boundary to keep compound topic names intact.
@@ -78,24 +79,6 @@ def split_requests(text):
         )
         discussion = True
     return requests, discussion
-
-
-def tomorrow_task(text):
-    """Extract one explicit task from a discussion for a local preview only."""
-    matches = list(
-        re.finditer(
-            r"(?:^|[.!?\n])\s*(?:anyways?[, ]+)?i (?:want|need|would like) to "
-            r"(?P<body>[^.!?\n]{1,500}?) tomorrow[,.;!\s]+"
-            r"(?:(?:can|could|would) you )?(?:please )?(?:add|save|put) "
-            r"(?:that|this|it) (?:to|in|into) my (?:vault|notes|to[- ]do list)"
-            r"(?: as (?:a task|something to do|a to[- ]do))?(?: (?:for )?tomorrow)?"
-            r"(?=[.?!\n]|$)",
-            text,
-            re.IGNORECASE,
-        )
-    )
-    if len(matches) == 1:
-        return matches[0]["body"].strip()
 
 
 def _request(text):

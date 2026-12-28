@@ -6,7 +6,7 @@ import os
 import queue
 import time
 from copy import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from threading import Event, Thread
 
@@ -184,6 +184,7 @@ class Client:
         self.work_window = None
         self.lookup_window = None
         self.lesson_exchange = self.lesson_panel = None
+        self.lesson_mode = "manual"
         self.voice_events = queue.Queue()
         self.voice_epoch = self.recording_epoch = object()
         self.interrupted_at = float("-inf")
@@ -293,7 +294,8 @@ class Client:
         ):
             action(header, label, callback, color).pack(side="right", padx=3)
         if service:
-            action(header, "Lessons", self.lessons, accent).pack(side="right", padx=3)
+            self.lesson_button = action(header, "Lessons", self.lessons, accent)
+            self.lesson_button.pack(side="right", padx=3)
         bar = row(0)
         button(bar, "List windows", self.list_windows)
         self.picker = ttk.Combobox(bar, state="readonly")
@@ -1162,7 +1164,7 @@ class Client:
             return
         if text:
             self.discard_heard()
-            self.send("Discuss", spoken=text)
+            self.send("Discuss", spoken=text, reviewed_voice=True)
         else:
             self.discard_review()
 
@@ -1474,7 +1476,9 @@ class Client:
         self.context.toggle_shortcuts()
         self.stop_screen()
         self.session.pause()
-        self.lesson_exchange = None
+        if self.lesson_mode != "private":
+            self.lesson_mode = "manual"
+        self.set_exchange(None)
         self.conversation = Conversation(self.service)
         self.actions.clear()
         self.actions.read_aloud = self.speak.get()
@@ -1714,6 +1718,18 @@ class Client:
     def briefing(self):
         self.manual_action("get_briefing")
 
+    def set_exchange(self, exchange):
+        self.lesson_exchange = exchange
+        if self.service:
+            label = "Lessons"
+            if self.lesson_mode == "private":
+                label += " · Private"
+            elif self.lesson_mode == "pilot":
+                label += (
+                    " · Review task" if exchange and exchange.reminder() else " · Pilot"
+                )
+            self.lesson_button.configure(text=label)
+
     def lessons(self):
         from .lesson_panel import LessonPanel
 
@@ -1751,7 +1767,7 @@ class Client:
         # Keep the one-use material out of later ordinary discussions too.
         self.run("Lesson", opening())
 
-    def send(self, action="Discuss", spoken=None, *, native=None):
+    def send(self, action="Discuss", spoken=None, *, native=None, reviewed_voice=False):
         """Only trusted host code can supply a native issuer for this submission."""
         text = spoken or self.editor.get("1.0", "end").strip()
         if not text:
@@ -1769,6 +1785,10 @@ class Client:
             return
         trial = self.native is not None or native is not None
         decision = _desktop_decision(text, self.current_review())
+        if decision and self.lesson_exchange and self.lesson_exchange.pilot:
+            # The regular review saves just the reminder. Never leave a second
+            # route to save the same proposed task after a yes, skip or decline.
+            self.set_exchange(replace(self.lesson_exchange, pilot=False))
         if action != "Discuss":
             self.discard_proposals()
             if decision:
@@ -1958,7 +1978,7 @@ class Client:
             )
             return
         self.actions.drop_discussion()
-        self.lesson_exchange = None
+        self.set_exchange(None)
         if action == "Discuss" and native is not None:
             from .desktop_turn import DesktopTurn
 
@@ -1982,9 +2002,30 @@ class Client:
             except (OSError, ValueError) as exc:
                 self.status.set(str(exc))
                 return
+            if (
+                plan.request
+                and self.lesson_mode != "private"
+                and not note.attachment
+                and not self.add_memories.get()
+                and (not spoken or reviewed_voice)
+            ):
+                self.set_exchange(
+                    Exchange.from_submission(
+                        note,
+                        reviewed_voice=voice,
+                        pilot=self.lesson_mode == "pilot",
+                    )
+                )
+                if (
+                    not (self.chat or self.text_chat)
+                    and self.lesson_exchange.reminder()
+                ):
+                    plan = Plan(
+                        request="",
+                        instant=True,
+                        reply="Open Lessons to review tomorrow’s task locally. Nothing has been saved.",
+                    )
             if plan.request:
-                if not note.attachment:
-                    self.lesson_exchange = Exchange.from_submission(note)
                 if image and self.cloud:
                     self.frame.current(0)
                 self.playback_status.set("")
@@ -2144,7 +2185,8 @@ class Client:
     def remember_discussion(self, answer):
         if self.lesson_exchange:
             self.lesson_exchange = self.lesson_exchange.answered(answer)
-        self.actions.discussion(self.action_text, answer, "Desktop conversation")
+        if self.lesson_mode != "private":
+            self.actions.discussion(self.action_text, answer, "Desktop conversation")
         self.session.history.extend(
             [
                 {"role": "user", "content": self.action_text},
@@ -2223,11 +2265,18 @@ class Client:
         self.sharing.set("Frame selected" if self.frame.current() > 0 else "")
         while not self.messages.empty():
             turn, action, part = self.messages.get_nowait()
-            if turn is not self.session.turn or self.native:
+            if (
+                turn is not self.session.turn
+                or (turn and turn.stopped.is_set())
+                or self.native
+            ):
                 continue
             if isinstance(part, Exception):
                 self.speaker.cancel()
                 self.status.set(f"{str(part)[:110]}")
+            elif turn is None:
+                # Offline diagnostics can arrive without an active submission.
+                continue
             elif part is None:
                 if action == "Discuss" and not self.control_reply:
                     self.remember_discussion(self.reply)

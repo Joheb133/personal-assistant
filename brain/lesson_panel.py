@@ -46,6 +46,7 @@ class LessonPanel:
         self.client = client
         self.service = client.service
         self.exchange = client.lesson_exchange
+        self.reminder = None
         self.item = None
         self.window = win = tk.Toplevel(client.root)
         win.title("Lessons from saved tasks")
@@ -62,9 +63,18 @@ class LessonPanel:
         frame.grid(row=0, column=0, sticky="nsew")
         frame.columnconfigure(0, weight=1)
         frame.rowconfigure(4, weight=1)
-        ttk.Label(frame, text="Choose a task", font=("Segoe UI", 13, "bold")).grid(
-            sticky="w"
+        heading = ttk.Frame(frame)
+        heading.grid(row=0, sticky="ew")
+        ttk.Label(heading, text="Choose a task", font=("Segoe UI", 13, "bold")).pack(
+            side="left"
         )
+        self.plan = ttk.Button(
+            heading,
+            text="Review tomorrow’s task…",
+            command=lambda: self.review(self.exchange.reminder()),
+        )
+        if self.exchange and self.exchange.reminder():
+            self.plan.pack(side="right")
         bar = ttk.Frame(frame)
         bar.grid(row=1, column=0, sticky="ew", pady=(8, 4))
         entry = ttk.Entry(bar, textvariable=self.search)
@@ -119,10 +129,57 @@ class LessonPanel:
         ttk.Button(frame, text="Close", command=self.close).grid(
             row=9, column=0, sticky="w"
         )
+        options = ttk.LabelFrame(
+            frame, text="Discussion excerpts · this session", padding=6
+        )
+        options.grid(row=10, sticky="ew", pady=(10, 0))
+        self.mode = tk.StringVar(value=client.lesson_mode)
+        for value, label in (
+            ("manual", "Saved tasks only"),
+            ("pilot", "Review new tasks"),
+            ("private", "Private · no excerpts"),
+        ):
+            ttk.Radiobutton(
+                options,
+                text=label,
+                variable=self.mode,
+                value=value,
+                command=self.change_mode,
+            ).pack(side="left", padx=5)
         ttk.Label(
             win, textvariable=self.message, foreground="#175665", wraplength=550
         ).grid(row=1, column=0, sticky="ew", padx=16, pady=(0, 12))
         self.refresh()
+
+    def change_mode(self):
+        client = self.client
+        mode = self.mode.get()
+        if mode == client.lesson_mode:
+            return
+        if "private" in (mode, client.lesson_mode):
+            if not messagebox.askokcancel(
+                "Start a fresh session",
+                "Switching clears the current chat, draft and microphone session. "
+                "Private blocks discussion excerpts. Explicit saves and model requests still work.",
+                parent=self.window,
+            ):
+                self.mode.set(client.lesson_mode)
+                return
+            client.pause()
+            client.lesson_mode = mode
+            client.set_exchange(None)
+            return
+        client.lesson_mode = mode
+        client.set_exchange(None)
+        self.exchange = None
+        self.plan.pack_forget()
+        self.show(self.item)
+        self.message.set(
+            "In your next discussion, follow your explanation with “I want to learn about caching tomorrow, "
+            "can you add that to my vault?” Open Lessons to review it. Nothing saves automatically."
+            if mode == "pilot"
+            else "New task reviews off. You can still add excerpts to saved tasks."
+        )
 
     def close(self):
         self.client.lesson_panel = None
@@ -143,11 +200,20 @@ class LessonPanel:
                 for t in self.tasks
             ]
         )
-        self.message.set(
-            "Choose a saved task. Due reminders appear first."
-            if self.tasks
-            else "No matching tasks. Save a task first or change your search."
-        )
+        if self.exchange and self.exchange.reminder():
+            self.message.set(
+                "Review tomorrow’s task above to save it with selected words from this discussion."
+            )
+        elif self.client.lesson_mode == "private":
+            self.message.set(
+                "Private session. You can open saved lessons. New discussions cannot be attached."
+            )
+        elif self.tasks:
+            self.message.set("Choose a saved task. Due reminders appear first.")
+        else:
+            self.message.set(
+                "No matching tasks. Save a task first or change your search."
+            )
 
     def show(self, item):
         self.item = item
@@ -182,18 +248,25 @@ class LessonPanel:
         try:
             note = self.service.read_memory(self.tasks[index]["ref"])
             self.show(Lesson.from_note(note))
-            self.message.set(
-                "" if self.exchange else "Discuss your example to add it to a task."
-            )
+            if self.client.lesson_mode != "private":
+                self.message.set(
+                    "" if self.exchange else "Discuss your example to add it to a task."
+                )
         except (KeyError, ValueError, OSError, sqlite3.Error):
             self.show(None)
             self.message.set(
                 "Choose an available personal task of up to 500 characters."
             )
 
-    def review(self):
-        if not self.item or not self.exchange:
+    def review(self, reminder=None):
+        if not self.exchange or not (self.item or reminder):
             return
+        self.reminder = reminder
+        self.target = (
+            f"Task · {_local_date(reminder.until)} · {reminder.body}"
+            if reminder
+            else "Task · " + self.item.task
+        )
         self.share.set(False)
         self.main.grid_remove()
         self.selected = {}
@@ -208,7 +281,7 @@ class LessonPanel:
         ).grid(row=0, sticky="w")
         self.words = _text(box, 5)
         self.words.grid(row=1, sticky="nsew", pady=4)
-        _show(self.words, self.exchange.learner)
+        _show(self.words, reminder.discussion if reminder else self.exchange.learner)
         buttons = ttk.Frame(box)
         buttons.grid(row=2, sticky="ew")
         for key, label in (
@@ -235,22 +308,28 @@ class LessonPanel:
         ttk.Button(bar, text="Clear selection", command=self.clear).pack(
             side="left", padx=6
         )
-        ttk.Button(bar, text="Save with task", command=lambda: self.edit("save")).pack(
-            side="right"
+        self.save = ttk.Button(
+            bar,
+            text="Save task and excerpts" if reminder else "Save with task",
+            command=lambda: self.edit("save"),
         )
+        self.save.pack(side="right")
         self.clear()
         self.message.set(
-            "Only the chosen text is saved locally. This replaces any previous lesson context."
+            "Save the reminder with your own words and optional tutor feedback. No model will be called."
+            if reminder
+            else "Only the chosen text is saved locally. This replaces any previous lesson context."
         )
 
     def back(self):
+        self.reminder = None
         self.review_frame.destroy()
         self.main.grid()
         self.message.set("")
 
     def clear(self):
         self.selected.clear()
-        _show(self.chosen, "Task · " + self.item.task)
+        _show(self.chosen, self.target)
 
     def pick(self, key):
         widget = self.feedback if key == "feedback" else self.words
@@ -264,8 +343,7 @@ class LessonPanel:
         self.selected[key] = value
         _show(
             self.chosen,
-            "Task · "
-            + self.item.task
+            self.target
             + "".join(
                 f"\n\n{label} · {self.selected[field]}"
                 for field, label in (
@@ -282,7 +360,7 @@ class LessonPanel:
 
     def edit(self, action):
         item = self.item
-        if not item:
+        if not item and not self.reminder:
             return
         if action != "save":
             scope = (
@@ -297,6 +375,23 @@ class LessonPanel:
             ):
                 return
         try:
+            if action == "save" and (
+                self.client.lesson_panel is not self
+                or self.client.lesson_exchange is not self.exchange
+            ):
+                raise ValueError("The discussion changed. Review it again.")
+            if action == "save" and self.reminder:
+                if self.reminder != self.exchange.reminder():
+                    raise ValueError("The reminder changed. Review it again.")
+                task = self.service.save_lesson_task(self.exchange, **self.selected)
+                self.client.actions.focus = task
+                self.client.set_exchange(None)
+                self.close()
+                self.client.status.set(
+                    "Saved task and excerpts locally · "
+                    + _local_date(self.reminder.until)
+                )
+                return
             kwargs = (
                 {"exchange": self.exchange, **self.selected} if action == "save" else {}
             )

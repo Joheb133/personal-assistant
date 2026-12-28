@@ -34,8 +34,7 @@ def exchange():
         "accepted",
         EVENING.isoformat(),
         f"Private learner text. {EXAMPLE} {QUESTION}",
-        f"Private tutor text. {FEEDBACK}",
-    )
+    ).answered(f"Private tutor text. {FEEDBACK}", at=EVENING)
 
 
 def capture(lib, *, feedback=True):
@@ -194,6 +193,10 @@ def test_context_permissions_and_no_questions(lib, feedback):
     body = json.loads(prompt.split("\n")[-1])
     assert body["open_question"] == QUESTION
     assert ("tutor_feedback" in body) == feedback
+    assert ("Check the previous tutor's claim independently" in prompt) == feedback
+    assert ("Never attribute the tutor's mistake" in style) == feedback
+    assert ("Do not infer an implied answer" in style) == feedback
+    assert "events" not in body and "policy" not in body
     assert "Private" not in prompt and ref not in prompt and str(lib.root) not in prompt
     assert (FEEDBACK in prompt) == feedback
 
@@ -261,7 +264,9 @@ def test_preempted_worker_and_changed_mind(lib):
         assert job(lib) == "queued"
     assert not load(lib, ref).checkpoint["prepared"]
     other = CASES["catalogue"]
-    turn = Exchange("second", EVENING.isoformat(), " ".join(other[:2]), other[2])
+    turn = Exchange("second", EVENING.isoformat(), " ".join(other[:2])).answered(
+        other[2], at=EVENING
+    )
     lib.edit_lesson(
         ref,
         load(lib, ref).revision,

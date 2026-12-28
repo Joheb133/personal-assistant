@@ -10,69 +10,16 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 
 from .conversation import Plan
-from .library import digest
+from .task_evidence import LIMITS, Exchange, fingerprint, valid_events
 
-# Full submitted source stays in the client. Only the learner's selection
-# crosses the storage boundary. Never guess which part of an answer was a
-# correction, or infer a permanent preference from a single explanation.
-LIMITS = {"reasoning": 1600, "question": 400, "feedback": 600}
 _SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
 _EXAMPLE = re.compile(
     r"\b(?:like|imagine|picture|analogy|compare|think of|reminds me)\b", re.IGNORECASE
 )
 
 
-def fingerprint(value):
-    return digest(json.dumps(value, ensure_ascii=False, sort_keys=True))
-
-
 def task_concept(note):
     return "task-" + binding(note)[:24]
-
-
-@dataclass(frozen=True)
-class Exchange:
-    event: str
-    submitted: str
-    learner: str
-    tutor: str = ""
-
-    @classmethod
-    def from_submission(cls, note):
-        if not note.final or note.modality not in ("text", "voice") or note.attachment:
-            raise ValueError("Choose a submitted text or voice discussion.")
-        return cls(note.event_id, note.timestamp.isoformat(), note.text)
-
-    def answered(self, text):
-        return replace(self, tutor=text)
-
-    def select(self, reasoning, question="", feedback=""):
-        """Accept only verbatim selections from the right side of the turn."""
-        excerpts = {}
-        for label, selection in (
-            ("reasoning", reasoning),
-            ("question", question),
-            ("feedback", feedback),
-        ):
-            selection = selection.strip()
-            if not selection:
-                continue
-            original = self.tutor if label == "feedback" else self.learner
-            if len(selection) > LIMITS[label] or selection not in original:
-                raise ValueError(
-                    f"Select up to {LIMITS[label]} original characters for {label}."
-                )
-            excerpts[label] = selection
-        if not excerpts.get("reasoning"):
-            raise ValueError("Select the explanation or example you want to keep.")
-        if excerpts.get("question") and excerpts["question"] in excerpts["reasoning"]:
-            raise ValueError("Keep the open question separate from the explanation.")
-        return {
-            "turn": self.event,
-            "submitted": self.submitted,
-            "source_revision": fingerprint([self.event, self.learner, self.tutor]),
-            "excerpts": excerpts,
-        }
 
 
 def binding(row):
@@ -85,8 +32,11 @@ def _seal(data):
     return {**data, "checksum": fingerprint(data)}
 
 
-def record(row, exchange, **selection):
-    return _seal({"task": binding(row), **exchange.select(**selection)})
+def record(row, exchange: Exchange, **selection):
+    data = {"task": binding(row), **exchange.select(**selection)}
+    if not valid_events(data):
+        raise ValueError("Check the discussion source and time before saving.")
+    return _seal(data)
 
 
 def evidence(row, raw):
@@ -108,7 +58,7 @@ def evidence(row, raw):
             for key, value in excerpts.items()
         ):
             return None
-        if not data["turn"] or not data["source_revision"]:
+        if not data["turn"] or not data["source_revision"] or not valid_events(data):
             return None
     except (KeyError, ValueError, TypeError):
         return None
@@ -118,6 +68,9 @@ def evidence(row, raw):
 def resolve(data):
     """A learner resolution withdraws both the question and its old feedback."""
     data.pop("span", None)
+    if "events" in data:
+        data["events"] = data["events"][:1]
+        data["source_revision"] = fingerprint(data["events"])
     return _seal(
         {
             **data,
@@ -171,6 +124,8 @@ def checkpoint(row, raw):
         "turn": data["turn"],
         "submitted": data["submitted"],
         "source_revision": data["source_revision"],
+        "policy": data.get("policy", "legacy-selection"),
+        "events": data.get("events", []),
         "learner_explanation": e["reasoning"][slice(*span)],
         "open_question": e.get("question"),
         "tutor_feedback": e.get("feedback"),
@@ -280,14 +235,16 @@ class Lesson:
             request = (
                 "Continue this lesson with one new worked example. "
                 "Start immediately with a concrete change in the scenario. "
-                "Show its consequence using two small numbers if the topic permits. "
+                "Show just the next step and its consequence. If numbers help, "
+                "use a tiny concrete case and show exactly what you counted. "
                 "Skip the introduction and recap."
             )
             style += (
                 "The learner marked the earlier question resolved. Skip the introductory "
-                "definition and recap. Open with a new worked application of their example. "
-                "Make one concrete prediction about an edge case, cost or trade-off and "
-                "show why it follows. Do not diagnose or reteach an old difficulty. "
+                "definition and recap. Use a new worked application of their example "
+                "where it fits. Check the analogy before relying on it. "
+                "Keep conclusions specific to the example. "
+                "Do not diagnose or reteach an old difficulty. "
             )
         elif "learner_explanation" in material:
             style += (
@@ -297,8 +254,16 @@ class Lesson:
         if "open_question" in material:
             style += "Address their open question directly without asking them to repeat it. "
         if "tutor_feedback" in material:
+            request += (
+                " Check the previous tutor's claim independently. If the tutor explicitly "
+                "said something false, identify the previous tutor's mistake and correct it. "
+                "Otherwise just build on the useful part."
+            )
             style += (
                 "Distinguish the prior tutor's feedback from what the learner said. "
+                "Use only the literal words of tutor_feedback to judge that advice. "
+                "Do not infer an implied answer. An open question makes no claim for either speaker. "
+                "Never attribute the tutor's mistake to the learner. "
             )
         if not questions:
             style += "Use statements only. Do not ask questions or set a quiz."
