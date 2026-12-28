@@ -54,10 +54,6 @@ def _check_reference(report, topic, answers):
         )
 
 
-class BudgetReached(Exception):
-    pass
-
-
 class Provider(Chat):
     """One ledger shared by private actor, assistant and reviewer turns."""
 
@@ -65,11 +61,9 @@ class Provider(Chat):
         self.metrics = report["metrics"]
         self.metrics.update(provider_requests=0, paid_spend=0)
         self.tape = report["recording"] = []
-        self.remaining = options["max_requests"]
         self.model = None
         if options["case"] == "local":
-            budget = ProviderBudget(plan=False, max_requests=self.remaining)
-            self.remaining = budget.remaining
+            budget = ProviderBudget(plan=False, max_requests=options["max_requests"])
             self.model = LocalChat(options["model"], budget=budget)
         self.roles = {
             "actor": options.get("actor_model"),
@@ -79,10 +73,6 @@ class Provider(Chat):
 
     def reply(self, role, question, history=(), style=""):
         if self.model:
-            if self.remaining <= 0:
-                raise BudgetReached
-            self.remaining -= 1
-            self.metrics["provider_requests"] += 1
             model = copy(self.model)
             if self.roles.get(role):
                 model = LocalChat(self.roles[role], budget=self.model.budget)
@@ -102,13 +92,12 @@ class Provider(Chat):
                 )
             try:
                 answer = "".join(model._stream(question, history, None, Event(), style))
-            except BudgetError as exc:
-                self.metrics["provider_requests"] = model.budget.requests
-                raise BudgetReached(str(exc)) from None
             except ValueError as exc:
                 if "ran out of space" in str(exc):
                     raise GenerationLimit(role) from None
                 raise
+            finally:
+                self.metrics["provider_requests"] = model.budget.requests
         else:
             item = next(self.recorded, None)
             if not item or item.get("role") != role:
@@ -250,9 +239,7 @@ def dialogue(home, options, report):
             )
             _verdict(report, verdict)
             _check_reference(report, topic, (first.text, second.text))
-    except BudgetReached as exc:
-        report.update(
-            status="skipped", reason=str(exc) or "Generation budget exhausted"
-        )
+    except BudgetError as exc:
+        report.update(status="skipped", reason=str(exc))
     except GenerationLimit as exc:
         report.update(status="failed", reason=f"{exc} reached the token limit")

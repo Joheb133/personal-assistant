@@ -1,4 +1,22 @@
-from brain.simulation import isolated
+from io import BytesIO
+from unittest.mock import Mock
+
+import pytest
+
+from brain.simulation import environment, isolated
+
+
+def test_trial_environment_forwards_only_bounded_provider_limits(tmp_path, monkeypatch):
+    monkeypatch.setenv("AI_TEACHER_MAX_REQUESTS", "00001")
+    monkeypatch.setenv("AI_TEACHER_MAX_INPUT_BYTES", "do-not-inherit")
+    monkeypatch.setenv("AI_TEACHER_MAX_SPEND_CENTS", "do-not-inherit")
+    monkeypatch.setenv("AI_TEACHER_MODEL", "do-not-inherit")
+    env = environment(tmp_path)
+    assert env["AI_TEACHER_MAX_REQUESTS"] == "1"
+    assert env["AI_TEACHER_MAX_INPUT_BYTES"] == "invalid"
+    assert "do-not-inherit" not in str(env)
+    monkeypatch.setenv("AI_TEACHER_MAX_INPUT_BYTES", "9999999999")
+    assert environment(tmp_path)["AI_TEACHER_MAX_INPUT_BYTES"] == "32768"
 
 
 def test_private_job(tmp_path, monkeypatch):
@@ -74,8 +92,6 @@ def test_review_cannot_override_failed_outcome():
 
 
 def test_invalid_live_modes_and_fixture_paths(tmp_path):
-    import pytest
-
     from brain.simulation import stage_fixtures
     from scripts.simulate import run
 
@@ -107,26 +123,58 @@ def test_cancelled_run_releases_profile(tmp_path, monkeypatch):
     assert not list(tmp_path.iterdir())
 
 
-def test_stop_at_local_generation_limit(monkeypatch):
-    import tempfile
-    from pathlib import Path
-
+def test_stop_at_local_generation_limit(tmp_path, monkeypatch):
     from brain.live_session import LocalChat
     from brain.simulation_provider import dialogue
 
-    def actor(*args):
-        yield "No questions. Explain recursion."
-
-    monkeypatch.setattr(LocalChat, "_stream", actor)
+    response = BytesIO(
+        b'{"message":{"content":"No questions. Explain recursion."},"done":true}\n'
+    )
+    response.status = 200
+    connection = Mock()
+    connection.getresponse.return_value = response
+    connect = Mock(return_value=(connection, False))
+    monkeypatch.setattr(LocalChat, "_checked_connection", connect)
     report = {"metrics": {}, "events": []}
-    with tempfile.TemporaryDirectory() as work:
-        dialogue(
-            Path(work),
-            {"seed": 1, "case": "local", "model": "offline", "max_requests": 1},
-            report,
-        )
+    dialogue(
+        tmp_path,
+        {
+            "seed": 1,
+            "case": "local",
+            "model": "offline",
+            "actor_model": "actor",
+            "max_requests": 1,
+        },
+        report,
+    )
     assert report["status"] == "skipped"
-    assert report["metrics"]["provider_requests"] == 1
+    assert report["metrics"]["provider_requests"] == connect.call_count == 1
+    connection.request.assert_called_once()
+
+
+@pytest.mark.parametrize("metadata_error", [True, False])
+def test_failed_simulation_counts_only_dispatched_requests(monkeypatch, metadata_error):
+    from brain.live_session import LocalChat
+    from brain.simulation_provider import Provider
+
+    conn = Mock()
+    conn.request.side_effect = OSError("chat failed")
+    connect = Mock(return_value=(conn, False))
+    if metadata_error:
+        connect.side_effect = OSError("metadata failed")
+    monkeypatch.setattr(LocalChat, "_checked_connection", connect)
+    report = {"metrics": {}}
+    provider = Provider(
+        report, {"case": "local", "model": "fixture", "max_requests": 1}
+    )
+    with pytest.raises(OSError):
+        provider.reply("actor", "Example")
+    assert (
+        report["metrics"]["provider_requests"]
+        == conn.request.call_count
+        == int(not metadata_error)
+    )
+    assert provider.model.budget.remaining == int(metadata_error)
 
 
 def test_recorded_creative_user_must_recover_original_after_rebuild():
@@ -258,7 +306,21 @@ def test_source_retrieval_only_when_invited(tmp_path, monkeypatch):
         assert "MIT researchers" not in seen[0]
 
 
-def test_portable_local_only_opens_selected_loopback_and_tears_down(monkeypatch):
+@pytest.mark.parametrize(
+    ("request_limit", "byte_limit", "expected", "reason"),
+    [
+        ("5", "32768", 5, None),
+        ("1", "32768", 1, "request limit"),
+        ("0", "32768", 0, "request limit"),
+        ("bad", "32768", 0, "Invalid model limits"),
+        ("5", "64", 0, "context limit"),
+        ("5", "0", 0, "context limit"),
+        ("5", "-1", 0, "Invalid model limits"),
+    ],
+)
+def test_portable_local_only_opens_selected_loopback_and_tears_down(
+    monkeypatch, request_limit, byte_limit, expected, reason
+):
     import json
     from contextlib import contextmanager
     from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -277,12 +339,14 @@ def test_portable_local_only_opens_selected_loopback_and_tears_down(monkeypatch)
     )
     prompts = []
     limits = []
+    metadata = []
 
     class Server(BaseHTTPRequestHandler):
         def do_POST(self):
             data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             assert data["model"] == "local"
             if self.path == "/api/show":
+                metadata.append(data)
                 answer = {
                     "details": {"format": "gguf"},
                     "model_info": {"general.finetune": "Thinking"},
@@ -302,7 +366,7 @@ def test_portable_local_only_opens_selected_loopback_and_tears_down(monkeypatch)
     def runtime(*, sandbox, deadline):
         assert "OPENAI_API_KEY" not in sandbox
         with HTTPServer(("127.0.0.1", 0), Server) as server:
-            thread = Thread(target=server.serve_forever)
+            thread = Thread(target=server.serve_forever, args=(0.02,))
             thread.start()
             try:
                 yield server.server_port, ["local"]
@@ -313,10 +377,20 @@ def test_portable_local_only_opens_selected_loopback_and_tears_down(monkeypatch)
 
     monkeypatch.setattr(simulate, "local_runtime", runtime)
     monkeypatch.setenv("OPENAI_API_KEY", "do-not-inherit")
+    monkeypatch.setenv("AI_TEACHER_MAX_REQUESTS", request_limit)
+    monkeypatch.setenv("AI_TEACHER_MAX_INPUT_BYTES", byte_limit)
     result = simulate.run("local", portable=True, model="local", max_requests=5)
     assert released
-    assert result["complete"], result
-    assert result["summary"]["provider_requests"] == 5
-    assert len(prompts) == 5
-    assert limits == [4096, 2048, 4096, 2048, 4096]
-    assert "tired learner" not in str(prompts[1])
+    assert (
+        result["summary"]["provider_requests"]
+        == len(prompts)
+        == len(metadata)
+        == expected
+    )
+    assert limits == [4096, 2048, 4096, 2048, 4096][:expected]
+    if reason:
+        assert not result["complete"] and result["results"][0]["status"] == "skipped"
+        assert reason in result["results"][0]["reason"]
+    else:
+        assert result["complete"], result
+        assert "tired learner" not in str(prompts[1])

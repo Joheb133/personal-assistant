@@ -4,6 +4,7 @@ import json
 import os
 from threading import Lock
 
+DEFAULT_MAX_REQUESTS = 100
 MAX_INPUT_BYTES = 32 * 1024
 MAX_EVIDENCE_CHARS = 6000
 MAX_FRAME_BYTES = 1_500_000
@@ -44,6 +45,22 @@ def _limit(name, ceiling):
     return min(ceiling, int(raw))
 
 
+def local_limit_environment():
+    """Forward only bounded local limits into a disposable child process."""
+    limits = {}
+    for name, ceiling in (
+        ("AI_TEACHER_MAX_REQUESTS", DEFAULT_MAX_REQUESTS),
+        ("AI_TEACHER_MAX_INPUT_BYTES", MAX_INPUT_BYTES),
+    ):
+        if name in os.environ:
+            try:
+                limits[name] = str(_limit(name, ceiling))
+            except BudgetError:
+                # Preserve the refusal without copying arbitrary parent data.
+                limits[name] = "invalid"
+    return limits
+
+
 class Reservation:
     """A single use. Leaving before dispatch returns the slot to its owner."""
 
@@ -68,7 +85,9 @@ class ProviderBudget:
     credentials, model checks, a public lookup, or the inference stream.
     """
 
-    def __init__(self, *, plan, max_requests=100, max_spend_cents=None):
+    def __init__(
+        self, *, plan, max_requests=DEFAULT_MAX_REQUESTS, max_spend_cents=None
+    ):
         if type(plan) is not bool or type(max_requests) is not int or max_requests < 0:
             raise BudgetError("invalid_limit")
         # A local generation incurs no provider charge. Plan credits and any

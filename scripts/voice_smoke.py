@@ -13,6 +13,7 @@ from scipy.signal import resample_poly
 from brain.conversation import Conversation
 from brain.desktop import local_runtime
 from brain.live_session import LocalChat
+from brain.provider_budget import ProviderBudget
 from brain.voice import Listener, Speaker, synthesizer, wake_detector
 
 
@@ -167,7 +168,9 @@ def main():
         local_runtime() as (port, _),
         patch.dict(os.environ, AI_TEACHER_OLLAMA_PORT=str(port)),
     ):
+        budget = ProviderBudget(plan=False)
         for name in ("qwen3:4b", "qwen3:8b", "qwen3-vl:2b"):
+            chat = LocalChat(name, budget=budget)
             for attempt in ("cold", "warm"):
                 marks = {}
                 ready = Event()
@@ -199,7 +202,7 @@ def main():
                 prompt = marks["question"] + " Give a short answer in one sentence."
                 marks["model"] = perf_counter()
                 answer = ""
-                for part in LocalChat(name).stream(prompt, [], None, Event()):
+                for part in chat.stream(prompt, [], None, Event()):
                     if part:
                         marks.setdefault("token", perf_counter())
                     answer += part

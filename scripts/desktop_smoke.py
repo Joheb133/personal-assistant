@@ -82,9 +82,10 @@ def main():
         os.environ["AI_TEACHER_OLLAMA_PORT"] = str(port)
         model = "qwen3-vl:2b"
         assert model in models
+        chat = LocalChat(model)
         for n in range(2):
             start = time.monotonic()
-            parts = LocalChat(model).stream(
+            parts = chat.stream(
                 "Name both coloured shapes from left to right. Only give their colours and shape names.",
                 [],
                 frame,
