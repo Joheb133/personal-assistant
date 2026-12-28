@@ -143,6 +143,49 @@ def test_study_queued_speech_cannot_cross_onsets_in_one_listener(lesson):
     assert len(sent) == after
 
 
+def _deliver_buffered_speech(host, captured_at, text):
+    listener = host.listener
+    # The detector only exposes the capture timestamp during its onset callback.
+    with patch.object(listener, "onset_at", captured_at, create=True):
+        listener.emit(listener.stop, "onset", "")
+    listener.emit(listener.stop, "decoding", "")
+    listener.emit(listener.stop, "voice", text)
+    while not host.queue.empty():
+        host.dispatch(host.queue.get_nowait())
+
+
+@pytest.mark.parametrize("replacement", ["cancel", "bookmark", "question", "seek"])
+def test_study_buffered_speech_cannot_overtake_a_replacing_command(lesson, replacement):
+    host, send, sent, generate = lesson
+    host.listener.stop = Event()
+    host.mic_mode = "chat"
+    host.preload = False
+    with patch("brain.course_host.time") as clock:
+        clock.monotonic.return_value = 10.0
+        if replacement == "bookmark":
+            send("bookmark", label="New choice", commandId=3)
+        elif replacement == "question":
+            send(
+                "coordinate",
+                action="interpret",
+                query="List capabilities",
+                epoch=0,
+                id=1,
+                commandId=3,
+            )
+        elif replacement == "seek":
+            send("sample", seq=2, epoch=1, at=240, rate=1)
+        else:
+            send("cancel", tasks=True, commandId=3)
+        clock.monotonic.return_value = 12.0
+        before = len(sent), host.turn, host.submission
+        _deliver_buffered_speech(host, 9.5, "Save a note: before cancel")
+        assert (len(sent), host.turn, host.submission) == before
+        _deliver_buffered_speech(host, 11.5, "Stop listening.")
+        assert sent[-1]["key"] == "voice" and sent[-1]["text"] == "Stop listening."
+    generate.assert_not_called()
+
+
 def test_shared_lesson_conversation_actions_are_local(lesson):
     host, send, sent, generate = lesson
     for words in (
@@ -248,6 +291,46 @@ def test_study_speech_needs_a_displayed_review_at_queue_time(
     if onset == "shown":
         assert sent[-1]["text"] == "Deleted the note."
         assert host.actions.focus is None
+    else:
+        assert "No pending action" in sent[-1]["text"]
+        assert host.lib.read_memory(ref)["body"].strip() == "Keep this"
+    assert not host.actions.pending
+    generate.assert_not_called()
+
+
+@pytest.mark.parametrize("review_speech", [False, True])
+@pytest.mark.parametrize("captured_at", [19.9, 20.0, 20.1, 21.1])
+def test_study_buffered_approval_requires_capture_after_the_first_receipt(
+    lesson, captured_at, review_speech
+):
+    host, send, sent, generate = lesson
+    host.listener.stop = Event()
+    host.mic_mode = "chat"
+    host.preload = False
+    with patch("brain.course_host.time") as clock:
+        clock.monotonic.return_value = 19.0
+        send("ask", epoch=0, question="Save a note: Keep this")
+        ref = host.actions.focus["ref"]
+        _panel_ask(send, sent, "Forget that note", display=False)
+        review = sent[-1]["review"]
+        send("review_shown", epoch=0, review="earlier")
+        clock.monotonic.return_value = 20.0
+        send("review_shown", epoch=0, review=review)
+        clock.monotonic.return_value = 21.0
+        send("review_shown", epoch=0, review=review)  # Duplicate after fresh speech.
+        send("sample", seq=2, epoch=0, at=27, rate=1)
+        clock.monotonic.return_value = 22.0
+        _deliver_buffered_speech(host, captured_at, "Yes")
+    start, _, voice = sent[-3:]
+    assert start["key"] == "onset" and voice["text"] == "Yes"
+    assert start["review"] == (review if captured_at > 20.0 else None)
+    if review_speech:
+        with patch.object(host.listener, "start"):
+            send("mic_mode", mode="off")
+    decision = "Yes, please!" if review_speech else voice["text"]
+    _panel_ask(send, sent, decision, review=start["review"], local=True)
+    if captured_at > 20.0:
+        assert sent[-1]["text"] == "Deleted the note."
     else:
         assert "No pending action" in sent[-1]["text"]
         assert host.lib.read_memory(ref)["body"].strip() == "Keep this"

@@ -102,6 +102,12 @@ def write_message(event):
 
 
 @dataclass(frozen=True)
+class DisplayedReview:
+    id: str
+    acknowledged_at: float
+
+
+@dataclass(frozen=True)
 class Submission:
     """One panel interpretation awaiting its matching question or local decision."""
 
@@ -148,6 +154,7 @@ class Host:
         self.feedback = "off"
         self.mic_mode = "off"
         self.command_id = 0
+        self.command_at = float("-inf")
         self.speech_serial = 0
         self.mic_capture = None
         self.last_utterance = 0
@@ -171,14 +178,16 @@ class Host:
         self.last_discussion = None
 
     def queue_mic(self, tag, key, text):
-        # A preview displayed while this packet waits in the queue must never
-        # become available to speech that already started.
-        review = self.displayed_review if key == "onset" else None
-        # The listener emits one utterance at a time. Stamp it before the
-        # queue, where another panel command or a new listener can overtake it.
+        # Detection can lag capture by several audio blocks. Snapshot the first
+        # matching display receipt and the capture time before queueing.
+        shown = self.displayed_review
         if tag is not self.listener.stop or tag.is_set():
             return
+        captured_at = review = None
         if key == "onset":
+            captured_at = getattr(self.listener, "onset_at", None)
+            if shown and (captured_at is None or captured_at > shown.acknowledged_at):
+                review = shown.id
             self.speech_serial += 1
             self.mic_capture = (tag, self.command_id, self.speech_serial)
         command, utterance = self.command_id, 0
@@ -194,6 +203,7 @@ class Host:
                 "text": text,
                 "commandId": command,
                 "utterance": utterance,
+                "captured_at": captured_at,
                 "review": review,
             }
         )
@@ -207,6 +217,11 @@ class Host:
             return
         key = event["key"]
         if key == "onset":
+            # Buffered audio can acquire the new command id at detection time.
+            # Refuse the onset so none of its transcripts can become active.
+            captured_at = event.get("captured_at")
+            if captured_at is not None and captured_at <= self.command_at:
+                return
             utterance = event.get("utterance", self.last_utterance + 1)
             if utterance <= self.last_utterance:
                 return
@@ -323,7 +338,7 @@ class Host:
                 return
             # Only the very next submission can claim a displayed preview.
             # Consume it here, before interpretation or evidence can be delayed.
-            review = self.displayed_review
+            review = self.displayed_review.id if self.displayed_review else None
             if not (review and event.get("review") == review and review_reply(query)):
                 self.retire_submission()
                 review = None
@@ -974,10 +989,13 @@ class Host:
             # preview can be acknowledged, even across a delayed round trip.
             if (
                 self.review_id
+                and not self.displayed_review
                 and event.get("epoch") == a.epoch
                 and event.get("review") == self.review_id
             ):
-                self.displayed_review = self.review_id
+                self.displayed_review = DisplayedReview(
+                    self.review_id, time.monotonic()
+                )
             return
         command_id = event.get("commandId")
         if command_id is not None and (
@@ -996,7 +1014,9 @@ class Host:
             )
         ):
             return
-        if op not in ("sample", "audio"):
+        changed_source = op == "sample" and event["epoch"] > a.epoch
+        if op not in ("sample", "audio") or changed_source:
+            self.command_at = time.monotonic()
             if command_id is not None:
                 self.command_id = command_id
             self.active_utterance = None
@@ -1019,8 +1039,7 @@ class Host:
                 and not (a.previous and a.previous[2])
             ):
                 self.listener.rearm.set()
-            if event["epoch"] > a.epoch:
-                self.active_utterance = None
+            if changed_source:
                 self.cancel()
                 self.coordinator.clear()
                 self.speaker.marker = None
