@@ -112,7 +112,7 @@ def info(a: Activity) -> dict | None:
     }
 
 
-def begin(a: Activity, question: str, mode=None, passage="") -> dict:
+def begin(a: Activity, question: str, mode=None, passage="", *, exact=False) -> dict:
     """Keep the original pin across follow-up questions, seeks and restarts."""
     pin = info(a)
     if pin:
@@ -132,7 +132,9 @@ def begin(a: Activity, question: str, mode=None, passage="") -> dict:
         "mode": mode,
         "location": a.location(),
         "at": a.position,
-        "replay_at": _replay_at(a, passage) if a.kind == "video" else 0,
+        "replay_at": (a.position if exact else _replay_at(a, passage))
+        if a.kind == "video"
+        else 0,
         "rate": a.state.get("speed", 1),
         "anchor": a.state.get("anchor", ""),
     }

@@ -48,6 +48,7 @@ STEPS = {
     "lesson_question": "choose Follow or use End here to clear the old detour",
     "returnable_detour": "return to the article heading manually, then choose End here",
     "point": "open a question on this source first",
+    "questions_on": "turn questions on to practise with feedback",
     "unchanged": "ask a question on the current revision first",
     "lesson_offer": "find a lesson experiment first",
     "handoff": "finish a new lesson question first",
@@ -107,6 +108,9 @@ def session_checks(ui, client):
                 (detour.info(ui.activity) or {}).get("available")
             ),
             point=lambda: bool(ui.activity.return_point()),
+            questions_on=lambda: (
+                ui.conversation.defaults | ui.conversation.session
+            ).get("questions", True),
             unchanged=lambda: not ui.activity.return_point()["revised"],
             lesson_offer=lambda: bool(ui.offer),
             exchange=lambda: bool(ui.exchange.code),

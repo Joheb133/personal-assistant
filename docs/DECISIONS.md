@@ -100,6 +100,8 @@ Keep the current delivery paths enabled. The text pilot needed 29 model requests
 
 If a concrete computer task comes up later, check existing tools and MCP servers first. Evaluate a user-approved handoff to T3 if it exposes a suitable interface to the app. A handoff needs a defined task, allowed data and actions, cancellation and a verifiable result. The current MCP connection lets T3 call the teacher. It grants the teacher no authority to start a thread. Add a dedicated integration only for a requested workflow that existing tools cannot cover well.
 
+**The learner confirms a practice review · 28 December 2026.** The tutor can generate a problem, check an attempt and suggest a correction. The learner decides whether the evidence is sound and supplies the recall rating, mastery estimate and one observation. This adds an explicit step before scheduling. An automatic score could turn a confident error into a persistent gap or strength. In [disposable trials](STATUS.md#handoff-for-the-next-session), the tutor credited a step the learner had reversed and missed a claim embedded in a premise. Persist an attempt only when the learner confirms it and reuse the same review ID on retries. Revisit automatic assessment only with independent evidence across subjects and a reliable way to correct a grade.
+
 ## Maintaining the record
 
 When a choice changes, add the reason, alternatives considered, evidence and consequences. Mark the earlier entry as superseded and link to its replacement. Keep experimental results and open checks in [status](STATUS.md). Record a proposal as tentative until it has actually been adopted.

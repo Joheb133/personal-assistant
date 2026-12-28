@@ -211,6 +211,28 @@ input {
   max-height: 6em;
   overflow: auto;
 }
+#guided {
+  border-color: var(--accent);
+}
+#guided .row {
+  margin: 0;
+  justify-content: space-between;
+}
+#guided select,
+#guided .primary,
+#linkTopic {
+  width: 100%;
+}
+#guided textarea {
+  margin: 8px 0;
+}
+#guidedDetails {
+  border-left: 2px solid var(--line);
+  padding-left: 9px;
+}
+#guidedStatus {
+  color: var(--accent);
+}
 textarea {
   width: 100%;
   display: block;

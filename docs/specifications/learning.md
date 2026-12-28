@@ -17,6 +17,14 @@ The teacher distinguishes required knowledge from demonstrated mastery. Use the 
   - **Practice** cold recall without naming the concept first.
   - Log concrete `gaps` and `strengths` (observational memory) after every review.
 
+#### Guided practice in Study Along
+
+The learner can request one exercise for a saved question on the current lesson. Offer concepts linked to that activity and requirements from active teaching sources with the same source identity. Follow weak prerequisites first. Preview the selected topic, current mastery, relevant gaps and strengths, target, evidence and explanation depth when available. Skip missing, archived and cyclic routes that have no ready topic. Adding a topic requires an explicit choice.
+
+Use the previewed teaching context for a fresh problem. For a prerequisite, hold back the harder question and its requirements until the learner has attempted the problem. Check the learner's own reasoning and connect the feedback to the lesson. Previous assistant replies and feedback cannot establish what the learner understands.
+
+Only the learner can confirm a review after an attempt and completed feedback. Require a recall rating, a mastery estimate and one concrete gap or strength. Label the generated problem and learner reasoning separately in the review. Submit one immutable assessment through `record_review` and reuse its review ID on retry. Do not copy model feedback into the learning record. Unconfirmed drafts expire with the session. Ordinary dialogue, viewing, seeking, skipping and adding a topic leave mastery and scheduling unchanged.
+
 ### 3.2 Concept Note (`learning-vault/concepts/<id>.md`)
 ```yaml
 ---

@@ -31,6 +31,127 @@ let pos = 0,
   epoch = 0;
 let transcript = [];
 let point = null;
+let guided = null;
+const practiceSections = ["guidedLink", "guidedPreview", "guidedExercise", "guidedFeedback"];
+function clearGuided() {
+  if (!guided) return;
+  if (guided.started) $("answer").textContent = $("context").textContent = "";
+  guided = null;
+  $("guided").hidden = true;
+  $("guidedChoice").replaceChildren();
+  for (const id of ["guidedWork", "guidedDetails", "guidedTitle", "guidedStatus"])
+    $(id).textContent = "";
+  for (const id of ["guidedTopic", "guidedAttempt", "guidedRating", "guidedMastery", "guidedKind", "guidedObservation"])
+    $(id).value = "";
+}
+function practiceStage(section, title, status = "") {
+  $("guided").hidden = false;
+  $("guidedTitle").textContent = title;
+  $("guidedStatus").textContent = status;
+  $("skipPractice").textContent = section ? "Skip" : "Close";
+  for (const name of practiceSections) $(name).hidden = name !== section;
+  $("guided").scrollIntoView?.({ block: "nearest" });
+}
+function practicePending(action, text) {
+  guided.pending = action;
+  guided.commandId = null;
+  $("guidedStatus").textContent = text;
+  for (const id of ["linkTopic", "startPractice", "checkPractice", "savePractice", "guidedChoice", "guidedAttempt"])
+    $(id).disabled = !!action;
+}
+$("guidedPractice").onclick = () => {
+  if (!point || point.revised || !saved?.guidedPractice) return;
+  cancel();
+  if (info.kind === "video") control("pause");
+  $("point").open = false;
+  guided = {};
+  practiceStage(null, "Guided practice");
+  practicePending("preview", "Checking linked topics…");
+  post({ op: "guided", action: "preview", epoch, point: point.id });
+};
+$("guidedChoice").onchange = () => {
+  const item = guided?.options?.[$("guidedChoice").value];
+  if (!item) return;
+  $("guidedDetails").textContent = Object.entries(item)
+    .map(([name, value]) => name + " · " + value).join("\n");
+};
+function previewPractice(msg) {
+  if (!guided || !["preview", "link"].includes(guided.pending)) return;
+  guided = { key: msg.key, options: msg.options };
+  practicePending(null, "");
+  $("guidedTopic").value = "";
+  if (!msg.options.length) {
+    practiceStage("guidedLink", "Link a topic");
+    return $("guidedTopic").focus();
+  }
+  $("guidedChoice").replaceChildren(...msg.options.map((item, i) =>
+    new Option(item.Topic + (item["Prerequisite for"] ? " → " + item["Prerequisite for"] : ""), String(i))));
+  $("guidedChoice").value = "0";
+  $("guidedChoice").onchange();
+  practiceStage("guidedPreview", "Guided practice");
+}
+$("linkTopic").onclick = () => {
+  if (!guided?.key || guided.pending || guided.options.length) return;
+  const topic = $("guidedTopic").value.trim();
+  if (!topic) return $("guidedTopic").focus();
+  practicePending("link", "Adding to the study agenda…");
+  post({ op: "guided", action: "link", key: guided.key, epoch, topic });
+};
+function practiceTurn(action, fields) {
+  if (!guided?.key || guided.pending || answerId != null) return;
+  guided.started = true;
+  answerId = ++serial;
+  $("answer").textContent = "";
+  practicePending(action, action === "start" ? "Preparing an exercise…" : "Checking your reasoning…");
+  post({ op: "guided", action, key: guided.key, epoch, request: answerId, ...fields });
+}
+$("startPractice").onclick = () => practiceTurn("start", {
+  choice: Number($("guidedChoice").value), mode: $("mode").value || "follow",
+});
+$("checkPractice").onclick = () => {
+  const answer = $("guidedAttempt").value.trim();
+  if (!answer) return $("guidedAttempt").focus();
+  practiceTurn("check", { answer });
+};
+function showPracticeReply(msg) {
+  const turn = msg.guided;
+  if (!guided || turn.key !== guided.key) return;
+  practicePending(null, "");
+  $("answer").textContent = msg.text;
+  $("answer").scrollTop = 0;
+  if (turn.stage === "exercise") {
+    practiceStage("guidedExercise", "Your turn");
+    $("guidedAttempt").focus();
+    show("Practice · session only");
+  } else if (turn.stage === "feedback") {
+    guided.receipt = turn.receipt;
+    $("guidedWork").textContent = turn.exercise + "\n\nYour answer\n" + turn.answer;
+    practiceStage("guidedFeedback", "Review · " + turn.topic);
+    show("Feedback · no review saved");
+  }
+  $("answer").scrollIntoView?.({ block: "start" });
+}
+$("savePractice").onclick = () => {
+  if (!guided?.receipt || guided.pending) return;
+  for (const id of ["guidedRating", "guidedMastery", "guidedKind", "guidedObservation"]) {
+    if (!$(id).value.trim()) {
+      $("guidedStatus").textContent = "Choose both ratings and describe one gap or strength.";
+      return $(id).focus();
+    }
+  }
+  practicePending("save", "Saving your review…");
+  post({
+    op: "guided", action: "save", key: guided.key, epoch, receipt: guided.receipt, confirmed: true,
+    rating: Number($("guidedRating").value), mastery: Number($("guidedMastery").value),
+    kind: $("guidedKind").value, observation: $("guidedObservation").value.trim(),
+  });
+};
+$("skipPractice").onclick = () => {
+  const saving = guided?.pending === "save";
+  cancel();
+  show(saving ? "Check the study agenda for the submitted review." : "Practice closed");
+};
+
 let offer = null;
 function renderExperiment(value, expand = true) {
   offer = value;
@@ -94,6 +215,7 @@ $("discard").onclick = () => {
 };
 function renderPoint(value, expand = false) {
   const changed = point?.id !== value?.id;
+  if (guided && (changed || value?.revised)) cancel();
   point = value;
   $("point").hidden = !point || (!expand && point.ignored_session === session);
   if (!point) return;
@@ -109,12 +231,14 @@ function renderPoint(value, expand = false) {
     : "";
   $("pin").hidden = pinned;
   $("practice").hidden = !!point.revised;
+  $("guidedPractice").hidden = !saved?.guidedPractice || !!point.revised;
   $("revisit").hidden =
     point.revised || (info.kind === "article" && !point.anchor);
   $("revisit").textContent = info.kind === "video" ? "Replay" : "Go to section";
 }
 function questionAction(action) {
   if (!point) return show("No question to revisit.");
+  if (guided) cancel();
   const event = { op: "question_action", action, id: point.id };
   if (action === "practice") return generateFromCard(event, "point");
   post(event);
@@ -156,6 +280,7 @@ function post(event) {
       // the matching player command is still waiting for its destination.
       if (event.op !== "cancel") playerRequest = null;
       event = { ...event, commandId: ++commandId };
+      if (event.op === "guided") guided.commandId = event.commandId;
       if (event.op === "mic_mode" || event.op === "dictate") {
         listenerId = commandId;
         lastMicSignal = 0;
@@ -205,6 +330,7 @@ function finish(text, action = "stop") {
   $("question").value = "";
   question = "";
   saved = null;
+  clearGuided();
   renderPoint(null);
   renderExperiment(null);
   $("pointQuestion").textContent = $("pointAnswer").textContent = "";
@@ -213,6 +339,7 @@ function finish(text, action = "stop") {
   show(text);
 }
 function cancel({ replace = false, tasks = false, id } = {}) {
+  clearGuided();
   retireSubmission();
   if (!replace) takeFrame();
   clearSide();
@@ -1012,6 +1139,10 @@ $("follow").onclick = () => {
       retireSubmission();
       return show(msg.text);
     }
+    // A playback or mic command can cross a local preview or save acknowledgement.
+    // Only the matching practice command can update that card.
+    const practiceReply = msg.commandId != null && msg.commandId === guided?.commandId &&
+      (msg.op === "guided" || msg.op === "error");
     if (msg.id != null || ["answer", "token", "context"].includes(msg.op) || msg.asked) {
       if (answerId === null || msg.id !== answerId) return;
       // The new words may be a side question. Hold primary output until we
@@ -1021,13 +1152,25 @@ $("follow").onclick = () => {
         return;
       }
     } else if (msg.commandId != null) {
-      if (msg.commandId !== commandId) return;
+      if (msg.commandId !== commandId && !practiceReply) return;
     } else if (session && commandId && ["status", "error", "dropped", "audio_saved"].includes(msg.op)) return;
     globalThis.studyHandoff?.receive(msg);
+    if (msg.op === "guided" && practiceReply) {
+      if (msg.stage === "preview") return previewPractice(msg);
+      if (msg.stage === "saved" && guided?.key === msg.key && guided.receipt === msg.review) {
+        clearGuided();
+        guided = {};
+        practiceStage(null, "Review saved · " + msg.topic,
+          "Mastery " + msg.mastery + "/5 · Next review " + new Date(msg.due).toLocaleString());
+        show("Review saved · choose Back to lesson to resume");
+      }
+      return;
+    }
     if (msg.op === "task") renderTask(msg);
     if (msg.op === "review_lookup") reviewLookup(msg.query);
     if (msg.op === "task_error") show(msg.text);
     if (msg.op === "dropped") {
+      clearGuided();
       answerId = null;
       clearSide();
       show("Answer stopped.");
@@ -1054,6 +1197,7 @@ $("follow").onclick = () => {
       $("audioStatus").textContent = "Shared with desktop. Saving stops this turn and mic.";
     }
     if (msg.op === "audio_saved") {
+      clearGuided();
       micOff();
       retireSubmission();
       answerId = null;
@@ -1114,6 +1258,7 @@ $("follow").onclick = () => {
     if (msg.op === "answer") {
       const current = submission?.phase === "answer" && submission.id === msg.id;
       answerId = null;
+      if (msg.guided) return showPracticeReply(msg);
       if (msg.review && !current) return;
       $("answer").textContent = msg.text;
       // Only a preview actually displayed for this submission can supply a
@@ -1202,6 +1347,7 @@ $("follow").onclick = () => {
     if (msg.op === "status" || msg.op === "error") {
       show(msg.text);
       if (msg.op === "error") {
+        if (guided?.pending && (msg.id != null || practiceReply)) practicePending(null, msg.text);
         if (msg.id != null) {
           answerId = null;
           retireSubmission();

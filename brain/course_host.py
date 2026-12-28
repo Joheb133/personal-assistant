@@ -4,6 +4,7 @@ import base64
 import json
 import os
 import re
+import sqlite3
 import struct
 import sys
 import time
@@ -25,6 +26,7 @@ from .live_session import LOCAL_TEXT_MODEL, LOCAL_VISION_MODEL, LocalChat, Voice
 from .memory import MemoryService
 from .playback import playback_command
 from .provider_budget import ProviderBudget
+from .study_practice import Practice
 from .voice import Listener, Speaker, audio_options, save_audio
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -174,6 +176,7 @@ class Host:
         self.waiting = None
         self.last_message = time.monotonic()
         self.offer = None
+        self.guided = None
         self.developing = False
         self.exchange = handoff.Handoff()
         self.last_discussion = None
@@ -320,6 +323,7 @@ class Host:
         self.mic_mode = "off"
 
     def cancel(self, *, keep_mic=False, replace=False):
+        self.guided = None
         self.developing = False
         self.answer_id = None
         if replace:
@@ -653,6 +657,64 @@ class Host:
             }
         )
 
+    def add_topic(self, topic):
+        a = self.activity
+        # An explicit learner choice is required. Never grade an answer here.
+        a.checkpoint()
+        from .library import digest
+
+        title = topic.strip()[:120]
+        if not title:
+            raise ValueError("Type a topic to add to your study agenda.")
+        concept_id = "study-" + digest(title.casefold())[:16]
+        result = self.lib.start_learning(a.ref, concept_id, title)
+        a.revision = result["memory"]["revision"]
+        return title
+
+    def guided_action(self, event):
+        activity = self.activity
+        action = event.get("action")
+        if event.get("epoch") != activity.epoch:
+            raise ValueError("The source changed. Reopen guided practice.")
+        if action == "preview":
+            self.cancel()
+            self.guided = Practice(activity, self.conversation, event.get("point"))
+            self.send_control(self.guided.preview())
+            return
+        practice = self.guided
+        if not practice:
+            raise ValueError("Reopen guided practice for this lesson.")
+        if action == "link":
+            if practice.stage != "preview" or practice.options:
+                raise ValueError("Choose a topic from the current preview.")
+            practice.validate(activity, self.conversation, event)
+            self.add_topic(event["topic"])
+            self.guided = Practice(activity, self.conversation, practice.point_id)
+            self.send_control(self.guided.preview())
+            return
+        if action == "save":
+            self.send_control(practice.save(activity, self.conversation, event))
+            return
+        if action not in ("start", "check") or not self.accept_request(
+            event.get("request")
+        ):
+            return
+        self.budget.check_available()
+        if action == "start":
+            pin = practice.start(activity, self.conversation, event)
+        else:
+            practice.attempt(activity, self.conversation, event)
+        self.cancel()
+        self.guided = practice
+        self.answer_id = event["request"]
+        if action == "start":
+            self.send_reply({"op": "detour", "pin": pin})
+        activity.touch()
+        self.location = activity.location()
+        self.question = "Guided practice" if action == "start" else "Check my reasoning"
+        prompt, self.plan = practice.request()
+        self.generate(prompt, None, self.question, history=())
+
     def question_action(self, event):
         a = self.activity
         point = a.return_point()
@@ -932,6 +994,7 @@ class Host:
                     "planModel": self.cloud.model if self.cloud else None,
                     "lookup": research.available(),
                     "coordination": True,
+                    "guidedPractice": True,
                     "reviewAck": True,
                     "paired": bool(self.cloud and self.cloud.quick),
                     "preload": self.preload,
@@ -990,6 +1053,8 @@ class Host:
                 elif self.speaker.recording is not None:
                     self.speaker.feed(event["text"], silent=True)
             if op == "_error":
+                if self.guided:
+                    self.guided.interrupted()
                 self.speaker.cancel()
             if op == "_answer":
                 if self.read_aloud:
@@ -1003,6 +1068,17 @@ class Host:
                         )
                 elif self.speaker.recording is not None:
                     self.speaker.feed("", True, silent=True)
+                if self.guided and self.guided.stage in ("asking", "checking"):
+                    # Neither answer is an ordinary discussion or a learner observation.
+                    try:
+                        guided = self.guided.complete(event["text"])
+                    except ValueError:
+                        self.guided.interrupted()
+                        raise
+                    self.send_reply(
+                        {"op": "answer", "text": event["text"], "guided": guided}
+                    )
+                    return
                 if self.developing:
                     self.developing = False
                     self.send_reply(
@@ -1204,6 +1280,8 @@ class Host:
             self.suggest()
         elif op == "experiment_action":
             self.experiment_action(event)
+        elif op == "guided":
+            self.guided_action(event)
         elif op == "question_action":
             self.question_action(event)
         elif op == "bookmark":
@@ -1291,16 +1369,7 @@ class Host:
         elif op == "ask":
             self.ask(event)
         elif op == "study":
-            # An explicit learner choice is required. Never grade an answer here.
-            a.checkpoint()
-            from .library import digest
-
-            title = event["topic"].strip()[:120]
-            if not title:
-                raise ValueError("Type a topic to add to your study agenda.")
-            concept_id = "study-" + digest(title.casefold())[:16]
-            result = self.lib.start_learning(a.ref, concept_id, title)
-            a.revision = result["memory"]["revision"]
+            title = self.add_topic(event["topic"])
             a.mode = "study"
             self.send_control(
                 {
@@ -1373,8 +1442,13 @@ class Host:
                     self.last_message = time.monotonic()
                 try:
                     self.dispatch(event)
-                except (KeyError, ValueError, OSError) as exc:
-                    self.report_error(event, exc)
+                except (KeyError, ValueError, OSError, sqlite3.Error) as exc:
+                    message = (
+                        "Vault unavailable. Check your files and retry."
+                        if isinstance(exc, sqlite3.Error)
+                        else exc
+                    )
+                    self.report_error(event, message)
                     if event["op"] in ("sample", "open", "stop", "forget"):
                         break
                 if self.activity and not self.activity.active:

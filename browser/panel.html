@@ -83,6 +83,7 @@
           <div class="row">
             <button id="revisit">Replay</button>
             <button id="practice">Try an example</button>
+            <button id="guidedPractice" hidden>Guided practice</button>
             <button id="pin">Keep open</button>
           </div>
           <div class="row">
@@ -109,6 +110,65 @@
           voice with Alt + Shift + Q.
         </div>
         <small id="context"></small>
+        <section id="guided" class="card" aria-labelledby="guidedTitle" hidden>
+          <div class="row">
+            <strong id="guidedTitle"></strong>
+            <button id="skipPractice">Skip</button>
+          </div>
+          <div id="guidedLink" hidden>
+            <p>This lesson has no linked topic yet. Add one to your local study agenda to practise it here.</p>
+            <label for="guidedTopic">What are you learning?</label>
+            <textarea id="guidedTopic" maxlength="120" rows="1"></textarea>
+            <button id="linkTopic">Add topic to agenda</button>
+          </div>
+          <div id="guidedPreview" hidden>
+            <label for="guidedChoice">Practise this topic</label>
+            <select id="guidedChoice"></select>
+            <p id="guidedDetails"></p>
+            <p>Your selected model uses these details to set an exercise and check your answer. For a prerequisite, it sees the harder question only at feedback time. Saving a review is optional.</p>
+            <button class="primary" id="startPractice">Start exercise</button>
+          </div>
+          <div id="guidedExercise" hidden>
+            <label for="guidedAttempt">How did you work it out?</label>
+            <textarea id="guidedAttempt" maxlength="1600" rows="3"></textarea>
+            <button class="primary" id="checkPractice">Get feedback</button>
+          </div>
+          <div id="guidedFeedback" hidden>
+            <details>
+              <summary>Exercise and your answer</summary>
+              <p id="guidedWork"></p>
+            </details>
+            <p>Check the feedback yourself. If the problem or feedback seems wrong, skip the review.</p>
+            <label for="guidedRating">How hard was recall?</label>
+            <select id="guidedRating">
+              <option value="">Choose recall</option>
+              <option value="1">Again</option>
+              <option value="2">Hard</option>
+              <option value="3">Good</option>
+              <option value="4">Easy</option>
+            </select>
+            <label for="guidedMastery">What can you do now?</label>
+            <select id="guidedMastery">
+              <option value="">Choose mastery</option>
+              <option value="0">0 · New to this</option>
+              <option value="1">1 · Recognize the terms</option>
+              <option value="2">2 · Explain parts of it</option>
+              <option value="3">3 · Explain with a prompt</option>
+              <option value="4">4 · Apply to new situations</option>
+              <option value="5">5 · Teach and critique it</option>
+            </select>
+            <label for="guidedKind">One thing to remember</label>
+            <select id="guidedKind">
+              <option value="">Choose an observation</option>
+              <option value="gap">Gap to work on</option>
+              <option value="strength">Strength to build on</option>
+            </select>
+            <textarea id="guidedObservation" aria-label="Your observation" maxlength="240" rows="2"></textarea>
+            <p>Save the exercise, your answer, assessment and observation in the learning vault and schedule your next review.</p>
+            <button class="primary" id="savePractice">I checked my answer · Save review</button>
+          </div>
+          <p id="guidedStatus" role="status"></p>
+        </section>
         <div class="row">
           <button id="speechPause">Pause speech</button>
           <button id="speechResume">Resume / next</button>

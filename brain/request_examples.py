@@ -16,6 +16,7 @@ from .live_session import (
     screen_prompt,
     with_related_notes,
 )
+from .study_practice import practice_request
 from .suggestions import TextTurn
 
 DISCUSSION = next(spec for spec in CONTROLS if spec.name == "discuss")
@@ -63,6 +64,19 @@ def lesson_mode(host):
 def _lesson(host, chat, spec):
     activity = host.activity
     settings = _settings(host)
+    if spec.name == "guided_practice":
+        # No vault search for help. Size the first request with a sample topic.
+        point = activity.return_point()
+        prompt, plan = practice_request(
+            {
+                "Topic": "Unit rates",
+                "Current mastery": "1/5",
+                "Saved question": point["question"],
+                "Location": point["location"],
+            }
+        )
+        chat.prepare_turn(prompt, (), None, plan)
+        return
     if spec.name == "practice":
         prompt, plan = host.practice_request(activity.return_point(), settings)
         chat.prepare_turn(prompt, (), None, plan)

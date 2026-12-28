@@ -55,6 +55,17 @@ Edit or remove anything before copying. Paste into a fresh T3 chat and send when
 
 **Follow quietly** answers questions directly. **Study together** adds a check for understanding. **Teach this part** asks about prerequisites and gives a small exercise. **Build together** suggests an implementation step. These modes steer answers on request. They do not generate unsolicited interruptions. Player controls understand a few direct phrases such as “go back 10 seconds”, “jump to 1:02:30” and “bookmark this”. Questions are free-form.
 
+## Practise a lesson topic
+
+1. Open a saved question and choose **Guided practice**. If the lesson has no linked topic or matching course requirement, enter a topic and choose **Add topic to agenda**. Linking a topic saves it locally without grading it.
+2. Check the preview. If a prerequisite needs work, you can practise that step first. **Start exercise** asks the selected model for one problem. Type your reasoning and choose **Get feedback** for the second model request. The preview itself uses no model requests.
+3. Check the feedback against the problem. Choose **Skip** to leave your schedule alone. To record a review, choose how hard recall was, rate your current understanding and describe one gap or strength. **I checked my answer · Save review** stores the exercise, your answer, your ratings and your observation in the learning vault. It shows when to review the topic again.
+4. Choose **Back to lesson** to restore your position, playback speed and mode. An existing teaching detour keeps its original return point. **End here** closes the detour without jumping.
+
+The selected model sees the relevant details in the preview. When you practise a prerequisite, the harder lesson question and its requirements wait until feedback. Feedback also sends the exercise and the answer you type. These requests omit frames, previous replies and unrelated notes. With ChatGPT selected, these details go to OpenAI. The draft clears when you interrupt, seek or close the session. A confirmed learning review survives forgetting the activity.
+
+With questions turned off, **Try an example** still gives a worked example. Ordinary questions, examples, rewinds and skipped practice never change mastery.
+
 ## Pick up a question, take a detour or try an idea
 
 **“Where were we?”** shows one question for this source. Its timestamp or section is independent of where you stopped watching. The assistant saves a candidate when you submit a question, even if the answer is interrupted. **Keep open** protects it through later questions. **Replay** starts five seconds before the question. **Try an example** asks the selected tutor for practice. **Later** hides it for this session, **Dismiss** rejects the suggestion and **Figured it out** retires it. These actions leave grades unchanged.

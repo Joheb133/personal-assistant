@@ -29,6 +29,8 @@ Use inexpensive signals first. Discard silence, duplicates and irrelevant transi
 
 Save one candidate question per source at submission so an interrupted answer cannot lose it. An explicit open question takes precedence over later discussion. Keep learner words, assistant explanations and assessed practice distinct. Track deliberate returns within 30 seconds, dismissals and skips. Never infer confusion from playback.
 
+For [guided practice](learning.md#guided-practice-in-study-along), honour the current question setting. A local preview makes no model request. Starting the exercise preserves an existing teaching detour or pins the current position, speed and mode. Retire the draft on interruption, seek or a new invitation. A skipped exercise leaves the return point available. Require a matching player confirmation before clearing the pin on return.
+
 Keep one teaching detour per activity. Preserve its origin, speed, prior mode and replay boundary through follow-ups, seeks and restarts. Confirm the player or section reached the target before clearing the pin. A changed source requires an explicit invitation. A changed article revision requires checking the section again.
 
 Ground each experiment in two eligible records. Store the proposal separately with evidence references. Honour pause, snooze and dismissal across clients and suppress proactive repeats of the same experiment for 24 hours. Before generating local variations, recheck both excerpts and feedback. Keep variations in the session.

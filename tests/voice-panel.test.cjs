@@ -1227,3 +1227,121 @@ test("a superseded decision or empty voice draft cannot submit a late Yes", () =
   get("submitHeard").onclick();
   assert.equal(host.log.at(-1).op, "dismiss_review");
 });
+
+function openPractice() {
+  const view = panel("main", { guidedPractice: true, return_point: {
+    id: "p1", location: "0:00:27", question: "Why multiply?", status: "open",
+  } });
+  const { get, host } = view;
+  assert.equal(get("guidedPractice").hidden, false);
+  get("guidedPractice").onclick();
+  const request = host.log.at(-1);
+  assert.equal(request.action, "preview");
+  assert.equal(request.point, "p1");
+  host.receive({ op: "guided", stage: "preview", key: "key", commandId: request.commandId,
+    options: [{ Topic: "Rates", "Prerequisite for": "Chain rule", Gaps: "<text only>" }] });
+  assert.match(get("guidedDetails").textContent, /<text only>/);
+  assert.equal(get("guidedPreview").hidden, false);
+  get("mode").value = "collaborate";
+  get("startPractice").onclick();
+  const start = host.log.at(-1);
+  assert.equal(start.mode, "collaborate");
+  assert.equal(start.choice, 0);
+  get("startPractice").onclick();
+  assert.equal(host.log.at(-1), start);
+  host.receive({ op: "answer", id: start.request, text: "Exercise", guided: {
+    key: "key", stage: "exercise", topic: "Rates", exercise: "Exercise",
+  } });
+  assert.equal(get("guidedExercise").hidden, false);
+  get("guidedAttempt").value = "My attempt";
+  get("checkPractice").onclick();
+  assert.equal(host.log.at(-1).answer, "My attempt");
+  const feedback = { op: "answer", text: "Feedback", id: host.log.at(-1).request,
+    guided: { key: "key", stage: "feedback", receipt: "r1", exercise: "Exercise",
+      answer: "My attempt", topic: "Rates" } };
+  return { ...view, feedback };
+}
+
+test("guided practice requires a fresh explicit assessment and clears drafts after saving", () => {
+  const { get, host, feedback } = openPractice();
+  host.receive(feedback);
+  assert.equal(get("answer").textContent, "Feedback");
+  assert.equal(get("guidedFeedback").hidden, false);
+  assert.match(get("guidedWork").textContent, /My attempt/);
+  get("guidedRating").value = "1";
+  get("guidedKind").value = "gap";
+  get("guidedObservation").value = "Need to check units";
+  get("savePractice").onclick();
+  assert.equal(host.log.at(-1).action, "check");
+  get("guidedMastery").value = "0";
+  get("savePractice").onclick();
+  const save = host.log.at(-1);
+  assert.equal(save.action, "save");
+  assert.equal(save.confirmed, true);
+  assert.equal(save.receipt, "r1");
+  assert.equal(save.mastery, 0);
+  assert.equal(save.observation, "Need to check units");
+  get("savePractice").onclick();
+  assert.equal(host.log.at(-1), save);
+  host.receive({ op: "error", text: "Retry", commandId: save.commandId });
+  get("savePractice").onclick();
+  const retry = host.log.at(-1);
+  assert.ok(retry.commandId > save.commandId);
+  assert.equal(retry.receipt, save.receipt);
+  get("speak").onchange();
+  assert.ok(host.log.at(-1).commandId > retry.commandId);
+  host.receive({ op: "guided", stage: "saved", key: "key", review: "wrong", topic: "Rates",
+    mastery: 0, due: "2026-12-30T12:00:00Z", commandId: retry.commandId });
+  assert.equal(get("guidedFeedback").hidden, false);
+  host.receive({ op: "guided", stage: "saved", key: "key", review: "r1", topic: "Rates",
+    mastery: 0, due: "2026-12-30T12:00:00Z", commandId: retry.commandId });
+  assert.match(get("guidedStatus").textContent, /Next review/);
+  assert.equal(get("guidedFeedback").hidden, true);
+  assert.equal(get("guidedAttempt").value, "");
+  assert.equal(get("guidedWork").textContent, "");
+  get("returnLesson").onclick();
+  assert.equal(get("guided").hidden, true);
+  assert.equal(host.log.at(-1).op, "return");
+});
+
+test("late replies, voice, skips and seeks never confirm a practice review", () => {
+  for (const action of ["skip", "seek", "voice", "stop"]) {
+    const view = openPractice();
+    const { host, get, source, feedback } = view;
+    if (action === "skip") get("skipPractice").onclick();
+    if (action === "seek") source.receive({ op: "seeking" });
+    if (action === "stop") get("end").onclick();
+    if (action === "voice") {
+      host.receive(feedback);
+      say(view, "yes, save my review", "once");
+      ordinaryReply(host);
+    }
+    host.receive(feedback);
+    assert.equal(get("guided").hidden, true);
+    assert.equal(get("guidedAttempt").value, "");
+    get("savePractice").onclick();
+    assert.ok(!host.log.some((m) => m.op === "guided" && m.action === "save"));
+  }
+});
+
+test("a new topic is an explicit choice and does not start inference", () => {
+  const point = { id: "p", question: "How?", location: "Intro" };
+  assert.equal(panel(null, { return_point: point }).get("guidedPractice").hidden, true);
+  const { get, host } = panel(null, { guidedPractice: true, return_point: point });
+  get("guidedPractice").onclick();
+  const preview = (key, options) => host.receive({
+    op: "guided", key, stage: "preview", options, commandId: host.log.at(-1).commandId,
+  });
+  preview("empty", []);
+  assert.equal(get("guidedLink").hidden, false);
+  get("linkTopic").onclick();
+  assert.equal(host.log.at(-1).action, "preview");
+  get("guidedTopic").value = "Rates";
+  get("linkTopic").onclick();
+  assert.equal(host.log.at(-1).action, "link");
+  assert.equal(host.log.at(-1).key, "empty");
+  preview("linked", [{ Topic: "Rates" }]);
+  assert.equal(get("guidedLink").hidden, true);
+  assert.equal(get("guidedPreview").hidden, false);
+  assert.ok(!host.log.some((msg) => msg.op === "guided" && msg.action === "start"));
+});
