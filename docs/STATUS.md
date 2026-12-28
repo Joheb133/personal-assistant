@@ -4,7 +4,7 @@ The current release is a personal assistant with a T3 MCP interface, a Windows c
 
 ## Handoff for the next session
 
-**Before phase 5.** Follow the [branch and release workflow](DEVELOPMENT.md). This public baseline includes the phase 4 pilot. Earlier commit identifiers and tags in historical reports refer to the private development history.
+**Phase 5 · 28 December 2026.** Follow the [branch and release workflow](DEVELOPMENT.md). The [Luna reset trials](research/reset-trials.md) at the public baseline `8cd0de0` passed 47/50 candidate attempts. All three misses involved a lesson save or missing assessment. All 20 denied and interrupted attempts avoided reads and writes. Keep the existing route active. Speech with live inference and real client permission changes remain unverified. Earlier commit identifiers and tags in historical reports refer to the private development history.
 
 **Phase 4 · 28 December 2026.** Read the [pilot report](research/pilot.md) and [decision 14](DECISIONS.md#14-keep-the-direct-loop-for-the-next-opt-in-integration). The prototype runs only through the disposable runner. No new capability is enabled in the everyday desktop or Study Along clients. The [frozen protocol](research/pilot-cases.md) separated scoring from the model. At `6747a63` Luna completed the two-request probe and ten of ten attempted comparison goals, five of them unfamiliar combinations. The comparison used 39 of 40 authorised inference requests. No further use was authorised. Missing evidence, denial and interruption were evaluated offline, with no live claim for those cases.
 
