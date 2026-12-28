@@ -1,18 +1,20 @@
 """The declared operations. Each client sees only its own routes.
 
 Registration describes a supported path, never a permission. Discovery uses
-the current client checks or the pilot broker's live grant. Only MCP services
-are registered with FastMCP. Only pilot entries have native function schemas.
+the current client checks or the broker's live grant. Only MCP services are
+registered with FastMCP. Standalone reads reuse explicitly paired pilot schemas.
 """
 
 from collections.abc import Callable
 from typing import Literal
 
+from . import memory_snapshot
 from .handoff import return_study_answer
 from .memory import MemoryService
 from .operations import (
     Arguments,
     Kind,
+    Observation,
     Operation,
     Processes,
     Read,
@@ -1267,7 +1269,7 @@ MCP = (
 )
 
 
-# Native function schemas stay restricted to the six reviewed fixture adapters.
+# Standalone clients reuse selected input schemas with their own disclosure limits.
 PILOT = (
     pilot(
         "search",
@@ -1277,6 +1279,7 @@ PILOT = (
         "results",
         "bounded excerpts and issued references",
         operation="recall",
+        standalone_purpose="Search selected note titles and passages by keyword or phrase.",
     ),
     pilot(
         "read",
@@ -1286,6 +1289,7 @@ PILOT = (
         "ref kind title date origin body",
         "reference issued within this turn",
         operation="read_memory",
+        standalone_purpose="Read an approved note passage using a reference from search.",
     ),
     pilot(
         "recent",
@@ -1295,6 +1299,10 @@ PILOT = (
         "results",
         "bounded recent excerpts and issued references",
         operation="recent_activities",
+        standalone_purpose=(
+            "List selected activity checkpoints by last update. "
+            "Their references cannot open activity text."
+        ),
     ),
     pilot(
         "processes",
@@ -1336,6 +1344,36 @@ MCP_SCOPE = {
     for category in {spec.category for spec in MCP}
 }
 TOOLS = {spec.name: spec for spec in PILOT}
+
+
+# Explicit standalone bindings to existing narrow schemas. Keep them out of
+# INVENTORY, which also supplies legacy client help and dispatcher choices.
+OBSERVATIONS = {
+    "processes": Observation(
+        owner="windows",
+        name="memory_snapshot",
+        clients=DESKTOP,
+        purpose="Sample Windows physical memory and the largest observed working sets.",
+        inputs=Processes,
+        result=dict,
+        result_fields=(
+            "at",
+            "total_bytes",
+            "available_bytes",
+            "partial",
+            "limits",
+            memory_snapshot.NAME,
+            memory_snapshot.WORKING_SET,
+        ),
+        scope="one submitted question about local Windows memory",
+        effect="one bounded observation without retention or process control",
+        approval="explicit inspection and separate recipient-specific fields",
+        cancel="stop between reads and discard a late sample",
+        verify="zoned time, physical bytes, ordered working sets and gaps",
+        accepts=memory_snapshot.accepts,
+        project=memory_snapshot.project,
+    )
+}
 
 
 def choices(

@@ -257,6 +257,15 @@ class Library:
             raise ValueError("Not a managed memory")
         return inside(self.root, path)
 
+    @staticmethod
+    def managed_parts(path, text):
+        """Parse the same verified Markdown for indexing and selected reads."""
+        match = HEADER.match(text)
+        meta = yaml.safe_load(match[1]) if match else None
+        if not isinstance(meta, dict) or meta.get("id") != path.stem:
+            raise ValueError("Invalid memory header")
+        return meta, text[match.end() :]
+
     def refresh(self, conn, path):
         old = conn.execute(
             "SELECT ref FROM documents WHERE path=?", (str(path),)
@@ -285,11 +294,7 @@ class Library:
                 self.managed_path(ref, path)
             stat = path.stat()
             text = path.read_text(encoding="utf-8-sig")
-            match = HEADER.match(text)
-            meta = yaml.safe_load(match[1]) if match and personal else {}
-            if personal and (not isinstance(meta, dict) or meta.get("id") != path.stem):
-                raise ValueError("Invalid memory header")
-            body = text[match.end() :] if personal else text
+            meta, body = self.managed_parts(path, text) if personal else ({}, text)
             # Legacy YAML is untrusted content, never a source of write permissions.
             title = str(meta.get("title") or path.stem)
             captured = str(

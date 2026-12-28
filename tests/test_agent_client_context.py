@@ -748,8 +748,8 @@ def test_context_expiry_stops_even_the_first_one_use_send(delay):
     if delay == "snapshot":
         before_send = turn.broker.before_send
 
-        def delayed(*args):
-            payload = before_send(*args)
+        def delayed(*args, stopped):
+            payload = before_send(*args, stopped=stopped)
             f.now += 1
             return payload
 
@@ -1079,7 +1079,8 @@ def test_all_rounds_keep_exact_request_safety_constraints_and_ordered_native_pai
     assert result.operations == len(f.reads) == 3 and not result.disclosed
     for i, wire in enumerate(f.sent):
         data = json.loads(wire)
-        assert len(wire) <= 32 * 1024 and data["tools"] == [SEARCH.schema()]
+        assert len(wire) <= 32 * 1024
+        assert data["tools"] == [SEARCH.schema(standalone=True)]
         assert data["instructions"].startswith(INSTRUCTIONS)
         assert ("No more operations" in data["instructions"]) == (i == 3)
         context, prompt, *pairs = data["input"]
@@ -1148,10 +1149,13 @@ def test_multibyte_ceiling_includes_schemas_and_the_complete_required_replay(
     result = f.turn(huge, recall(huge), permissions=allow("keel")).run()
     assert result.reason == "context_limit" and not f.sent
     with monkeypatch.context() as local:
-        original = SEARCH.schema()
-        local.setattr(
-            type(SEARCH), "schema", lambda self: original | {"description": "🙂" * 8200}
-        )
+        original = type(SEARCH).schema
+
+        def oversized_schema(self, *, standalone):
+            assert standalone
+            return original(self, standalone=standalone) | {"description": "🙂" * 8200}
+
+        local.setattr(type(SEARCH), "schema", oversized_schema)
         result = f.turn(PROMPT, recall(), permissions=allow("keel")).run()
         assert result.reason == "context_limit" and not f.sent
 
