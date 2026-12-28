@@ -55,7 +55,10 @@ def create_server(service, memories):
             "Use get_briefing to resume work. Link project decisions, progress, blockers and next_action records to their project. "
             "Present a weekly card as one optional return with the supplied reason. Only call weekly_action after "
             "the user chooses continue, later or drop. Never estimate an unknown chapter length. "
-            "Only start learning when the user chooses to study."
+            "Only start learning when the user chooses to study. For a selected task, "
+            "read_memory can return a lesson checkpoint. Build on its learner_explanation, "
+            "address an open_question and attribute only recorded tutor_feedback. "
+            "A resolved question or a saved explanation is not a grade."
         ),
     )
     for spec in MCP:

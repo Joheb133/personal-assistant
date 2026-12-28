@@ -50,6 +50,10 @@ For each observation retain a stable ID, subject, claim, evidence type, source t
 
 Connect the approved task or interest to relevant discussion evidence by stable reference. At lesson start retrieve a small, topic-specific summary of the learner's explanation, useful intuition, unresolved points, subsequent corrections and a suggested next step. Respect the current request, provider permissions and no-question mode. Keep unrelated profile material out of prompts. A pending consolidation job must never block a requested lesson.
 
+The [explicit task route](../LIVE.md#lessons-from-saved-tasks) works independently of automatic personal memory. Accept only learner-approved excerpts from a submitted turn and optional completed tutor reply. Keep the two speakers distinct. Bind the checkpoint to the task content and the original exchange. Make it available by qualified reference through `read_memory`. A generic search result or task label alone cannot authorise a send. Preserve a learner's ability to select a task even when it has no attached evidence.
+
+Saving context leaves the agenda unchanged. Activate only the task the learner chose. Check the preview again before a single model request. A local opening must make no model request. With a resolved question, withdraw the question and its feedback and move to an application. A replacement, correction or deletion must supersede any old preview or pending result. The learner's own explanation can survive resolution. Never infer mastery from the act of resolving a question.
+
 For the printing press example, retain the insight that fixed weights can produce different outputs for different inputs. If the discussion supports it, flag the distinction between having earlier context available and recomputing it on every step as a point to revisit. Preserve the actual correction if available. Never invent what the earlier tutor said. A useful opening might be “Yesterday you pictured the model as a printing press. Let's keep the shape fixed and look at which work the model can reuse as it generates the next word.”
 
 ### Inspection and control

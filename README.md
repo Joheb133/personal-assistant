@@ -52,6 +52,10 @@ Need a moment to think? Choose **Audio settings → Pause before sending → Rel
 
 Both clients start with the microphone off. Microphone transcription and speech synthesis run locally. In **Audio settings**, choose a speaking voice and use **Save and test output** to hear it. If Study Along was already installed, reload the extension and refresh the source tab. [Voice setup and measurements](docs/LIVE.md) · [Improvement ideas](docs/IDEAS.md)
 
+### Pick up a lesson tomorrow
+
+Save a task, open **Lessons** in the desktop app and choose the task. **Use last discussion…** lets you keep your own example, an open question and feedback you checked. When you return, review the saved context and choose whether to share it once with your selected model. [How to start and manage a task lesson](docs/LIVE.md#lessons-from-saved-tasks)
+
 ## Watch a video or read together
 
 1. **Once on this PC**, open `chrome://extensions` in Chrome or `edge://extensions` in Edge. Enable **Developer mode**, choose **Load unpacked** and select [the browser folder](browser). Set up the Windows bridge before use. You can leave the desktop app closed.

@@ -4,6 +4,8 @@ Capturing a new idea, problem or project queues an experiment to try. The defaul
 
 When a [Study Along video](STUDY.md#resume-a-lesson) ends with saved topics, a `topics` job can combine related summaries in the same played interval. It uses no model and edits only the completed activity's topic section and metadata. Opening the lesson again invalidates the old job. Forgetting the lesson withdraws pending and running jobs. The summaries are available even if the worker never starts.
 
+An approved [task lesson](LIVE.md#lessons-from-saved-tasks) queues a local `lesson` job. It locates a short passage in the chosen explanation using the example, task and unresolved question. Only the passage boundaries are added to the task. No model is involved. Before the job finishes, the same selection runs on demand. A newer selection or task correction invalidates the old work.
+
 The worker runs separately from T3. It has no automatic startup, paid provider or outbound delivery. It processes suggestions while the machine is awake. It does not record audio or inspect screen content.
 
 ## Running and controlling jobs

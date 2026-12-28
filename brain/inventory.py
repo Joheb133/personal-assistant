@@ -31,7 +31,7 @@ from .service import BrainService
 DESKTOP = ("desktop",)
 STUDY = ("study",)
 RECORD = "ref title kind status revision captured_at"
-READ = RECORD + " path body origin links teaching"
+READ = RECORD + " path body origin links teaching lesson"
 WEEKLY = "action ref title until next_step resume_url"
 EXPERIMENT = "suggestion_id ref title experiment why follow_up minutes sources"
 BRIEFING = "focus due work decisions curiosities weekly experiment suggestions study"
@@ -467,6 +467,20 @@ CONTROLS = (
         cancel="interrupt the reply",
         question=str,
         fields={"answer": str},
+    ),
+    control(
+        "task_lesson",
+        "Start a lesson from a saved task",
+        "Lessons",
+        "one selected task and reviewed discussion excerpts",
+        "optionally save excerpts, activate a topic and send a single reviewed opening",
+        "linked concept and displayed opening",
+        clients=DESKTOP,
+        manual=True,
+        needs=("vault",),
+        approval="select a task, approve any excerpts and opt in separately to sharing",
+        cancel="close the preview or interrupt the opening",
+        fields={"concept": str, "answer": str},
     ),
     control(
         "related_notes",
@@ -1209,7 +1223,7 @@ MCP = (
         MemoryService.read_memory,
         "evidence",
         "one qualified library reference",
-        "Read body, path, metadata and links.",
+        "Read body, path, metadata, links and any approved lesson checkpoint.",
         READ,
         "exact record reference, provenance and revision",
     ),

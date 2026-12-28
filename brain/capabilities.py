@@ -14,6 +14,7 @@ from uuid import uuid4
 from .availability import Availability
 from .intents import intent, review_reply, split_requests
 from .inventory import CAPABILITIES, MEMORY, REVIEWABLE, TEACHING
+from .lesson import task_concept
 from .library import digest
 from .models import now
 from .operations import Capability, Kind, Result, Status
@@ -411,6 +412,10 @@ class Dispatcher:
             if confirmed and name in ("link_project", "revise_memory"):
                 # Only a one-shot confirmation produced by prepare can bind IDs.
                 return self._revise(name, args, stopped)
+            if confirmed and name == "start_learning":
+                if args != {k: self.focus[k] for k in ("ref", "revision")}:
+                    return Result(name, "cancelled", "Choose the note to study again.")
+                args = {}
             if confirmed and name == "capture_memory" and "until" in args:
                 record = self.service.capture_deferred_task(
                     args["body"], args["until"], event_id or uuid4().hex, self.client
@@ -527,9 +532,18 @@ class Dispatcher:
             if record["revision"] != self.focus["revision"]:
                 raise ValueError("The chosen source changed")
             if not confirmed:
-                return self._confirm(name, a, f"Add “{title}” to your study agenda?")
-            concept = "study-" + digest(title.casefold())[:16]
-            data = service.start_learning(record["ref"], concept, title)
+                target = {k: record[k] for k in ("ref", "revision")}
+                return self._confirm(
+                    name, target, f"Add “{title}” to your study agenda?"
+                )
+            concept = (
+                task_concept(record)
+                if record["kind"] == "task"
+                else "study-" + digest(title.casefold())[:16]
+            )
+            data = service.start_learning(
+                record["ref"], concept, title, revision=record["revision"]
+            )
             self.focus = service.read_memory(record["ref"])
             if "concept:" + concept not in self.focus["teaching"]:
                 raise ValueError("Missing linked concept")

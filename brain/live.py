@@ -27,6 +27,7 @@ from .intents import (
     isolated_control,
     review_reply,
 )
+from .lesson import Exchange
 from .live_session import (
     LiveSession,
     LocalChat,
@@ -182,6 +183,7 @@ class Client:
         )
         self.work_window = None
         self.lookup_window = None
+        self.lesson_exchange = self.lesson_panel = None
         self.voice_events = queue.Queue()
         self.voice_epoch = self.recording_epoch = object()
         self.interrupted_at = float("-inf")
@@ -290,6 +292,8 @@ class Client:
             ("Audio settings", self.audio_settings, ink),
         ):
             action(header, label, callback, color).pack(side="right", padx=3)
+        if service:
+            action(header, "Lessons", self.lessons, accent).pack(side="right", padx=3)
         bar = row(0)
         button(bar, "List windows", self.list_windows)
         self.picker = ttk.Combobox(bar, state="readonly")
@@ -1390,6 +1394,8 @@ class Client:
         return True
 
     def discard_proposals(self):
+        if self.lesson_panel:
+            self.lesson_panel.close()
         # A replacement must retire a native preview too, including one the
         # worker has offered but Tk has not displayed yet.
         if self.native and self.native.review:
@@ -1402,6 +1408,8 @@ class Client:
         self.context.question = None
 
     def interrupt(self):
+        if self.lesson_panel:
+            self.lesson_panel.close()
         effects = ""
         if self.native:
             from .desktop_turn import save_status
@@ -1466,6 +1474,7 @@ class Client:
         self.context.toggle_shortcuts()
         self.stop_screen()
         self.session.pause()
+        self.lesson_exchange = None
         self.conversation = Conversation(self.service)
         self.actions.clear()
         self.actions.read_aloud = self.speak.get()
@@ -1705,6 +1714,43 @@ class Client:
     def briefing(self):
         self.manual_action("get_briefing")
 
+    def lessons(self):
+        from .lesson_panel import LessonPanel
+
+        self.interrupt()
+        self.discard_proposals()
+        self.lesson_panel = LessonPanel(self)
+
+    def start_lesson(self, item, share, questions):
+        self.interrupt()
+        self.discard_proposals()
+        turn = self.session.begin()
+        self.control_reply = True
+        self.reply = ""
+        self.start_message("Start lesson · " + item.task)
+        self.status.set("Checking your lesson…")
+        # A played fragment must not become a later model's resume hint.
+        self.speaker.marker = None
+        self.speaker.begin_reply(
+            "Lesson opening", can_play=lambda: not turn.stopped.is_set()
+        )
+        chat = self.text_chat or self.chat
+        questions = questions and self.conversation.allow_prompts
+
+        def opening():
+            if turn.stopped.is_set():
+                return
+            active = item.activate(self.service)
+            if not share or not chat:
+                yield "Added to your study agenda. Local preview only.\n\n"
+            yield from active.teach(
+                self.service, chat, turn.stopped, share=share, questions=questions
+            )
+
+        # A reviewed opening has no general search, proposals or prior history.
+        # Keep the one-use material out of later ordinary discussions too.
+        self.run("Lesson", opening())
+
     def send(self, action="Discuss", spoken=None, *, native=None):
         """Only trusted host code can supply a native issuer for this submission."""
         text = spoken or self.editor.get("1.0", "end").strip()
@@ -1912,6 +1958,7 @@ class Client:
             )
             return
         self.actions.drop_discussion()
+        self.lesson_exchange = None
         if action == "Discuss" and native is not None:
             from .desktop_turn import DesktopTurn
 
@@ -1936,6 +1983,8 @@ class Client:
                 self.status.set(str(exc))
                 return
             if plan.request:
+                if not note.attachment:
+                    self.lesson_exchange = Exchange.from_submission(note)
                 if image and self.cloud:
                     self.frame.current(0)
                 self.playback_status.set("")
@@ -2093,6 +2142,8 @@ class Client:
             self.speaker.feed(part, final, silent=True)
 
     def remember_discussion(self, answer):
+        if self.lesson_exchange:
+            self.lesson_exchange = self.lesson_exchange.answered(answer)
         self.actions.discussion(self.action_text, answer, "Desktop conversation")
         self.session.history.extend(
             [

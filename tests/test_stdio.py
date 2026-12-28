@@ -8,6 +8,7 @@ from mcp.client.stdio import stdio_client
 
 from brain.activity import Activity
 from brain.handoff import Handoff
+from brain.lesson import Exchange
 from brain.memory import MemoryService
 
 
@@ -180,5 +181,35 @@ def test_stdio(tmp_path):
                 {"suggestion_id": weekly["suggestion_id"], "action": "later"},
             )
             assert json.loads(action.content[0].text)["until"]
+
+            # The desktop approves the excerpts. A new T3 lookup has only the
+            # ordinary task reference and cannot see the rest of the exchange.
+            library = MemoryService(tmp_path / "vault", tmp_path / "test.db", {})
+            try:
+                task = library.read_memory(ref)
+                library.edit_lesson(
+                    ref,
+                    task["revision"],
+                    "save",
+                    exchange=Exchange(
+                        "turn",
+                        "2026-03-17T17:00:00Z",
+                        "Like a relay. Whose turn? Private detail.",
+                        "Each player passes the baton.",
+                    ),
+                    reasoning="Like a relay.",
+                    question="Whose turn?",
+                )
+            finally:
+                library.close()
+            await client.call_tool("reindex_memories", {})
+            read = await client.call_tool("read_memory", {"ref": ref})
+            checkpoint = json.loads(read.content[0].text)["lesson"]
+            assert checkpoint["source"] == ref
+            assert checkpoint["learner_explanation"] == "Like a relay."
+            assert checkpoint["open_question"] == "Whose turn?"
+            assert not checkpoint["tutor_feedback"]
+            assert "Private detail" not in repr(read.content)
+            assert "baton" not in repr(read.content)
 
     asyncio.run(run())

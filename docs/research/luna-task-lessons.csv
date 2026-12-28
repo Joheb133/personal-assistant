@@ -1,0 +1,8 @@
+scenario,interface,source_notes,model,queue_at_open,prompt_version,input_tokens,cached_tokens,output_tokens,reasoning_tokens,elapsed_ms,observation
+task_only,replay,10000,gpt-6-luna,none,opening,285,0,89,0,3203,Explained reuse with a short token sequence
+press,replay,10000,gpt-6-luna,prepared,opening,414,0,170,79,3875,Used fixed weights and distinguished cached work from computation for the new token
+catalogue,replay,10000,gpt-6-luna,prepared,opening,410,0,107,0,3375,Used catalogue entries and explained why a new query needs fresh scores
+missing_feedback,desktop,2,gpt-6-luna,pending,opening,378,0,99,0,2625,Addressed the question without attributing an earlier correction
+resolved,desktop,2,gpt-6-luna,pending,resolution_1,367,0,94,0,2453,Repeated the introductory explanation
+resolved,desktop,2,gpt-6-luna,pending,resolution_2,381,0,96,0,2500,Added the memory trade-off after repeating the introduction
+resolved,desktop,2,gpt-6-luna,pending,resolution_3,414,0,60,0,1766,Started with the effect of increasing a prompt from four tokens to six

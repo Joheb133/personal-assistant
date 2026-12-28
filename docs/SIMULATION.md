@@ -24,6 +24,8 @@ For authorised human recordings, supply `--real-voice --fixtures directory` with
 
 ## Optional model trials
 
+Run `.\.venv\Scripts\python.exe -m scripts.lesson_replay` for the [next-day task lesson](LIVE.md#lessons-from-saved-tasks). It approves one reminder, crosses local midnight on a controlled clock, rebuilds the index and checks the actual model input for a task alone, a printing press and a library catalogue. It uses disposable vaults and a simulated answer. Add `--notes 1000` or `--notes 10000` to include conflicting notes. Add `--plan` only for a signed-in comparison. It sends three synthetic openings to the selected ChatGPT model, prints each answer and reports usage. Assess the teaching quality separately from the input checks.
+
 The [five-hour lesson replay](STUDY.md#reproduce-the-checks) runs offline by default. Its separate `--plan` option measures two signed-in answers after a restart and rewind with the transcript archive off.
 
 The [v4 agent pilot](research/pilot.md#reproduction) has its own disposable runner. Run `.\.venv\Scripts\python.exe -m scripts.agent_pilot` for all 25 offline cases. It uses no account or personal vault. The signed-in comparison and virtual speech timing are separate trials. The modes below describe the original simulation launcher.

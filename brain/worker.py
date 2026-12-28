@@ -54,18 +54,20 @@ def enqueue(db_path, ref, revision, *, operation=None, model=None):
         operation = "local" if model else "outline"
     if operation == "local":
         model = model or os.getenv("AI_TEACHER_LOCAL_MODEL", "qwen3:4b")
-    elif operation not in ("outline", "topics") or model:
-        raise ValueError("Choose outline, topics or local. Only local takes a model.")
+    elif operation not in ("outline", "topics", "lesson") or model:
+        raise ValueError(
+            "Choose outline, topics, lesson or local. Only local takes a model."
+        )
     identity = json.dumps([ref, revision, operation, model, 1]).encode()
     key = hashlib.sha256(identity).hexdigest()
     with _queue(db_path) as db:
-        if operation == "topics":
+        if operation in ("topics", "lesson"):
             # A newer checkpoint contains all retained observations for this
             # activity. Superseded jobs must not use the daily allowance.
             db.execute(
-                """DELETE FROM jobs WHERE ref=? AND operation='topics' AND id<>?
+                """DELETE FROM jobs WHERE ref=? AND operation=? AND id<>?
                    AND state<>'running'""",
-                (ref, key),
+                (ref, operation, key),
             )
         db.execute(
             "INSERT OR IGNORE INTO jobs(id,ref,revision,operation,model) VALUES(?,?,?,?,?)",
@@ -78,6 +80,11 @@ def retire_topics(db_path, ref):
     """Withdraw running leases as well as work waiting for idle time."""
     with _queue(db_path) as db:
         db.execute("DELETE FROM jobs WHERE ref=? AND operation='topics'", (ref,))
+
+
+def retire_lesson(db_path, ref):
+    with _queue(db_path) as db:
+        db.execute("DELETE FROM jobs WHERE ref=? AND operation='lesson'", (ref,))
 
 
 def control(db_path, action="status", job_id=None):
@@ -128,7 +135,7 @@ def _claim(db_path, daily_limit):
             return None
         job = db.execute(
             """SELECT * FROM jobs WHERE state='queued' AND ready<=?
-               AND (?=0 OR operation IN ('outline','topics'))
+               AND (?=0 OR operation IN ('outline','topics','lesson'))
                AND NOT EXISTS(SELECT 1 FROM jobs WHERE state='running')
                ORDER BY rowid LIMIT 1""",
             (
@@ -321,6 +328,13 @@ def run_one(service, db_path, *, idle_seconds=600, daily_limit=30):
         _check(db_path, job, idle_seconds)
 
     try:
+        if job["operation"] == "lesson":
+            check()
+            try:
+                written = service.prepare_lesson(job["ref"], job["revision"], check)
+            except KeyError:
+                written = False
+            return _finish(db_path, job, "done" if written else "stale")
         try:
             note = service.read_memory(job["ref"])
         except KeyError:

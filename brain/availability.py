@@ -12,7 +12,7 @@ STEPS = {
     "vault": "open a session with a personal library",
     "focus": "find or save a note first",
     "writable": "find or save a personal note first",
-    "learning": "find or save a personal interest, question or resource first",
+    "learning": "find or save a personal interest, question, resource or task first",
     "offer": "request an experiment first",
     "weekly": "request a briefing with a weekly card first",
     "media_control": "use a Windows desktop session with media controls enabled",
@@ -189,7 +189,7 @@ class Availability:
                 and d.focus["ref"].startswith("personal:")
                 and (
                     key == "writable"
-                    or d.focus["kind"] in ("question", "interest", "resource")
+                    or d.focus["kind"] in ("question", "interest", "resource", "task")
                 )
             )
         if key == "offer":

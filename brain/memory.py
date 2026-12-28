@@ -10,7 +10,7 @@ from typing import Literal
 from urllib.parse import quote
 from uuid import uuid4
 
-from . import retrieval, study_topics, weekly, worker
+from . import lesson, retrieval, study_topics, weekly, worker
 from .library import SCHEMA, Library, digest, inside, write_markdown
 from .models import Id, now
 from .service import BrainService
@@ -542,10 +542,29 @@ class MemoryService(Library):
             )
 
     def read_memory(self, ref: str) -> dict:
-        """Open an exact qualified reference, its provenance and related records."""
+        """Open one record, its provenance, links and any approved task lesson."""
         with self.transaction() as conn:
             row = _row(conn, ref)
+            if row["kind"] == "task" and row["vault"] == "personal":
+                # The filesystem watcher can lag a manual correction or deletion.
+                # Never serve an obsolete lesson while waiting for that notification.
+                path = self.managed_path(ref, Path(row["path"]))
+                if (
+                    not path.is_file()
+                    or digest(path.read_text(encoding="utf-8-sig")) != row["revision"]
+                ):
+                    self.refresh(conn, path)
+                    self.invalidate(conn)
+                    row = _row(conn, ref)
             meta = json.loads(row["meta"])
+            raw = meta.pop("lesson_evidence", None)
+            meta.pop("lesson", None)
+            if (
+                row["vault"] == "personal"
+                and row["kind"] == "task"
+                and (point := lesson.checkpoint(row, raw))
+            ):
+                meta["lesson"] = point
             related = conn.execute(
                 """SELECT ref,title,kind FROM documents WHERE ref IN
                 (SELECT src FROM links WHERE dst=? UNION SELECT dst FROM links WHERE src=?)
@@ -567,6 +586,76 @@ class MemoryService(Library):
                     )
                 ],
             }
+
+    def lesson_tasks(self, query=""):
+        """A local chooser. Never consume a weekly offer or activate a task here."""
+        with self.transaction() as conn:
+            return [
+                dict(row)
+                for row in conn.execute(
+                    """SELECT ref, title, captured_at, status, json_extract(meta,'$.until') AS until_at
+                   FROM documents WHERE vault='personal' AND kind='task' AND status!='archived'
+                   AND (instr(lower(title),lower(?)) OR instr(lower(body),lower(?)))
+                   ORDER BY CASE WHEN status='deferred' AND julianday(json_extract(meta,'$.until'))<=julianday(?)
+                   THEN 0 ELSE 1 END, captured_at DESC, ref LIMIT 50""",
+                    (query, query, now().isoformat()),
+                )
+            ]
+
+    def edit_lesson(self, ref, revision, action, *, exchange=None, **selection):
+        """Only explicit selections from the desktop's submitted exchange."""
+        with self.transaction() as conn:
+            row = _row(conn, ref)
+            if (
+                row["revision"] != revision
+                or row["kind"] != "task"
+                or row["vault"] != "personal"
+                or row["status"] == "archived"
+            ):
+                raise ValueError("The task changed. Select it again.")
+            meta = json.loads(row["meta"])
+            previous = lesson.evidence(row, meta.get("lesson_evidence"))
+            if action == "save" and exchange:
+                meta["lesson_evidence"] = lesson.record(row, exchange, **selection)
+            elif action == "resolve" and previous:
+                meta["lesson_evidence"] = lesson.resolve(previous)
+            elif action == "remove":
+                meta.pop("lesson_evidence", None)
+            else:
+                raise ValueError("Choose an available lesson action.")
+            worker.retire_lesson(self.db_path, ref)
+            result = self._update(conn, row, row["body"], meta)
+            if action != "remove":
+                worker.enqueue(
+                    self.db_path, ref, result["revision"], operation="lesson"
+                )
+            return result
+
+    def prepare_lesson(self, ref, revision, check):
+        """Publish offsets into reviewed evidence only for the same task revision."""
+        with self.transaction() as conn:
+            row = _row(conn, ref)
+            if (
+                row["revision"] != revision
+                or row["kind"] != "task"
+                or row["vault"] != "personal"
+                or row["status"] == "archived"
+            ):
+                return False
+            meta = json.loads(row["meta"])
+            data = lesson.evidence(row, meta.get("lesson_evidence"))
+            if not data:
+                return False
+        # A foreground edit or deletion may finish while this job is working.
+        meta["lesson_evidence"] = lesson.consolidate(row, data)
+        check()
+        with self.transaction() as conn:
+            row = _row(conn, ref)
+            if row["revision"] != revision:
+                return False
+            check()
+            self._update(conn, row, row["body"], meta, preserve_time=True)
+            return True
 
     def recall(
         self,
@@ -631,6 +720,8 @@ class MemoryService(Library):
                 raise ValueError("Revision changed")
             personal = row["vault"] == "personal"
             if action == ("forget" if personal else "exclude"):
+                if personal and row["kind"] == "task":
+                    worker.retire_lesson(self.db_path, ref)
                 if personal and row["kind"] == "activity":
                     worker.retire_topics(self.db_path, ref)
                     for child in conn.execute(
@@ -654,6 +745,9 @@ class MemoryService(Library):
             if action == "correct":
                 if not body or not body.strip():
                     raise ValueError("Provide corrected text")
+                if row["kind"] == "task":
+                    worker.retire_lesson(self.db_path, ref)
+                    meta.pop("lesson_evidence", None)
                 content = body
                 meta["title"] = title or body.strip().splitlines()[0][:100]
                 meta["corrected_at"] = now().isoformat()
@@ -684,34 +778,59 @@ class MemoryService(Library):
             worker.enqueue(self.db_path, ref, result["revision"])
         return result
 
-    def start_learning(self, ref: str, concept_id: Id, title: str) -> dict:
+    def start_learning(
+        self, ref: str, concept_id: Id, title: str, revision: str | None = None
+    ) -> dict:
         """On an explicit choice to study, activate a teaching concept without grading it."""
         with self.transaction() as conn:
             row = _row(conn, ref)
+            if revision and row["revision"] != revision:
+                raise ValueError("The selected source changed. Review it again.")
             if row["vault"] != "personal" or row["kind"] not in (
                 "activity",
                 "interest",
                 "resource",
                 "question",
+                "task",
             ):
                 raise ValueError(
-                    "Choose a saved personal interest, question or resource"
+                    "Choose a saved personal interest, question, resource or task"
                 )
+            task = row["kind"] == "task"
+            if task and row["status"] == "archived":
+                raise ValueError("Restore the task before studying it.")
+            if task:
+                path = self.managed_path(ref, Path(row["path"]))
+                if digest(path.read_text(encoding="utf-8-sig")) != row["revision"]:
+                    raise ValueError("The chosen task changed. Select it again.")
             teacher = BrainService(self.root, self.db_path)
             try:
                 existing = teacher.read_note(concept_id)
             except ValueError:
                 existing = None
+            meta = json.loads(row["meta"])
+            link = "concept:" + concept_id
+            if (
+                existing
+                and task
+                and link in meta["links"]
+                and existing["frontmatter"]["relevance"] == "active"
+            ):
+                return {"memory": _result(row), "concept": existing["frontmatter"]}
             if existing:
                 title = existing["frontmatter"]["title"]
             concept = teacher.upsert_concept(concept_id, title, relevance="active")
-            meta = json.loads(row["meta"])
-            meta["status"] = "studying"
-            meta["links"] = sorted(set(meta["links"]) | {"concept:" + concept_id})
-            return {
-                "memory": self._update(conn, row, row["body"], meta),
-                "concept": concept,
-            }
+            if not task:
+                meta["status"] = "studying"
+            meta["links"] = sorted(set(meta["links"]) | {link})
+            saved = self._update(conn, row, row["body"], meta)
+            if (
+                task
+                and (data := lesson.evidence(row, meta.get("lesson_evidence")))
+                and "span" not in data
+            ):
+                worker.enqueue(self.db_path, ref, saved["revision"], operation="lesson")
+            return {"memory": saved, "concept": concept}
 
     def record_feedback(
         self,

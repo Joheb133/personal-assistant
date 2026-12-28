@@ -10,7 +10,7 @@ The next milestone is a lesson someone can finish and pick up again. Start with 
 
 1. Keep earlier article versions out of the current explanation ([#3](https://github.com/Joheb133/personal-assistant/issues/3)).
 2. Connect explicit practice to the learner's gaps and review history ([#24](https://github.com/Joheb133/personal-assistant/issues/24)). A retry or restart must never count one attempt twice. Watching, skipping and replaying carry no grade.
-3. Test whether a learner can continue across sessions with grounded topic summaries ([#25](https://github.com/Joheb133/personal-assistant/issues/25)) and eventually their own analogy and unresolved question ([#9](https://github.com/Joheb133/personal-assistant/issues/9)).
+3. Test whether a learner can continue across sessions with grounded topic summaries ([#25](https://github.com/Joheb133/personal-assistant/issues/25)) and their own analogy and unresolved question ([#9](https://github.com/Joheb133/personal-assistant/issues/9)). The [task lesson](LIVE.md#lessons-from-saved-tasks) uses explicit selection. Keep automatic retention off until inspection, correction and forgetting work across sessions.
 
 Keep general OS access and app integrations on hold. Existing T3 tools can handle occasional computer tasks separately. The assistant experiments below can wait while the teaching workflow is being proven.
 
