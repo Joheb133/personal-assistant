@@ -87,7 +87,7 @@ Side questions can use recent discussion, the current question and progress thro
 
 Answer an action preview directly using **Send**, Enter or voice. Wait until the preview appears before speaking. A spoken decision, including a player choice, applies only to the prompt visible when you started speaking. Editing a lookup topic or replacing the preview requires a fresh decision. If the editor contains an earlier dictation, clear it before dictating a confirmation. Adding more words cannot approve an earlier draft.
 
-The microphone keeps a short lead-in to catch soft speech. Background noise close to a preview can make the start of a reply uncertain. If a confirmation is refused, ask for a fresh preview and pause briefly before answering, or type the decision.
+The microphone keeps a short lead-in to catch soft speech. Background noise close to a preview can make the start of a reply uncertain. If audio drops out during a reply, the assistant discards that recording, including any early transcript. If a confirmation is refused, ask for a fresh preview and pause briefly before answering, or type the decision.
 
 Starting a side question, background task or lookup retires the preview, even if the task cannot start. A standalone “Yes”, “No” or “Cancel” in a task or search field stays local.
 

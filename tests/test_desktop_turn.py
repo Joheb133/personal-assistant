@@ -632,6 +632,22 @@ def test_player_draft_stays_local_after_native_replacement(
     )
 
 
+def test_damaged_recording_interrupts_trial_without_forwarding(
+    ui, interrupted_confirmation
+):
+    fixture = native_preview(ui)
+    old = ui.native
+    ui.mode.current(2)
+    events = interrupted_confirmation(ui.listener)
+    ui.tick()
+    assert "empty" in events and "voice" not in events
+    assert old.turn.stopped.is_set() and not ui.current_review()
+    assert not ui.native and not ui.native_onset and not ui.dictated
+    assert not ui.chat.sent and not fixture.invoked
+    assert len(fixture.sent) == ui.chat.budget.requests == 1
+    assert ui.mode.current() == 2 and not ui.listener.stop.is_set()
+
+
 def test_buffered_player_choice_does_not_cross_a_native_preview(ui):
     ui.actions.players = PlayerChoice(time.monotonic() + 30, "pause", ("Second",))
     ui.display_review()

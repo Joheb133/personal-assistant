@@ -885,7 +885,9 @@ class MicBuffer:
             and 0 < adc <= current < math.inf
         ):
             age = max(age, current - adc)
-        lost = getattr(status, "input_overflow", False)
+        lost = getattr(status, "input_overflow", False) or getattr(
+            status, "input_underflow", False
+        )
         block = _CapturedBlock(data, _UNKNOWN_START if lost else received - age)
         block.sequence = self._written
         self._written += 1
@@ -937,9 +939,11 @@ def input_blocks(mic, channels, stop, send, channel="Auto"):
         if overflow:
             lost = True
             continue
+        at = _UNKNOWN_START if lost else _CapturedBlock(block).captured_at
+        # Always deliver the gap marker, even when the first block after
+        # an overrun is the silence that ends the current utterance.
         if lost and not any(block):
             lost = False
-        at = _UNKNOWN_START if lost else _CapturedBlock(block).captured_at
         samples = np.frombuffer(block, dtype=np.int16).reshape(-1, channels)
         # A mono microphone may be plugged into either socket of a USB interface.
         levels = np.abs(samples.astype(np.int32)).max(axis=0)
@@ -1108,6 +1112,7 @@ class Listener:
         armed = not wake
         following = False
         confirmed = False
+        damaged = False
         raw = []
         # Wake scores span several 80 ms predictions. Keep three seconds of
         # timing to cover the detector's window without retaining more audio.
@@ -1121,7 +1126,7 @@ class Listener:
             block = _CapturedBlock(block)
             if mode == "conversation" and self.rearm.is_set():
                 self.rearm.clear()
-                armed = following = confirmed = False
+                armed = following = confirmed = damaged = False
                 pending = None
                 raw.clear()
                 wake_times.clear()
@@ -1146,10 +1151,20 @@ class Listener:
                 confirmed = False
                 ticks = 0
                 gate = Endpoint(self.pause)
-                self._onset(send, _start_at(wake_times))
+                wake_at = _start_at(wake_times)
+                damaged = wake_at == _UNKNOWN_START
+                self._onset(send, wake_at)
                 wake_times.clear()
                 continue
             ticks = 0 if following and self.playing.is_set() else ticks + 1
+            # A missing correction can turn a refusal into an approval.
+            # After wake, the utterance already started even if VAD has yet
+            # to find the first word. Ignore any earlier speculative answer.
+            if block.captured_at == _UNKNOWN_START and (
+                gate.frames or (wake and not following)
+            ):
+                damaged = True
+                pending = gate.adapted = None
             if (
                 self.pause != "Quick"
                 and gate.adapted is None
@@ -1159,6 +1174,8 @@ class Listener:
             ):
                 gate.adapted = _pause_blocks(self.pause, pending.result())
             event = gate.push(block)
+            if event == "onset" and gate.onset_at == _UNKNOWN_START:
+                damaged = True
             if mode != "once" and not confirmed:
                 # WebRTC often flags a knock or exhale. Check the candidate
                 # before cancelling a reply, preloading or starting a decode.
@@ -1171,6 +1188,8 @@ class Listener:
                             self._onset(send, gate.onset_at)
                 if isinstance(event, bytes) and not confirmed:
                     gate = Endpoint(self.pause)
+                    if not wake or following:
+                        damaged = False
                     continue
                 if gate.frames and not confirmed:
                     continue
@@ -1178,7 +1197,7 @@ class Listener:
             # the full endpoint, and invalidate the guess if speech resumes.
             if gate.frames and gate.quiet == 0:
                 pending = None
-            if gate.quiet == 9 and not self.decode_lock.locked():
+            if gate.quiet == 9 and not damaged and not self.decode_lock.locked():
                 pending = Future()
                 Thread(
                     target=self._decode,
@@ -1192,10 +1211,12 @@ class Listener:
                 send("decoding")
                 if stop.is_set():
                     return
-                if pending is None:
-                    pending = Future()
-                    self._decode(pending, event, stop)
-                words = pending.result()
+                words = ""
+                if not damaged:
+                    if pending is None:
+                        pending = Future()
+                        self._decode(pending, event, stop)
+                    words = pending.result()
                 pending = None
                 if stop.is_set():
                     return
@@ -1205,7 +1226,12 @@ class Listener:
                 if words:
                     send("voice", words)
                 elif mode == "once":
-                    send("failed", "No speech recognised. Try again.")
+                    send(
+                        "failed",
+                        "Audio interrupted. Please dictate again."
+                        if damaged
+                        else "No speech recognised. Try again.",
+                    )
                 else:
                     send("empty")
                 if mode == "once":
@@ -1214,7 +1240,7 @@ class Listener:
                 # neither close the window nor extend its timeout.
                 following = mode == "conversation" and (following or bool(words))
                 armed = not wake or following
-                confirmed = False
+                confirmed = damaged = False
                 if words:
                     ticks = 0
                 gate = Endpoint(self.pause)
