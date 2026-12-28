@@ -143,7 +143,35 @@ The desktop starts in **Saved tasks only**. To try the local pilot, open **Lesso
 
 Both excerpt paths accept submitted keyboard text, deliberately submitted dictation or speech confirmed through **Review speech**. Hands-free submissions without review, frames and discussions with related notes are ineligible. A quotation or recognised source attribution can disqualify the whole passage, even if you highlight just a few words. Restate your own reasoning in a fresh discussion. The app cannot detect every paraphrase or identify the speaker of recorded audio.
 
-**Private · no excerpts** blocks both paths for new discussions. Switching into or out of this mode asks to clear the session, including drafts and microphone activity. **Pause all** clears the current exchange, turns off new task reviews and keeps an active private setting until you leave it or close the client. Private mode still permits deliberate note saves, opening existing lessons and ordinary provider requests. It does not change settings in T3 or Study Along.
+**Private · no excerpts** blocks both paths for new discussions. The **Lessons** selector asks before clearing the session, including drafts and microphone activity. **Pause all** clears the current exchange, turns off new task reviews and keeps an active private setting until you leave it or close the client. Private mode still permits deliberate note saves, opening existing lessons and ordinary provider requests. It does not change settings in T3 or Study Along.
+
+### Inspect, correct or forget a memory
+
+Type **Memory status** in the desktop chat to see the current session mode and the vault’s discussion setting. These commands run locally. Automatic capture stays off.
+
+| Say or type | What happens |
+| --- | --- |
+| “Pause memory” | Blocks new discussion excerpts for this vault across restarts. It also disables **Discuss with related notes**. |
+| “Resume memory” | Allows deliberate selection again. New task reviews stay off until you choose them. |
+| “Start a private session” | Blocks new discussion excerpts and related note lookup in this desktop session only. |
+| “End private session” | Starts a fresh standard session. A vault pause still applies. |
+| “What have I been interested in lately?” or “What did we leave unresolved?” | Shows recent saved interests or questions, including open questions on tasks. The first result is selected. |
+| “What do you remember about caching?” or “What changed in my understanding of caching?” | Looks for that wording in saved material. Shows up to five dated matches. A corrected explanation alone cannot prove progress. |
+| “Why do you think that?” | Shows the selected record, the approved passages and their speakers, or the sources behind an assistant interpretation. |
+
+Changing either setting clears the current chat, drafts, pending actions and microphone session. Type or review speech to resume memory, end a private session or submit a correction to an explanation. You can still deliberately save a note, open an earlier lesson and send a request to the configured model. Private mode does not turn off that model or change other apps’ permissions.
+
+Choose the task under **Lessons** or find a note in chat. Check the title and short identifier in the confirmation. Say **yes** within one minute to approve that exact change or **cancel** to keep the record. A different selection or an edit invalidates the approval.
+
+| Request | Scope |
+| --- | --- |
+| “Forget tutor feedback” | Keeps the explanation and open question. |
+| “Forget my open question” | Removes that question and its feedback. It makes no claim that you resolved it. |
+| “Correct my explanation to Only fresh pages can be reused.” | Saves the new statement as your correction and clears the previous question and feedback. |
+| “Forget lesson context” | Removes all three excerpts. The task and reminder remain. |
+| “Forget that note” | Deletes the selected managed note and its attached evidence. For an imported read-only note, excludes it locally and leaves the original in place. |
+
+Corrections and withdrawals remove dependent local summaries and invalidate pending work. The app clears old chat context and playback before another discussion. Independent notes and formal reviews remain. These controls cannot retract messages already sent, erase backups or change another app’s copy of an earlier answer.
 
 ## Conversation settings
 

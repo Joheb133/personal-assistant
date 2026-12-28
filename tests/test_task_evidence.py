@@ -481,3 +481,69 @@ def test_evidence_comparison_replays_identical_titles_without_network(
     assert {r["case"] for r in results} == {
         "1-scale-" + state for state in simulation.STATES
     }
+
+
+def send_local(client, text):
+    client.editor.delete("1.0", "end")
+    client.editor.insert("1.0", text)
+    client.submit_text()
+    wait(client)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows desktop")
+def test_conversation_controls_clear_discussion_and_disable_implicit_lookup(ui, lib):
+    client, calls = ui
+    mode(client, "pilot")
+    submit(client)
+    wait(client)
+    assert client.lesson_exchange and client.session.history
+    send_local(client, "Pause memory")
+    assert client.memory_paused and lib.memory_state()[0]
+    assert not client.session.history and not client.lesson_exchange
+    assert "Paused" in client.lesson_button.cget("text")
+    send_local(client, "Memory status")
+    assert "Automatic capture is off" in client.reply and len(calls) == 1
+    with patch.object(lib, "recall", side_effect=AssertionError):
+        client.add_memories.set(True)
+        send_local(client, "Teach me about tides")
+        assert not client.lesson_exchange and not client.actions.outcome
+        send_local(client, "Start a private session")
+        send_local(client, "Resume memory")
+        assert client.lesson_mode == "private" and not client.memory_paused
+        client.add_memories.set(True)
+        send_local(client, "Explain privatecanary")
+        assert not client.lesson_exchange and not client.actions.outcome
+        send_local(client, "End private session")
+        assert client.lesson_mode == "manual" and not client.session.history
+        send_local(client, "Help me understand waves")
+        assert not calls[-1][1] and "privatecanary" not in str(calls[-1])
+    assert len(calls) == 4 and not lib.lesson_tasks()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows desktop")
+@pytest.mark.parametrize("how", ["local", "other", "disk"])
+def test_no_stale_echo_or_playback_after_note_withdrawal(ui, lib, how):
+    client, calls = ui
+    note = lib.capture_memory("Windmills are powered by periwinklecanary")
+    client.add_memories.set(True)
+    send_local(client, "What powers windmills?")
+    assert "periwinklecanary" in calls[-1][0]
+    assert REPLY in str(client.session.history)
+    client.add_memories.set(False)
+    if how == "local":
+        send_local(client, "Find my notes about windmills")
+        send_local(client, "Forget that note")
+        assert client.actions.pending
+        send_local(client, "yes")
+        assert not client.session.history and not client.actions.focus
+    elif how == "other":
+        second = MemoryService(lib.root, lib.db_path, {})
+        second.revise_memory(note["ref"], "correct", "Windmills use wind.")
+        second.close()
+    else:
+        path = Path(lib.read_memory(note["ref"])["path"])
+        path.write_text(path.read_text().replace("periwinklecanary", "wind"))
+    send_local(client, "Teach me a new subject")
+    assert len(calls) == 2
+    assert not calls[-1][1] and "periwinklecanary" not in str(calls[-1])
+    assert REPLY not in str(calls[-1])

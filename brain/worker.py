@@ -39,6 +39,7 @@ def _queue(db_path):
     db = sqlite3.connect(base.with_name(base.name + ".jobs.sqlite"), timeout=15)
     db.row_factory = sqlite3.Row
     try:
+        db.execute("PRAGMA secure_delete=ON")
         db.executescript(_SCHEMA)
         with db:
             db.execute("BEGIN IMMEDIATE")
@@ -76,15 +77,26 @@ def enqueue(db_path, ref, revision, *, operation=None, model=None):
     return key
 
 
-def retire_topics(db_path, ref):
-    """Withdraw running leases as well as work waiting for idle time."""
+def retire_source(db_path, ref):
+    """Revoke running leases too. No source-specific history survives a withdrawal."""
     with _queue(db_path) as db:
-        db.execute("DELETE FROM jobs WHERE ref=? AND operation='topics'", (ref,))
+        db.execute("DELETE FROM jobs WHERE ref=?", (ref,))
 
 
-def retire_lesson(db_path, ref):
+def reconcile(db_path, catalog):
+    """Recheck queued work after a filesystem import, including a cold rebuild."""
+    base = Path(db_path)
+    if not base.with_name(base.name + ".jobs.sqlite").exists():
+        return
     with _queue(db_path) as db:
-        db.execute("DELETE FROM jobs WHERE ref=? AND operation='lesson'", (ref,))
+        for job in db.execute(
+            "SELECT id,ref,revision FROM jobs WHERE state IN ('queued','running')"
+        ).fetchall():
+            row = catalog.execute(
+                "SELECT revision FROM documents WHERE ref=?", (job["ref"],)
+            ).fetchone()
+            if not row or row[0] != job["revision"]:
+                db.execute("DELETE FROM jobs WHERE id=?", (job["id"],))
 
 
 def control(db_path, action="status", job_id=None):

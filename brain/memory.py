@@ -498,6 +498,7 @@ class MemoryService(Library):
         task = {"ref": ref, "title": body[:100], "body": body}
         approved = lesson.record(task, exchange, **selection)
         with self.transaction() as conn:
+            self._check_observation(task, approved)
             result = self._create(
                 conn,
                 body,
@@ -558,6 +559,7 @@ class MemoryService(Library):
         if kind in {"suggestion", "summary", "inference"} and not evidence:
             raise ValueError("Derived memories need evidence")
         with self.transaction() as conn:
+            self.verify_sources(conn, evidence or ())
             revisions = {ref: _row(conn, ref)["revision"] for ref in evidence or []}
             result = self._create(
                 conn,
@@ -573,15 +575,13 @@ class MemoryService(Library):
                 event_date=event_date,
                 domains=domains,
             )
-        if kind in {"idea", "project", "problem"} and not revisions:
-            worker.enqueue(self.db_path, result["ref"], result["revision"])
+            if kind in {"idea", "project", "problem"} and not revisions:
+                worker.enqueue(self.db_path, result["ref"], result["revision"])
         return result
 
     def publish_suggestion(self, ref, revision, body, key):
         with self.transaction() as conn:
-            row = _row(conn, ref)
-            self.refresh(conn, Path(row["path"]))
-            self.invalidate(conn)
+            self.verify_sources(conn, [ref])
             row = _row(conn, ref)
             if revision != row["revision"]:
                 raise ValueError("Stale source")
@@ -599,48 +599,50 @@ class MemoryService(Library):
     def read_memory(self, ref: str) -> dict:
         """Open one record, its provenance, links and any approved task lesson."""
         with self.transaction() as conn:
-            row = _row(conn, ref)
-            if row["kind"] == "task" and row["vault"] == "personal":
-                # The filesystem watcher can lag a manual correction or deletion.
-                # Never serve an obsolete lesson while waiting for that notification.
-                path = self.managed_path(ref, Path(row["path"]))
-                if (
-                    not path.is_file()
-                    or digest(path.read_text(encoding="utf-8-sig")) != row["revision"]
-                ):
-                    self.refresh(conn, path)
-                    self.invalidate(conn)
-                    row = _row(conn, ref)
-            meta = json.loads(row["meta"])
-            raw = meta.pop("lesson_evidence", None)
-            meta.pop("lesson", None)
-            if (
-                row["vault"] == "personal"
-                and row["kind"] == "task"
-                and (point := lesson.checkpoint(row, raw))
-            ):
-                meta["lesson"] = point
-            related = conn.execute(
-                """SELECT ref,title,kind FROM documents WHERE ref IN
-                (SELECT src FROM links WHERE dst=? UNION SELECT dst FROM links WHERE src=?)
-                ORDER BY ref LIMIT 50""",
-                (ref, ref),
-            )
-            return {
-                **meta,
-                **_result(row),
-                "path": row["path"],
-                "body": row["body"],
-                "origin": meta.get("origin", "legacy"),
-                "links": [dict(r) for r in related],
-                "teaching": [
-                    r[0]
-                    for r in conn.execute(
-                        "SELECT dst FROM links WHERE src=? AND dst LIKE 'concept:%'",
-                        (ref,),
-                    )
-                ],
-            }
+            # Commit any invalidations even when the requested record itself
+            # disappeared. Raising inside the transaction would undo the purge.
+            for _ in range(2):
+                related = conn.execute(
+                    """SELECT ref,title,kind FROM documents WHERE ref IN
+                    (SELECT src FROM links WHERE dst=? UNION SELECT dst FROM links WHERE src=?)
+                    ORDER BY ref LIMIT 50""",
+                    (ref, ref),
+                ).fetchall()
+                if not self.verify_sources(conn, [ref, *(r["ref"] for r in related)]):
+                    break
+            else:
+                raise ValueError("The sources changed. Read the note again.")
+            row = conn.execute("SELECT * FROM documents WHERE ref=?", (ref,)).fetchone()
+            if row:
+                return self._record(conn, row, related)
+        raise KeyError("Unknown or excluded memory")
+
+    @staticmethod
+    def _record(conn, row, related):
+        meta = json.loads(row["meta"])
+        raw = meta.pop("lesson_evidence", None)
+        meta.pop("lesson", None)
+        if (
+            row["vault"] == "personal"
+            and row["kind"] == "task"
+            and (point := lesson.checkpoint(row, raw))
+        ):
+            meta["lesson"] = point
+        return {
+            **meta,
+            **_result(row),
+            "path": row["path"],
+            "body": row["body"],
+            "origin": meta.get("origin", "legacy"),
+            "links": [dict(r) for r in related],
+            "teaching": [
+                r[0]
+                for r in conn.execute(
+                    "SELECT dst FROM links WHERE src=? AND dst LIKE 'concept:%'",
+                    (row["ref"],),
+                )
+            ],
+        }
 
     def lesson_tasks(self, query=""):
         """A local chooser. Never consume a weekly offer or activate a task here."""
@@ -657,9 +659,50 @@ class MemoryService(Library):
                 )
             ]
 
+    def context_current(self, revisions):
+        """Revalidate only the sources of a retained discussion, including dependencies."""
+        if not revisions:
+            return True
+        with self.transaction() as conn:
+            self.verify_sources(conn, revisions)
+            return all(
+                conn.execute(
+                    "SELECT 1 FROM documents WHERE ref=? AND revision=?",
+                    (ref, revision),
+                ).fetchone()
+                for ref, revision in revisions.items()
+            )
+
+    def pause_observations(self, paused):
+        """Persistent opt-out for this vault. Existing notes and study grades stay."""
+        with self.transaction():
+            self.prefs["observations_paused"] = paused
+            self.withdraw_context()
+
+    def _check_observation(self, row, raw):
+        if self.prefs.get("observations_paused"):
+            raise ValueError("Discussion memory is paused.")
+        data = lesson.evidence(row, raw)
+        if (
+            not data
+            or lesson.revision(data) in self.prefs.get("withdrawn", [])
+            or digest(row["ref"] + ":" + data["turn"])
+            in self.prefs.get("retired_turns", [])
+        ):
+            raise ValueError(
+                "This selection has been withdrawn. Submit a new explanation."
+            )
+
+    def _withdraw_observation(self, row, data):
+        if data:
+            self.retire_evidence(row["ref"], data)
+        worker.retire_source(self.db_path, row["ref"])
+        self.withdraw_context(row["ref"])
+
     def edit_lesson(self, ref, revision, action, *, exchange=None, **selection):
         """Only explicit selections from the desktop's submitted exchange."""
         with self.transaction() as conn:
+            self.verify_sources(conn, [ref])
             row = _row(conn, ref)
             if (
                 row["revision"] != revision
@@ -670,15 +713,40 @@ class MemoryService(Library):
                 raise ValueError("The task changed. Select it again.")
             meta = json.loads(row["meta"])
             previous = lesson.evidence(row, meta.get("lesson_evidence"))
-            if action == "save" and exchange:
-                meta["lesson_evidence"] = lesson.record(row, exchange, **selection)
-            elif action == "resolve" and previous:
-                meta["lesson_evidence"] = lesson.resolve(previous)
+            if action in ("save", "correct") and exchange:
+                if action == "correct" and not previous:
+                    raise ValueError("No previous explanation to correct.")
+                raw = lesson.record(
+                    row, exchange, corrected=action == "correct", **selection
+                )
+                self._check_observation(row, raw)
+                if previous and lesson.revision(previous) == lesson.revision(
+                    lesson.evidence(row, raw)
+                ):
+                    return _result(row)
+                meta["lesson_evidence"] = raw
+            elif (
+                action in ("resolve", "forget_question", "forget_feedback") and previous
+            ):
+                if action == "resolve" and previous.get("resolved"):
+                    return _result(row)
+                if action == "forget_question" and not previous["excerpts"].get(
+                    "question"
+                ):
+                    raise ValueError("There is no saved question.")
+                if action == "forget_feedback" and not previous["excerpts"].get(
+                    "feedback"
+                ):
+                    raise ValueError("There is no saved feedback.")
+                meta["lesson_evidence"] = lesson.withdraw(previous.copy(), action)
             elif action == "remove":
                 meta.pop("lesson_evidence", None)
             else:
                 raise ValueError("Choose an available lesson action.")
-            worker.retire_lesson(self.db_path, ref)
+            if digest(Path(row["path"]).read_text(encoding="utf-8-sig")) != revision:
+                raise ValueError("The task changed. Select it again.")
+            if previous:
+                self._withdraw_observation(row, previous)
             result = self._update(conn, row, row["body"], meta)
             if action != "remove":
                 worker.enqueue(
@@ -689,6 +757,7 @@ class MemoryService(Library):
     def prepare_lesson(self, ref, revision, check):
         """Publish offsets into reviewed evidence only for the same task revision."""
         with self.transaction() as conn:
+            self.verify_sources(conn, [ref])
             row = _row(conn, ref)
             if (
                 row["revision"] != revision
@@ -725,34 +794,43 @@ class MemoryService(Library):
     ) -> dict:
         """Search meaning, text and links. Empty query browses recent notes. Dates use ISO 8601."""
         with self.transaction() as conn:
-            response = retrieval.search(
-                conn,
-                query,
-                limit=max(1, min(30, limit)),
-                kind=kind,
-                vault=vault,
-                offset=max(0, offset),
-                since=since,
-                until=until,
-                status=status,
-            )
+            for _ in range(2):
+                response = retrieval.search(
+                    conn,
+                    query,
+                    limit=max(1, min(30, limit)),
+                    kind=kind,
+                    vault=vault,
+                    offset=max(0, offset),
+                    since=since,
+                    until=until,
+                    status=status,
+                )
+                if not self.verify_sources(
+                    conn, (h["ref"] for h in response["results"])
+                ):
+                    break
+            else:
+                raise ValueError("The sources changed. Search again.")
             response.setdefault("warnings", []).extend(self.warnings)
             for hit in response["results"]:
-                meta = json.loads(_row(conn, hit["ref"])["meta"])
+                row = _row(conn, hit["ref"])
+                hit["revision"] = row["revision"]
+                meta = json.loads(row["meta"])
                 hit["origin"] = meta.get("origin", "legacy")
                 if meta.get("motivation"):
                     hit["motivation"] = str(meta["motivation"])[:300]
             return response
 
-    def _update(self, conn, row, body, meta, *, correcting=False, preserve_time=False):
+    def _update(self, conn, row, body, meta, *, preserve_time=False):
         path = self.managed_path(row["ref"], Path(row["path"]))
         if digest(path.read_text(encoding="utf-8-sig")) != row["revision"]:
             raise ValueError("Source changed on disk, refresh before editing")
         if not preserve_time:  # Idle compaction is not a new visit.
             meta["updated"] = now().isoformat()
         write_markdown(path, meta, body)
-        self.refresh(conn, path)
-        self.invalidate(conn, erase=correcting)
+        self.refresh(conn, path, external=False)
+        self.invalidate(conn)
         return _result(_row(conn, row["ref"]))
 
     def revise_memory(
@@ -770,26 +848,21 @@ class MemoryService(Library):
         """Edit a managed record or exclude a legacy reference. Forget deletes the managed note.
         A correction replaces its text. Supply revision for optimistic concurrency."""
         with self.transaction() as conn:
+            self.verify_sources(conn, [ref])
             row = _row(conn, ref)
             if revision and row["revision"] != revision:
                 raise ValueError("Revision changed")
             personal = row["vault"] == "personal"
             if action == ("forget" if personal else "exclude"):
-                if personal and row["kind"] == "task":
-                    worker.retire_lesson(self.db_path, ref)
                 if personal and row["kind"] == "activity":
-                    worker.retire_topics(self.db_path, ref)
                     for child in conn.execute(
                         """SELECT ref FROM documents WHERE kind='transcript'
                         AND vault='personal' AND json_extract(meta,'$.activity_parent')=?""",
                         (ref,),
                     ).fetchall():
                         self.drop(conn, child["ref"], erase=True)
-                self.drop(conn, ref, erase=personal)
-                weekly.forget(self.prefs, ref)
-                self.prefs["excluded"].append(digest(ref))
-                self.save_preferences(self.prefs)
-                self.invalidate(conn, erase=True)
+                self.drop(conn, ref, erase=True)
+                self.invalidate(conn)
                 return {"removed": True, "original_retained": not personal}
             if not personal or action in ("forget", "exclude"):
                 raise ValueError(
@@ -800,9 +873,13 @@ class MemoryService(Library):
             if action == "correct":
                 if not body or not body.strip():
                     raise ValueError("Provide corrected text")
-                if row["kind"] == "task":
-                    worker.retire_lesson(self.db_path, ref)
-                    meta.pop("lesson_evidence", None)
+                if row["kind"] in ("activity", "transcript"):
+                    raise ValueError(
+                        "Use the activity controls to change shared material."
+                    )
+                self._withdraw_observation(
+                    row, lesson.evidence(row, meta.pop("lesson_evidence", None))
+                )
                 content = body
                 meta["title"] = title or body.strip().splitlines()[0][:100]
                 meta["corrected_at"] = now().isoformat()
@@ -822,15 +899,13 @@ class MemoryService(Library):
                     if date.tzinfo is None:
                         raise ValueError("Deferral requires a timezone-aware date")
                     meta["until"] = date.astimezone(UTC).isoformat()
-            result = self._update(
-                conn, row, content, meta, correcting=action == "correct"
-            )
-        if action in ("resume", "correct") and result["kind"] in {
-            "idea",
-            "project",
-            "problem",
-        }:
-            worker.enqueue(self.db_path, ref, result["revision"])
+            result = self._update(conn, row, content, meta)
+            if action in ("resume", "correct") and result["kind"] in {
+                "idea",
+                "project",
+                "problem",
+            }:
+                worker.enqueue(self.db_path, ref, result["revision"])
         return result
 
     def start_learning(
@@ -932,6 +1007,8 @@ class MemoryService(Library):
                     )
                 ]
                 candidates = list(dict.fromkeys(direct + candidates))
+            if self.verify_sources(conn, candidates):
+                return []
             out = []
             for other in candidates:
                 if other == ref:

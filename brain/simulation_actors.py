@@ -263,6 +263,7 @@ def controls(service, report, options):
         user.choose("Find my notes about ", "What was my idea about ") + subject,
         "recall",
     )
+    user.say("Memory status", "memory_control")
     read = user.say("Read that note", "read_memory")
     require(report, "original wording recovered", read.text == subject)
     user.say(

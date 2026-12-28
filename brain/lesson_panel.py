@@ -143,6 +143,9 @@ class LessonPanel:
                 options,
                 text=label,
                 variable=self.mode,
+                state="disabled"
+                if value == "pilot" and client.memory_paused
+                else "normal",
                 value=value,
                 command=self.change_mode,
             ).pack(side="left", padx=5)
@@ -204,6 +207,10 @@ class LessonPanel:
             self.message.set(
                 "Review tomorrow’s task above to save it with selected words from this discussion."
             )
+        elif self.client.memory_paused:
+            self.message.set(
+                "Discussion memory paused for this vault. Say “resume memory” to allow selection."
+            )
         elif self.client.lesson_mode == "private":
             self.message.set(
                 "Private session. You can open saved lessons. New discussions cannot be attached."
@@ -248,6 +255,7 @@ class LessonPanel:
         try:
             note = self.service.read_memory(self.tasks[index]["ref"])
             self.show(Lesson.from_note(note))
+            self.client.actions.focus = note
             if self.client.lesson_mode != "private":
                 self.message.set(
                     "" if self.exchange else "Discuss your example to add it to a task."
@@ -370,7 +378,7 @@ class LessonPanel:
             )
             if not messagebox.askyesno(
                 "Update this task",
-                f"Remove {scope} from this task? Your task and reviews will stay.",
+                f"Remove {scope} from this task and retire dependent summaries and queued work? Your task, reminder and reviews will stay.",
                 parent=self.window,
             ):
                 return
@@ -396,6 +404,11 @@ class LessonPanel:
                 {"exchange": self.exchange, **self.selected} if action == "save" else {}
             )
             self.service.edit_lesson(item.ref, item.revision, action, **kwargs)
+            if self.client.sync_memory():
+                self.client.status.set(
+                    "Lesson updated. Cleared the old session context."
+                )
+                return
             if action == "save":
                 self.back()
             self.select()

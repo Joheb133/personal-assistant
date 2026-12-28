@@ -997,7 +997,8 @@ def test_changed_during_open_stops_before_reading_any_bytes(
 
 
 @pytest.mark.parametrize(
-    "event", ["edit", "same-stamp", "archive", "forget", "exclude", "activation"]
+    "event",
+    ["edit", "same-stamp", "archive", "forget", "exclude", "pause", "activation"],
 )
 def test_revalidation_between_lookup_and_delivery(library, event):
     note = selection(library, library.capture_memory("Origami " + PRIVATE))
@@ -1018,6 +1019,8 @@ def test_revalidation_between_lookup_and_delivery(library, event):
             prefs = library.preferences()
             prefs["excluded"].append(digest(note.ref))
             library.save_preferences(prefs)
+        elif event == "pause":
+            library.pause_observations(True)
         elif event == "activation":
             client.scope = replace(client.scope, activation="new")
         else:

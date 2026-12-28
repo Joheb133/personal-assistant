@@ -32,8 +32,10 @@ def _seal(data):
     return {**data, "checksum": fingerprint(data)}
 
 
-def record(row, exchange: Exchange, **selection):
+def record(row, exchange: Exchange, *, corrected=False, **selection):
     data = {"task": binding(row), **exchange.select(**selection)}
+    if corrected:
+        data["corrected"] = True
     if not valid_events(data):
         raise ValueError("Check the discussion source and time before saving.")
     return _seal(data)
@@ -65,19 +67,22 @@ def evidence(row, raw):
     return data
 
 
-def resolve(data):
-    """A learner resolution withdraws both the question and its old feedback."""
+def revision(data):
+    """Preparation can move the displayed span without changing the evidence."""
+    return fingerprint({k: v for k, v in data.items() if k != "span"})
+
+
+def withdraw(data, action):
+    """Forgetting a question must never assert that the learner resolved it."""
     data.pop("span", None)
+    excerpts = data["excerpts"].copy()
+    excerpts.pop("feedback", None)
+    if action != "forget_feedback":
+        excerpts.pop("question", None)
     if "events" in data:
         data["events"] = data["events"][:1]
         data["source_revision"] = fingerprint(data["events"])
-    return _seal(
-        {
-            **data,
-            "resolved": True,
-            "excerpts": {"reasoning": data["excerpts"]["reasoning"]},
-        }
-    )
+    return _seal({**data, "resolved": action == "resolve", "excerpts": excerpts})
 
 
 def _terms(text):
@@ -125,6 +130,7 @@ def checkpoint(row, raw):
         "submitted": data["submitted"],
         "source_revision": data["source_revision"],
         "policy": data.get("policy", "legacy-selection"),
+        "corrected": bool(data.get("corrected")),
         "events": data.get("events", []),
         "learner_explanation": e["reasoning"][slice(*span)],
         "open_question": e.get("question"),

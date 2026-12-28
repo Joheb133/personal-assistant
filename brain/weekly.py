@@ -339,7 +339,12 @@ def respond(service, conn, key, action):
 def forget(prefs, ref):
     ledger = prefs.get("weekly", {})
     ledger.get("later", {}).pop(ref, None)
-    ledger.get("seen", {}).pop(digest(ref), None)
+    seen = ledger.get("seen", {})
+    key = digest(ref)
+    seen.pop(key, None)
+    for source, evidence in list(seen.items()):
+        if isinstance(evidence, dict) and evidence.get("context") == key:
+            del seen[source]
     pending = ledger.get("pending", {})
     if ref in (pending.get("ref"), pending.get("context")):
         del ledger["pending"]

@@ -363,7 +363,10 @@ class MemoryAdapter:
         if self._policy_revision not in (None, revision):
             raise PilotError("revoked")
         self._policy_revision = revision
-        excluded = json.loads(controls)["excluded"]
+        prefs = json.loads(controls)
+        if type(prefs) is not dict or prefs.get("observations_paused"):
+            raise PilotError("revoked")
+        excluded = prefs["excluded"]
         if type(excluded) is not list or any(
             digest(s.ref) in excluded for s in sources
         ):

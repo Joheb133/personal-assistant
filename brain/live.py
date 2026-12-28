@@ -25,6 +25,7 @@ from .intents import (
     help_request,
     intent,
     isolated_control,
+    memory_request,
     review_reply,
 )
 from .lesson import Exchange
@@ -35,6 +36,7 @@ from .live_session import (
     VoiceWarmup,
     respond,
 )
+from .memory_controls import MODE_CHANGES
 from .playback import playback_command
 from .voice import Listener, Speaker, audio_options, save_audio
 
@@ -185,6 +187,10 @@ class Client:
         self.lookup_window = None
         self.lesson_exchange = self.lesson_panel = None
         self.lesson_mode = "manual"
+        self.memory_state = (
+            service.memory_state() if hasattr(service, "memory_state") else None
+        )
+        self.discussion_sources = {}
         self.voice_events = queue.Queue()
         self.voice_epoch = self.recording_epoch = object()
         self.interrupted_at = float("-inf")
@@ -496,12 +502,14 @@ class Client:
         self.mode.bind("<<ComboboxSelected>>", self.change_mode)
         self.mic_activity = time.monotonic()
         self.add_memories = tk.BooleanVar()
-        ttk.Checkbutton(
+        self.related_button = ttk.Checkbutton(
             bar,
             style="Conversation.TCheckbutton",
             text="Discuss with related notes",
             variable=self.add_memories,
-        ).pack(side="right")
+        )
+        self.related_button.pack(side="right")
+        self.set_exchange(None)
         ttk.Label(
             bar, style="Conversation.TLabel", text="Shift+Enter for a new line"
         ).pack(side="left", padx=5)
@@ -905,6 +913,9 @@ class Client:
         )
 
     def task(self, action, query=None, *, aloud=False):
+        if self.sync_memory():
+            self.status.set("Saved context changed. Start a fresh task.")
+            return
         # A task is a different submission even if validation fails. It can
         # neither answer a preview nor turn a local decision into a new topic.
         review = self.current_review()
@@ -1476,6 +1487,7 @@ class Client:
         self.context.toggle_shortcuts()
         self.stop_screen()
         self.session.pause()
+        self.discussion_sources = {}
         if self.lesson_mode != "private":
             self.lesson_mode = "manual"
         self.set_exchange(None)
@@ -1700,6 +1712,7 @@ class Client:
                 self.send("Discuss", spoken=text)
 
     def manual_action(self, name, **args):
+        self.sync_memory()
         self.discard_proposals()
         self.write("", clear=True)
         client_actions.run_action(self, (name, args, False), manual=True)
@@ -1718,12 +1731,36 @@ class Client:
     def briefing(self):
         self.manual_action("get_briefing")
 
+    @property
+    def memory_paused(self):
+        return bool(self.memory_state and self.memory_state[0])
+
+    def sync_memory(self):
+        """Clear local context before another client’s edit can enter a new request."""
+        if self.memory_state is None:
+            return False
+        state = self.service.memory_state()
+        if state == self.memory_state and self.service.context_current(
+            self.discussion_sources.copy()
+        ):
+            return False
+        self.memory_state = self.service.memory_state()
+        self.pause()
+        return True
+
     def set_exchange(self, exchange):
-        self.lesson_exchange = exchange
+        self.actions.private = self.lesson_mode == "private"
+        blocked = self.actions.private or self.memory_paused
+        self.related_button.configure(state="disabled" if blocked else "normal")
+        if blocked:
+            self.add_memories.set(False)
+        self.lesson_exchange = None if blocked else exchange
         if self.service:
             label = "Lessons"
             if self.lesson_mode == "private":
                 label += " · Private"
+            elif self.memory_paused:
+                label += " · Paused"
             elif self.lesson_mode == "pilot":
                 label += (
                     " · Review task" if exchange and exchange.reminder() else " · Pilot"
@@ -1733,6 +1770,7 @@ class Client:
     def lessons(self):
         from .lesson_panel import LessonPanel
 
+        self.sync_memory()
         self.interrupt()
         self.discard_proposals()
         self.lesson_panel = LessonPanel(self)
@@ -1783,6 +1821,34 @@ class Client:
             and self.stale_decision(text, self.dictated_review)
         ):
             return
+        if self.sync_memory() and (review_reply(text) or action != "Discuss"):
+            self.status.set(
+                "Saved context changed. Review the current selection again."
+            )
+            return
+        if action == "Discuss" and (local := memory_request(text)):
+            if (spoken and not reviewed_voice) and (
+                local[1].get("command") in ("resume", "end_private")
+                or local[1].get("action") == "correct_explanation"
+            ):
+                self.discard_proposals()
+                self.status.set(
+                    "Type or review this memory change before submitting it."
+                )
+                return
+            if local[1].get("command") in MODE_CHANGES:
+                # A following submission must never overtake a privacy change.
+                self.pause()
+                result = self.actions.execute(*local)
+                if result.status == "done":
+                    self.lesson_mode = "private" if self.actions.private else "manual"
+                    self.memory_state = self.service.memory_state()
+                    self.set_exchange(None)
+                self.reply = result.text
+                self.write(result.text, clear=True)
+                self.status.set("Ready")
+                return
+            native = None
         trial = self.native is not None or native is not None
         decision = _desktop_decision(text, self.current_review())
         if decision and self.lesson_exchange and self.lesson_exchange.pilot:
@@ -1853,7 +1919,11 @@ class Client:
         context.question = None
         if action == "Discuss":
             if native is None:
-                request = self.actions.prepare(text, previous=self.last_user)
+                request = self.actions.prepare(
+                    text,
+                    previous=self.last_user,
+                    reviewed_voice=reviewed_voice or text == self.dictated,
+                )
             else:
                 # Only standalone controls precede the experiment. Never let a
                 # free-form save, lookup, review or mixed clause consume the goal.
@@ -2005,6 +2075,7 @@ class Client:
             if (
                 plan.request
                 and self.lesson_mode != "private"
+                and not self.memory_paused
                 and not note.attachment
                 and not self.add_memories.get()
                 and (not spoken or reviewed_voice)
@@ -2058,7 +2129,11 @@ class Client:
             else "Working"
         )
         self.status.set(f"{action} · {label}")
-        include_notes = self.add_memories.get()
+        include_notes = (
+            self.add_memories.get()
+            and not self.actions.private
+            and not self.memory_paused
+        )
         history = tuple(self.session.history)
         configured = client_actions.model_turn(
             chat,
@@ -2078,6 +2153,9 @@ class Client:
             history=history,
             image=image,
             use_memories=include_notes,
+            memory_scope=(self.memory_state, self.discussion_sources)
+            if self.memory_state is not None
+            else None,
             playback=hint,
             plan=configured,
         )
@@ -2185,7 +2263,7 @@ class Client:
     def remember_discussion(self, answer):
         if self.lesson_exchange:
             self.lesson_exchange = self.lesson_exchange.answered(answer)
-        if self.lesson_mode != "private":
+        if self.lesson_mode != "private" and not self.memory_paused:
             self.actions.discussion(self.action_text, answer, "Desktop conversation")
         self.session.history.extend(
             [
@@ -2280,7 +2358,12 @@ class Client:
             elif part is None:
                 if action == "Discuss" and not self.control_reply:
                     self.remember_discussion(self.reply)
-                elif action == "Evidence" and turn is self.context.active:
+                elif (
+                    action == "Evidence"
+                    and turn is self.context.active
+                    and not self.actions.private
+                    and not self.memory_paused
+                ):
                     self.actions.discussion(
                         self.action_text, self.reply, self.context.locator
                     )
@@ -2297,7 +2380,16 @@ class Client:
             else:
                 completed = isinstance(part, client_actions.Completed)
                 if completed:
+                    result = part.result
                     part = client_actions.show_result(self, part)
+                    if result.name == "revise_memory" and result.status == "done":
+                        focus = self.actions.focus
+                        if self.sync_memory():
+                            self.actions.focus = focus
+                            self.reply = part
+                            self.write(part, clear=True)
+                            self.status.set("Ready")
+                            continue
                     if action == "Discuss" and self.reply.strip():
                         self.remember_discussion(self.reply.rstrip())
                 self.reply += part

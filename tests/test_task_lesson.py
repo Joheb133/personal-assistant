@@ -245,7 +245,7 @@ def test_stale_preview_and_idle_job_cannot_restore_context(lib, action):
         )
     else:
         lib.revise_memory(ref, action, body="Updated task")
-    assert job(lib) in ("waiting", "stale")
+    assert job(lib) == {"external": "lost", "archive": "stale"}.get(action, "waiting")
     lib.reindex_memories()
     if action != "forget":
         assert "lesson" not in lib.read_memory(ref)

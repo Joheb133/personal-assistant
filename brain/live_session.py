@@ -496,6 +496,7 @@ def respond(
     history=(),
     image=None,
     use_memories=False,
+    memory_scope=None,
     playback="",
     plan=None,
 ):
@@ -528,13 +529,25 @@ def respond(
             raise ValueError("Start with --model to discuss via local Ollama.")
         request = plan.request if plan else note.text
         question = playback + request
+        if memory_scope is not None:
+            state, sources = memory_scope
+            if service.memory_state() != state or (use_memories and state[0]):
+                raise ValueError("Memory settings changed. Start a fresh discussion.")
         if use_memories:
             hits = service.recall(request, limit=3)["results"]
+            if memory_scope is not None:
+                sources.update((hit["ref"], hit["revision"]) for hit in hits)
             if hits:
                 evidence = [
                     {"source": hit["ref"], "text": hit["excerpt"][:600]} for hit in hits
                 ]
                 question = with_related_notes(question, evidence)
+        if memory_scope is not None and (
+            not service.context_current(sources) or service.memory_state() != state
+        ):
+            raise ValueError("Memory changed. Start a fresh discussion.")
+        if stopped.is_set():
+            return
         options = {"plan": plan} if plan else {}
         yield from chat.stream(question, history, image, stopped, **options)
     else:

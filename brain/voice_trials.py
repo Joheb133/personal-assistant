@@ -486,7 +486,11 @@ class _Trial:
     def _dispatch(self, dispatcher, request, name, status="done"):
         # Only the built-in synthetic workflow can reach this path. Optional
         # recordings are scored in human() and never become events or commands.
-        result = dispatcher.dispatch(request)
+        # The confirmation names the selected note, so the scripted source
+        # also needs a repeatable identity.
+        result = dispatcher.dispatch(
+            request, event_id=f"voice-trial-{len(self.events)}"
+        )
         self.events.append(
             {
                 "expected": [name, status],

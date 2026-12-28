@@ -120,6 +120,15 @@ def init(conn):
         "CREATE INDEX IF NOT EXISTS document_date ON documents(captured_at DESC, ref)",
     ):
         conn.execute(statement)
+    if (
+        sqlite3.sqlite_version_info >= (3, 42, 0)
+        and not conn.execute(
+            "SELECT 1 FROM passage_fts_config WHERE k='secure-delete' AND v=1"
+        ).fetchone()
+    ):
+        conn.execute(
+            "INSERT INTO passage_fts(passage_fts,rank) VALUES('secure-delete',1)"
+        )
     row = conn.execute("SELECT model,chunker FROM retrieval_version").fetchone()
     if row and tuple(row) == (MODEL, CHUNKER):
         return

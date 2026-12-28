@@ -56,7 +56,7 @@ def test_each_route_has_an_explicit_contract():
         assert spec.approval and spec.cancel and spec.clients
         assert spec.inputs.model_json_schema()["type"] == "object"
         assert spec.result and spec.result_fields
-    assert len(ACTIONS) == 16
+    assert len(ACTIONS) == 17
     assert REVIEWABLE == {
         "capture_memory",
         "recall",
