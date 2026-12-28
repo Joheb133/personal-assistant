@@ -208,6 +208,14 @@ class Broker:
             token=uuid4().hex,
             expires=min(start + 60, self.grant.expires),
         )
+        if scope is not None:
+            # Resolving the permission may have outlasted the active turn.
+            # Only time actually spent in review pauses its active deadline.
+            if not self.valid() or stopped():
+                raise PilotError("cancelled")
+            start = self.clock()
+            if start >= preview.expires:
+                raise PilotError("cancelled")
         self.decisions += 1
         try:
             decision = self.review(preview)
@@ -451,6 +459,26 @@ def _scalar(name, value):
     return value
 
 
+def _client_call(call):
+    """Detach the four standalone tools' flat inputs without recursive copying."""
+    if (
+        type(call) is not Call
+        or type(call.call_id) is not str
+        or type(call.name) is not str
+        or type(call.arguments) is not dict
+    ):
+        raise PilotError("invalid_calls")
+    args = call.arguments.copy()
+    if any(type(k) is not str or type(v) not in (str, int) for k, v in args.items()):
+        raise PilotError("invalid_calls")
+    try:
+        if len(compact(args).encode()) > 8192:
+            raise PilotError("invalid_calls")
+    except ValueError:
+        raise PilotError("invalid_calls") from None
+    return Call(call.call_id, call.name, args)
+
+
 def _call_item(call):
     return {
         "type": "function_call",
@@ -671,7 +699,7 @@ class ClientBroker(Broker):
         if any(type(c.name) is not str or c.name not in offered for c in reply.calls):
             raise PilotError("denied")
         try:
-            expected = tuple(_call_item(c) for c in reply.calls)
+            expected = tuple(_call_item(_client_call(c)) for c in reply.calls)
             digests = tuple(_digest(item) for item in expected)
         except (ValueError, TypeError, RecursionError):
             raise PilotError("invalid_calls") from None
@@ -682,13 +710,18 @@ class ClientBroker(Broker):
         self._replay.extend(digests)
 
     def dispatch(self, call: Call, stopped, *, local=False):
+        # A queued dictionary can still change after batch validation. Detach
+        # again before any client callback and never dispatch a malformed pair.
+        try:
+            call = _client_call(call)
+        except PilotError:
+            if not local and self._pending:
+                raise
+            return Outcome("invalid", {})
         # No waiting behind a pending review or a slow adapter. Stop stays local.
         if not self._busy.acquire(blocking=False):
             return Outcome("denied", {})
         try:
-            # Use this same detached input for replay, grant, review and invocation.
-            # Even active() and cancellation polls can run client code.
-            call = deepcopy(call)
             if self._unknown_effect or not self.valid():
                 return Outcome("denied", {})
             self._check(stopped)

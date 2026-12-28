@@ -11,6 +11,7 @@ from .agent_context import Context, build_request
 from .agent_policy import (
     FINAL_INSTRUCTION,
     INSTRUCTIONS,
+    TOOLS,
     Broker,
     compact,
     turn_instructions,
@@ -50,22 +51,33 @@ _RECEIPT = re.compile(
     r"added|sent|launched|deleted|emailed|updated|recorded|logged)\b",
     re.IGNORECASE,
 )
+_WRITE_REPORT = re.compile(
+    r"\b(?:saved|scheduled|verified|confirmed|approved|denied|skipped|declined|"
+    r"stored|recorded|logged|created|updated|submitted|completed)\b|"
+    r"\b(?:did|didn't|did not|couldn't|could not|failed to) (?:save|schedule|add)\b|"
+    r"\b(?:on|in|to) (?:your|the) (?:task |to[- ]?do )?"
+    r"(?:list|calendar|agenda|schedule|vault|notes)\b|"
+    r"^all (?:done|set|complete)\b",
+    re.IGNORECASE,
+)
 
 
-def _discussion(text, verified, *, standalone=False):
+def _discussion(text, verified, *, standalone=False, writing=False):
     # This route never interprets text as instructions. Keep synthetic protocol
     # snippets and unverified first-person completion language out of playback.
     if re.search(r'@suggest\s*\{|"(?:function_call|call_id)"\s*[:,]', text):
         raise PilotError("protocol_text")
-    claims = re.sub(
-        r"\bnothing (?:was|has been) saved\b", "", text, flags=re.IGNORECASE
-    )
+    claims = text
     if standalone:
-        # A local receipt is the only status report. Also check shorthand
-        # and passive claims such as "Task saved" and "Both were saved".
+        # The local receipt owns both success and failure. Be conservative
+        # about status language on a turn that can actually change a record.
         claims = " ".join(re.sub(r"[*_~`]", "", claims).split()).replace("’", "'")
-        if _RECEIPT.search(claims):
+        if _RECEIPT.search(claims) or (writing and _WRITE_REPORT.search(claims)):
             raise PilotError("unverified_claim")
+    else:
+        claims = re.sub(
+            r"\bnothing (?:was|has been) saved\b", "", text, flags=re.IGNORECASE
+        )
     # A verified task write cannot establish an external action. Check each
     # claim, including a second clause after a successful save.
     verbs = r"sent|launched|deleted|installed|purchased|emailed|opened|closed"
@@ -193,11 +205,21 @@ class Turn:
         instructions = self.instructions
         if self.requests == 3 or len(self.ids) >= 6:
             instructions += FINAL_INSTRUCTION
-        request = build_request(
-            instructions, self.prompt, self.tools, segments, tuple(self.continuation)
-        )
-        if not self.broker.pilot:
-            request = self.broker.before_send(self.provider, request)
+        try:
+            request = build_request(
+                instructions,
+                self.prompt,
+                self.tools,
+                segments,
+                tuple(self.continuation),
+            )
+            if not self.broker.pilot:
+                request = self.broker.before_send(self.provider, request)
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+            if self.broker.pilot:
+                raise
+            # A damaged replay or schema must not erase a previous receipt.
+            raise PilotError("invalid_request") from None
         self.check()
         self.requests += 1
         self.input_bytes += len(
@@ -236,15 +258,29 @@ class Turn:
         # Only the frozen pilot accepts save narration after a verified write.
         # Standalone clients report each outcome from its own local receipt.
         verified = self.broker.pilot and self.broker.writes
+        proposing = standalone and any(
+            c.name in TOOLS and TOOLS[c.name].review for c in reply.calls
+        )
+        writing = standalone and (proposing or self.broker.decisions > 0)
         if not reply.calls:
             if not reply.text.strip():
                 raise PilotError("empty_response")
-            self.answer = _discussion(reply.text, verified, standalone=standalone)
+            self.answer = _discussion(
+                reply.text, verified, standalone=standalone, writing=writing
+            )
             self.finished = True
             return reply
         if reply.text.strip():
             try:
-                self.partial = _discussion(reply.text, verified, standalone=standalone)
+                draft = _discussion(
+                    reply.text, verified, standalone=standalone, writing=writing
+                )
+                # Another proposed write cannot replace an independent draft
+                # before its review. A substantive final reply still can.
+                if proposing and self.partial:
+                    reply = replace(reply, text="")
+                else:
+                    self.partial = draft
             except PilotError as error:
                 if self.broker.pilot or str(error) != "unverified_claim":
                     raise
