@@ -8,6 +8,7 @@ from . import detour, scheduler, study_topics
 from .activity import source_key
 from .conversation import Plan
 from .service import BrainService
+from .spoken_draft import QUESTION_CHARS
 
 
 @dataclass(frozen=True)
@@ -317,7 +318,9 @@ class Practice:
             raise ValueError("Wait for a complete exercise first.")
         self.validate(activity, conversation, event)
         answer = _text(
-            event.get("answer"), 1600, "Enter your reasoning or skip this exercise."
+            event.get("answer"),
+            QUESTION_CHARS,
+            "Enter your reasoning in up to 12,000 characters or skip this exercise.",
         )
         if answer.casefold().strip(" .!?") in {
             "skip",

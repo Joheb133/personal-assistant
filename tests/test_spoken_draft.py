@@ -49,6 +49,14 @@ def submissions(events):
     return [text for key, text in events if key == "voice"]
 
 
+@pytest.mark.parametrize("opening", ["My answer is.", "My reasoning is that…"])
+def test_pause_after_a_spoken_practice_lead_in(listener, opening):
+    explanation = "I need the distance covered in one second."
+    events = capture(listener, clip("A", quiet=600) + clip("B"), [opening, explanation])
+    assert submissions(events) == [opening + " " + explanation]
+    assert sum(key == "onset" for key, _ in events) == 1
+
+
 @pytest.mark.parametrize("seconds", [2, 5, 12])
 @pytest.mark.parametrize("punctuation", ["", ".", "?"])
 @pytest.mark.parametrize("mode", ["wake", "chat", "conversation"])

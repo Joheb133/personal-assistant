@@ -1458,6 +1458,27 @@ test("reviewed speech keeps its exercise and the corrected answer", () => {
   assert.equal(host.log.at(-1).key, "session-key");
 });
 
+test("a pause after the lead-in preserves decimal answers and long corrections", () => {
+  for (const reasoning of [".5 metres per second.", "A step. ".repeat(260) + "I meant to divide."]) {
+    const { get, host, deliver } = quickSession();
+    deliver();
+    get("question").value = "My answer is. " + reasoning;
+    get("ask").onclick();
+    assert.equal(host.log.at(-1).answer, reasoning);
+  }
+});
+
+test("an overlong attempt stays editable and sends no partial draft", () => {
+  const { get, host, deliver } = quickSession();
+  deliver();
+  const draft = "x".repeat(12001);
+  get("guidedAttempt").value = draft;
+  get("checkPractice").onclick();
+  assert.equal(get("guidedAttempt").value, draft);
+  assert.match(get("guidedStatus").textContent, /Nothing sent/);
+  assert.equal(host.log.some(e => e.action === "check"), false);
+});
+
 test("speech that predates an exercise cannot be submitted as its answer", () => {
   const { start, deliver, host } = quickSession();
   const voice = start();

@@ -50,6 +50,8 @@ def _pause(text):
     # Look at a bounded tail, ignoring punctuation on the final word.
     tail = text[-512:].casefold().replace("’", "'").rstrip(" .!?,…")
     clause = re.split(r"[.!?;…]\s+", tail)[-1]
+    if re.search(r"\bmy (?:answer|reasoning) is(?: that)?[: ]*$", clause):
+        return None
     if re.search(
         r"\b(?:and|but|because|so|or|if|when|the|to|a|an|with|"
         r"of|about|um|uh|erm|i mean|let me rephrase|what i meant was|"

@@ -212,7 +212,7 @@ def test_only_deliberately_assessed_attempts_are_graded(lesson, event):
         s.action("start", choice=0)
         s.reply(EXERCISE)
         if event == "missing":
-            for value in ("", "skip", "  ", None, "x" * 1601):
+            for value in ("", "skip", "  ", None, "x" * 12001):
                 with pytest.raises(ValueError):
                     s.action("check", answer=value)
             with pytest.raises(ValueError):
@@ -529,3 +529,18 @@ def test_ignored_question_stays_out_of_practice(lesson):
     with pytest.raises(ValueError, match="Reopen the question"):
         quick(s)
     assert not s.generate.called and not detour.info(s.a)
+
+
+def test_long_practice_attempt_keeps_the_correction_at_the_end(lesson):
+    s = lesson
+    quick(s)
+    s.reply(EXERCISE)
+    with pytest.raises(ValueError, match="12,000"):
+        s.action("check", answer="x" * 12001)
+    assert s.generate.call_count == 1
+    attempt = (
+        "I thought it was the time for one metre. " * 44
+        + "I meant four metres per second."
+    )
+    s.action("check", answer=attempt)
+    assert json.loads(s.generate.call_args.args[0])["Attempt"] == attempt

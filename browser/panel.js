@@ -128,6 +128,10 @@ $("startPractice").onclick = () => practiceTurn("start", {
 $("checkPractice").onclick = () => {
   const answer = $("guidedAttempt").value.trim();
   if (!answer) return $("guidedAttempt").focus();
+  if (Array.from(answer).length > (saved.questionChars || 12000)) {
+    $("guidedStatus").textContent = "Shorten your answer to 12,000 characters. Nothing sent.";
+    return $("guidedAttempt").focus();
+  }
   practiceTurn("check", { answer });
 };
 function showPracticeReply(msg) {
@@ -173,19 +177,15 @@ function practiceCommand(submitted, phrase, isVoice, exercise) {
     $("skipPractice").onclick();
     return true;
   }
-  const answer = submitted.match(/^(?:jarvis[,\s]+)?my (?:answer|reasoning) is\b[:,\s]*([\s\S]*)$/i);
+  const answer = submitted.match(/^(?:jarvis[,\s]+)?my (?:answer|reasoning) is\b(?:[.!?…]+(?=\s|$))?[:,\s]*([\s\S]*)$/i);
   if (!answer || (!guided && !exercise)) return false;
   if (guided?.stage !== "exercise" || guided.pending || (isVoice && exercise !== guided.key)) {
     show("Wait for the current exercise, then give your answer.");
     return true;
   }
   const text = answer[1].trim();
-  if (!text || text.length > 1600) {
-    $("guidedStatus").textContent = "Give your answer in up to 1,600 characters. Nothing sent.";
-    if (text && isVoice) {
-      $("guidedAttempt").value = text;
-      $("guidedAttempt").focus();
-    }
+  if (!text) {
+    $("guidedStatus").textContent = "Include your reasoning after “My answer is…”. Nothing sent.";
     return true;
   }
   if (!isVoice) $("question").value = "";
