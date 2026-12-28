@@ -420,7 +420,7 @@ def recall(prompt=PROMPT):
 
 
 @pytest.mark.parametrize(
-    "change", ["prompt", "projection", "scope", "ungranted", "reuse"]
+    "change", ["prompt", "instructions", "projection", "scope", "ungranted", "reuse"]
 )
 def test_context_permission_is_exact_and_cannot_replace_the_submission(change):
     f = Client(SEARCH_SCOPE)
@@ -432,13 +432,33 @@ def test_context_permission_is_exact_and_cannot_replace_the_submission(change):
     t = f.turn(PROMPT, selection, reuse="invalid" if change == "reuse" else "turn")
     if change == "prompt":
         t.prompt = PROMPT.strip()
+    if change == "instructions":
+        t.instructions += " " + SECRET
     if change == "projection":
         t.context = replace(selection, contents=("a substituted message",))
     if change == "ungranted":
         t.context = recall()
     result = t.run()
     assert not result.answer and not f.sent and not f.reads
-    assert t.context is None and not t.prompt
+    assert t.context is None and not t.prompt and not t.instructions
+
+
+def test_approved_context_is_detached_before_the_provider_can_send(monkeypatch):
+    f = Client(SEARCH_SCOPE)
+    selection = recall()
+    turn = f.turn(PROMPT, selection)
+    shared = selection.items()
+    monkeypatch.setattr(Selection, "items", lambda self: shared)
+    send = f.complete
+
+    def complete(request, stopped):
+        shared[0]["content"] = "unapproved replacement"
+        return send(request, stopped)
+
+    f.complete = complete
+    assert turn.run().status == "answered"
+    assert json.loads(f.sent[0])["input"][0]["content"] == selection.contents[0]
+    assert turn.context is None and not turn.instructions and not turn.tools
 
 
 @pytest.mark.parametrize("change", ["withdraw", "seek", "revision", "owner", "stream"])

@@ -11,6 +11,8 @@ from contextlib import ExitStack, contextmanager
 from http.client import HTTPConnection
 from pathlib import Path
 
+from .live_session import LOCAL_TEXT_MODEL, LOCAL_VISION_MODEL
+
 PORTABLE = Path(__file__).resolve().parents[1] / "data" / "worker"
 
 
@@ -148,15 +150,23 @@ def main():
                 print(json.dumps(models))
                 return
             model = args.model or next(
-                (m for m in ("qwen3-vl:2b", "qwen3:4b", "qwen3:8b") if m in models),
+                (
+                    m
+                    for m in (LOCAL_VISION_MODEL, "qwen3:4b", LOCAL_TEXT_MODEL)
+                    if m in models
+                ),
                 None,
             )
             if model not in models:
                 parser.error("Choose an installed model from " + ", ".join(models))
             env["AI_TEACHER_OLLAMA_PORT"] = str(port)
             flags.extend(["--model", model])
-            if not args.model and "qwen3:8b" in models and model != "qwen3:8b":
-                flags.extend(["--text-model", "qwen3:8b"])
+            if (
+                not args.model
+                and LOCAL_TEXT_MODEL in models
+                and model != LOCAL_TEXT_MODEL
+            ):
+                flags.extend(["--text-model", LOCAL_TEXT_MODEL])
             if args.worker:
                 env["AI_TEACHER_LOCAL_MODEL"] = (
                     "qwen3:4b" if "qwen3:4b" in models else model

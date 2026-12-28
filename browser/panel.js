@@ -334,6 +334,9 @@ function clearHeard() {
   $("heard").textContent = $("heardAt").textContent = $("heardText").value = "";
   for (const key of ["ask", "mic", "listening"]) $(key).disabled = false;
 }
+function stopsListening(text) {
+  return /^(?:(?:jarvis|please)[, ]+)?(?:stop listening|microphone off)[.!?]*$/i.test(text);
+}
 function hear(msg) {
   if (reviewMoment) return;
   clearHeard();
@@ -341,12 +344,7 @@ function hear(msg) {
   recordingMoment = null;
   const text = msg.text.trim().slice(0, 1600);
   if (!text) return;
-  if (
-    /^(?:(?:jarvis|please)[, ]+)?(?:stop listening|microphone off)[.!?]*$/i.test(
-      text,
-    )
-  )
-    return ask(text);
+  if (stopsListening(text)) return ask(text);
   if (started && (started.epoch !== epoch || started.chapter !== chapter)) {
     show("The source changed. Please speak again.");
     return;
@@ -482,6 +480,14 @@ function ask(spoken, origin = null, ordinary = false) {
   const submitted = (isVoice ? spoken : $("question").value).trim();
   if (!submitted || closed) return;
   pendingInterpret = null;
+  if (stopsListening(submitted)) {
+    // An explicit stop abandons the current review. Ordinary submissions
+    // below replace the turn and can still answer a pending confirmation.
+    cancel();
+    setMic("off");
+    if (!isVoice) $("question").value = "";
+    return show("Microphone off");
+  }
   if ($("listening").value === "off")
     $("micState").textContent = "Microphone off";
   const phrase = submitted
@@ -495,7 +501,7 @@ function ask(spoken, origin = null, ordinary = false) {
   }
   // Let the shared host decide whether this is an aside before interrupting
   // the primary stream, changing its question or requesting page evidence.
-  if (!ordinary && saved?.coordination && !["stop listening", "microphone off"].includes(phrase)) {
+  if (!ordinary && saved?.coordination) {
     pendingInterpret = { id: ++serial, submitted, isVoice, origin };
     return coordinate("interpret", submitted, serial);
   }
@@ -563,11 +569,6 @@ function ask(spoken, origin = null, ordinary = false) {
       /^(let's |can we )?(try|do) (a |an )?(tiny |small )?example$/.test(phrase)
     )
       return questionAction("practice");
-  }
-  if (["stop listening", "microphone off"].includes(phrase)) {
-    setMic("off");
-    if (!isVoice) $("question").value = "";
-    return show("Microphone off");
   }
   if (
     /^(stop following|end (this |the )?session|that's enough for today)$/.test(
@@ -983,8 +984,10 @@ $("follow").onclick = () => {
     }
     if (msg.op === "signal") $("signal").textContent = msg.text;
     if (msg.op === "marked") {
-      saved.bookmarks.push(msg.mark);
-      listMarks();
+      if (msg.jumpable !== false) {
+        saved.bookmarks.push(msg.mark);
+        listMarks();
+      }
       show("Saved bookmark · " + msg.mark.location);
     }
     if (msg.op === "status" || msg.op === "error") {

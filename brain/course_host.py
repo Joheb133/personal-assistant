@@ -18,7 +18,7 @@ from .client_actions import new_dispatcher
 from .conversation import Conversation
 from .course_audio import Transcriber
 from .desktop import local_runtime
-from .live_session import LocalChat, VoiceWarmup
+from .live_session import LOCAL_TEXT_MODEL, LOCAL_VISION_MODEL, LocalChat, VoiceWarmup
 from .memory import MemoryService
 from .playback import playback_command
 from .provider_budget import ProviderBudget
@@ -183,7 +183,7 @@ class Host:
 
     def task_provider(self):
         return self.cloud or LocalChat(
-            "qwen3:8b", budget=self.budget, ensure_model=self.ensure_model
+            LOCAL_TEXT_MODEL, budget=self.budget, ensure_model=self.ensure_model
         )
 
     def task(self, action, query=""):
@@ -403,7 +403,9 @@ class Host:
     def bookmark(self, label):
         self.actions.cancel_pending()
         mark = self.activity.bookmark(label)
-        self.send({"op": "marked", "mark": mark})
+        self.send(
+            {"op": "marked", "mark": mark, "jumpable": self.activity.can_jump(mark)}
+        )
         return "Bookmarked " + mark["location"] + "."
 
     def local_action(self, question):
@@ -566,7 +568,7 @@ class Host:
         if not self.coordinator.discussing:
             self.coordinator.start_turn()
             self.begin_speech("Experiment draft" if self.developing else self.question)
-        model = "qwen3-vl:2b" if image else "qwen3:8b"
+        model = LOCAL_VISION_MODEL if image else LOCAL_TEXT_MODEL
         self.send({"op": "context", "text": label})
         chat = self.cloud
         if (
