@@ -9,8 +9,9 @@ import struct
 import subprocess
 import sys
 import time
+from collections import deque
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from queue import Empty, Queue
 from threading import Event, Lock, Thread
 from uuid import uuid4
@@ -21,11 +22,19 @@ from .client_actions import new_dispatcher
 from .conversation import Conversation
 from .course_audio import Transcriber
 from .desktop import local_runtime
-from .intents import help_request, isolated_control, review_reply
+from .intents import (
+    MIC_STOPS,
+    PRIVACY_STOPS,
+    control_phrase,
+    help_request,
+    isolated_control,
+    review_reply,
+)
 from .live_session import LOCAL_TEXT_MODEL, LOCAL_VISION_MODEL, LocalChat, VoiceWarmup
 from .memory import MemoryService
 from .playback import playback_command
-from .provider_budget import ProviderBudget
+from .provider_budget import BudgetError, ProviderBudget
+from .spoken_draft import QUESTION_CHARS
 from .study_bridge import ORIGIN, register, setup
 from .study_practice import Practice
 from .voice import Listener, Speaker, audio_options, save_audio
@@ -79,6 +88,50 @@ class Submission:
     mode: str
     question: str
     review: str | None
+    voice_at: float | None = None
+
+
+@dataclass(frozen=True)
+class SpeechMoment:
+    """The last observation available when the microphone heard the question."""
+
+    epoch: int
+    at: float
+    source: tuple
+    playing: bool
+    rate: float
+    paused_at: float | None = None
+
+    @classmethod
+    def observe(cls, activity):
+        state = activity.state
+        return cls(
+            activity.epoch,
+            activity.position,
+            (
+                activity.session,
+                activity.source_revision,
+                state.get("anchor"),
+                state.get("heading"),
+                activity.context_text,
+            ),
+            bool(activity.previous and activity.previous[2]),
+            state.get("speed", 1),
+        )
+
+    def covers(self, current):
+        # A player can advance between the last sample, voice detection and
+        # the automatic pause. Never move the question to the pause position.
+        return (
+            self.epoch == current.epoch
+            and self.source == current.source
+            and 0 <= current.at - self.at <= (self.rate * 2 if self.playing else 0)
+            and (self.playing or not current.playing)
+            and (
+                self.paused_at is None
+                or (not current.playing and current.at == self.paused_at)
+            )
+        )
 
 
 class Host:
@@ -122,6 +175,8 @@ class Host:
         self.command_at = float("-inf")
         self.speech_serial = 0
         self.mic_capture = None
+        self.samples = deque(maxlen=12)
+        self.voice_origin = self.append_origin = None
         self.last_utterance = 0
         self.active_utterance = None
         self.listener = Listener(self.queue_mic)
@@ -162,7 +217,7 @@ class Host:
         command, utterance = self.command_id, 0
         if self.mic_capture and self.mic_capture[0] is tag:
             _, command, utterance = self.mic_capture
-        if key in ("voice", "failed", "empty", "ready"):
+        if key in ("voice", "parked", "discarded", "failed", "empty", "ready"):
             self.mic_capture = None
         self.queue.put(
             {
@@ -186,7 +241,7 @@ class Host:
         utterance = event.get("utterance", self.active_utterance or 0)
         # A bookmark can retire the words without closing the listener or
         # its follow-up window. Send only the status of the same listener.
-        ended = key == "failed" and (
+        ended = key in ("failed", "parked") and (
             utterance != 0 or self.command_id != self.listener_id
         )
         ready = (
@@ -236,8 +291,33 @@ class Host:
                     review=None,
                     text="Audio interrupted. Please dictate again.",
                 )
+            elif (
+                captured_at is not None
+                and len(self.samples) == self.samples.maxlen
+                and captured_at < self.samples[0][0]
+            ):
+                # The sample covering onset already fell out of our buffer.
+                # Never substitute the newest position for missing evidence.
+                key, utterance = "failed", 0
+                event = dict(
+                    event,
+                    review=None,
+                    text="The lesson moment expired. Please speak again.",
+                )
         if key == "onset":
             self.active_utterance = utterance
+            current = SpeechMoment.observe(self.activity)
+            self.voice_origin = self.append_origin or next(
+                (
+                    moment
+                    for stamp, moment in reversed(self.samples)
+                    if captured_at is not None and stamp <= captured_at
+                ),
+                current,
+            )
+            self.append_origin = None
+            if not current.playing and self.voice_origin.covers(current):
+                self.voice_origin = replace(self.voice_origin, paused_at=current.at)
             if self.submission:
                 self.retire_submission()
             if self.coordinator.discussing or self.coordinator.side:
@@ -247,24 +327,56 @@ class Host:
             self.activity.touch()
             if self.mic_mode in ("wake", "conversation") and event["text"] != "follow":
                 self.speaker.wake_cue()
-            if self.preload:
-                self.warmup.start(self.task_provider(), enabled=True)
         else:
             if (
-                key in ("voice", "decoding", "empty")
+                key
+                in (
+                    "voice",
+                    "decoding",
+                    "empty",
+                    "holding",
+                    "ack",
+                    "resumed",
+                    "parked",
+                    "discarded",
+                )
                 and utterance != self.active_utterance
             ):
                 return
             # Device startup can fail before the first onset.
             if key in ("failed", "ready") and utterance != (self.active_utterance or 0):
                 return
-        if key in ("failed", "empty"):
+        if key == "ack":
+            if self.read_aloud and self.conversation.allow_prompts:
+                self.speaker.aside(event["text"])
+            return
+        if key in ("resumed", "discarded", "parked", "failed"):
+            self.speaker.suspend()
+        if key == "voice" and len(event["text"]) > QUESTION_CHARS:
+            key = "parked"
+        if (
+            key in ("voice", "parked")
+            and (
+                not self.voice_origin
+                or not self.voice_origin.covers(SpeechMoment.observe(self.activity))
+            )
+            and control_phrase(event["text"]) not in MIC_STOPS + PRIVACY_STOPS
+        ):
+            key = "discarded"
+            event = dict(event, text="The lesson changed. Please speak again.")
+        if key in ("failed", "empty", "discarded"):
+            self.voice_origin = None
             self.retire_submission()
             self.coordinator.empty(self.speaker, self.read_aloud)
-        if key in ("voice", "failed", "empty", "ready"):
+        if key in ("voice", "parked", "discarded", "failed", "empty", "ready"):
             self.active_utterance = None
-        if key == "failed" or (key == "voice" and self.mic_mode == "once"):
+        if key in ("failed", "parked") or (
+            key in ("voice", "discarded") and self.mic_mode == "once"
+        ):
             self.stop_mic()
+        if key == "voice" and self.preload and not isolated_control(event["text"]):
+            self.warmup.start(self.task_provider(), enabled=True)
+        at = self.voice_origin.at if self.voice_origin else None
         self.send(
             {
                 "op": "mic",
@@ -276,13 +388,48 @@ class Host:
                 "review": event.get("review"),
                 "text": event["text"],
                 "mode": self.mic_mode,
-                "hintText": self.activity.evidence()[-1000:] if key == "voice" else "",
+                "at": at,
+                "hintText": self.activity.evidence(at=at)[-1000:]
+                if key == "voice"
+                else "",
             }
         )
+
+    def check_voice(self, event):
+        at = event.get("voiceAt")
+        if at is None:
+            return
+        current = SpeechMoment.observe(self.activity)
+        if (
+            not self.voice_origin
+            or self.voice_origin.at != at
+            or current.playing
+            or not self.voice_origin.covers(current)
+            or (
+                event.get("image")
+                and (event.get("frameAt") is None or seconds(event["frameAt"]) > at)
+            )
+        ):
+            raise ValueError(
+                "The original lesson moment is unavailable. Please ask again."
+            )
 
     def stop_mic(self):
         self.listener.cancel()
         self.mic_mode = "off"
+
+    def speech_source_changed(self):
+        self.voice_origin = self.append_origin = None
+        if self.active_utterance is not None:
+            # Simply rearming hands-free listening could turn the tail of
+            # the abandoned request into a new command in another lesson.
+            self.mic_update(
+                {
+                    "tag": self.listener.stop,
+                    "key": "failed",
+                    "text": "The lesson changed. Draft discarded and microphone off.",
+                }
+            )
 
     def cancel(self, *, keep_mic=False, replace=False):
         # A microphone onset can be the learner starting their attempt.
@@ -348,6 +495,11 @@ class Host:
 
     def coordinate(self, event):
         action, query = event.get("action"), event.get("query", "").strip()
+        if len(query) > QUESTION_CHARS:
+            raise ValueError(
+                f"Shorten the question to {QUESTION_CHARS:,} characters. Nothing sent."
+            )
+        self.check_voice(event)
         if event.get("epoch") != self.activity.epoch:
             self.retire_submission()
             return
@@ -374,7 +526,12 @@ class Host:
                 if self.answer_id is not None:
                     self.cancel(replace=True)
                 self.submission = Submission(
-                    serial, event["epoch"], event.get("mode", "follow"), query, review
+                    serial,
+                    event["epoch"],
+                    event.get("mode", "follow"),
+                    query,
+                    review,
+                    event.get("voiceAt"),
                 )
                 self.send({"op": "ordinary", "id": serial, "local": local})
                 return
@@ -402,6 +559,7 @@ class Host:
             event.get("epoch") != turn.epoch
             or event.get("mode", "follow") != turn.mode
             or event.get("question", "") != turn.question
+            or event.get("voiceAt") != turn.voice_at
         ):
             self.retire_submission()
             return False
@@ -535,7 +693,15 @@ class Host:
                     )
                 self.queue.put({"op": "_answer", "text": answer, "turn": turn})
         except Exception as exc:  # noqa: BLE001 - return adapter errors to the panel
-            self.queue.put({"op": "_error", "text": str(exc)[:180], "turn": turn})
+            self.queue.put(
+                {
+                    "op": "_error",
+                    "text": str(exc)[:180],
+                    "turn": turn,
+                    "recover": isinstance(exc, BudgetError)
+                    and exc.code in ("context_limit", "image_limit"),
+                }
+            )
 
     def _audio(self, packet):
         try:
@@ -659,9 +825,14 @@ class Host:
             event.get("request")
         ):
             return
+        self.check_voice(event)
         if action == "quick":
             practice = Practice(
-                activity, self.conversation, event.get("point"), quick=True
+                activity,
+                self.conversation,
+                event.get("point"),
+                quick=True,
+                at=event.get("voiceAt"),
             )
         else:
             practice = self.guided
@@ -783,6 +954,13 @@ class Host:
 
     def ask(self, event, *, retry=False):
         a = self.activity
+        question = event.get("question", "").strip()
+        if len(question) > QUESTION_CHARS:
+            raise ValueError(
+                f"Shorten the question to {QUESTION_CHARS:,} characters. Nothing sent."
+            )
+        self.check_voice(event)
+        at = event.get("voiceAt")
         if not retry:
             if not self.claim_submission(event):
                 return
@@ -804,7 +982,6 @@ class Host:
         if event.get("epoch") != a.epoch:
             self.retire_submission()
             raise ValueError("The source changed. Please ask again.")
-        question = event.get("question", "").strip()[:1600]
         if not question:
             self.retire_submission()
             raise ValueError("Ask a question first.")
@@ -860,7 +1037,7 @@ class Host:
             question = self.plan.request
             a.turn_excerpt = ""
             self.question = question
-            self.location = a.location()
+            self.location = a.location(at=at)
             pin = detour.info(a)
             continuing = bool(pin and (event.get("detour") or mode == "teach"))
             if event.get("detour") or mode == "teach":
@@ -869,11 +1046,12 @@ class Host:
                     question,
                     event.get("previousMode") or mode,
                     event.get("passage", ""),
+                    at=at,
                 )
                 self.send_reply({"op": "detour", "pin": pin})
             else:
                 a.mode = mode
-            self.question_id = None if continuing else a.begin_question(question)
+            self.question_id = None if continuing else a.begin_question(question, at=at)
             self.show_point()
         question = self.question
         if self.pending_audio and not event.get("passage"):
@@ -891,7 +1069,7 @@ class Host:
             or (self.cloud and event.get("useFrame") is not True)
             or (
                 image
-                and (event.get("passage") or a.evidence())
+                and (event.get("passage") or a.evidence(at=at))
                 and not event.get("useFrame")
                 and not VISUAL_REFERENCE.search(question)
             )
@@ -900,7 +1078,7 @@ class Host:
         context = (
             detour.context(a, questions=self.plan.checks) if a.mode == "teach" else ""
         )
-        if context and not (image or event.get("passage") or a.evidence()):
+        if context and not (image or event.get("passage") or a.evidence(at=at)):
             prompt = detour.without_excerpt(context, question)
             a.context_label = "Teaching detour · saved question only"
         else:
@@ -910,6 +1088,7 @@ class Host:
                 event.get("passage", ""),
                 event.get("frameAt"),
                 questions=self.plan.checks,
+                at=at,
             )
             if context:
                 prompt = context + "\n" + prompt
@@ -967,7 +1146,7 @@ class Host:
         op = event["op"]
         a = self.activity
         if op == "hello" and not a:
-            self.send({"op": "hello", "reviewAck": True})
+            self.send({"op": "hello", "reviewAck": True, "spokenDraft": True})
             return
         if op == "open":
             if self.cloud and not event.get("planAware"):
@@ -990,6 +1169,7 @@ class Host:
                     "guidedPractice": True,
                     "quickPractice": True,
                     "reviewAck": True,
+                    "questionChars": QUESTION_CHARS,
                     "paired": bool(self.cloud and self.cloud.quick),
                     "preload": self.preload,
                     **resume,
@@ -1102,7 +1282,10 @@ class Host:
                     ),
                 )
                 self.show_point()
-            self.send_reply({"op": op[1:], "text": event["text"]})
+            reply = {"op": op[1:], "text": event["text"]}
+            if op == "_error" and event.get("recover"):
+                reply["recover"] = True
+            self.send_reply(reply)
             if (
                 op == "_answer"
                 and a.mode == "collaborate"
@@ -1144,11 +1327,15 @@ class Host:
         ):
             return
         changed_source = op == "sample" and event["epoch"] > a.epoch
+        if changed_source:
+            self.speech_source_changed()
         if op not in ("sample", "audio") or changed_source:
             self.command_at = time.monotonic()
             if command_id is not None:
                 self.command_id = command_id
             if self.active_utterance is not None:
+                self.listener.rearm.set()
+                self.speaker.suspend()
                 self.coordinator.empty(self.speaker, audible=False)
             self.active_utterance = None
             # A superseded single dictation cannot serve another command.
@@ -1186,6 +1373,12 @@ class Host:
             old_epoch, before = a.epoch, a.position
             if not a.observe(event):
                 return
+            moment = SpeechMoment.observe(a)
+            self.samples.append((time.monotonic(), moment))
+            if self.voice_origin and not self.voice_origin.covers(moment):
+                self.speech_source_changed()
+            elif self.voice_origin and not moment.playing:
+                self.voice_origin = replace(self.voice_origin, paused_at=moment.at)
             self.show_topics(force=changed_source)
             if a.kind == "video" and a.epoch != old_epoch:
                 rewind = 3 <= before - a.position <= 150
@@ -1290,12 +1483,12 @@ class Host:
         elif op == "bookmark":
             self.bookmark(event.get("label", ""))
         elif op == "cancel":
-            replace = event.get("replace") is True
+            replacing = event.get("replace") is True
             if not (
-                replace and self.submission and event.get("id") == self.submission.id
+                replacing and self.submission and event.get("id") == self.submission.id
             ):
                 self.retire_submission()
-            self.cancel(replace=replace)
+            self.cancel(replace=replacing)
             if event.get("tasks") is True:
                 self.coordinator.cancel_work()
         elif op == "coordinate":
@@ -1358,6 +1551,10 @@ class Host:
                 self.warmup.cancel()
         elif op in ("mic_mode", "dictate"):
             mode = "once" if op == "dictate" else event["mode"]
+            self.append_origin = None
+            if op == "dictate" and event.get("voiceAt") is not None:
+                self.check_voice(event)
+                self.append_origin = self.voice_origin
             if op == "dictate" and not self.coordinator.discussing:
                 self.cancel(keep_mic=True)
             if mode != "off":
@@ -1381,6 +1578,8 @@ class Host:
                 }
             )
         elif op == "forget":
+            self.samples.clear()
+            self.voice_origin = self.append_origin = None
             self.coordinator.clear()
             self.exchange.close()
             self.last_discussion = None
@@ -1393,6 +1592,8 @@ class Host:
                 {"op": "ended", "text": "Forgot this activity and its transcript."}
             )
         elif op == "stop":
+            self.samples.clear()
+            self.voice_origin = self.append_origin = None
             self.coordinator.clear()
             self.exchange.close()
             self.last_discussion = None
@@ -1432,7 +1633,11 @@ class Host:
                 if event["op"] == "disconnect":
                     break
                 if awaiting_panel:
-                    if event["op"] != "hello" or event.get("reviewAck") is not True:
+                    if (
+                        event["op"] != "hello"
+                        or event.get("reviewAck") is not True
+                        or event.get("spokenDraft") is not True
+                    ):
                         self.send(
                             {
                                 "op": "ended",
@@ -1457,6 +1662,8 @@ class Host:
                 if self.activity and not self.activity.active:
                     break
         finally:
+            self.samples.clear()
+            self.voice_origin = self.append_origin = None
             self.coordinator.clear()
             self.exchange.close()
             self.warmup.cancel()

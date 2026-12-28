@@ -290,7 +290,7 @@
           <meter id="micLevel" min="0" max="100" value="0" aria-label="Microphone input level"></meter>
         </div>
         <small
-          >Use headphones. Follow-ups keep the mic open for 30 seconds after speech. Hands-free stays open. Ctrl+Shift+M stops the mic.</small
+          >Use headphones. Follow-ups last 30 seconds. Say “Let me think out loud” to hold a draft, then “I'm done, go ahead” or “Discard that draft”. Ctrl+Shift+M stops the mic.</small
         >
         <label
           ><input id="reviewSpeech" type="checkbox" /> Review speech before
@@ -302,7 +302,6 @@
           <textarea
             id="heardText"
             rows="2"
-            maxlength="1600"
             autocomplete="off"
             spellcheck="false"
             aria-describedby="reviewNote"
@@ -313,13 +312,13 @@
           >
           <div class="row">
             <button id="submitHeard" class="primary">Send ↵</button>
+            <button id="appendHeard">Continue speaking</button>
             <button id="discardHeard">Discard</button>
           </div>
         </div>
         <textarea
           id="question"
           rows="3"
-          maxlength="1600"
           placeholder="What does that mean?"
           aria-label="Ask about this moment"
         ></textarea>

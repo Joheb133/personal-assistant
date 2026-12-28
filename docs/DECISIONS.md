@@ -118,6 +118,8 @@ Simple rules can miss paraphrases or misread a confidence statement. Keep labels
 
 **Practise before choosing a study plan · 28 December 2026.** A learner watching an unfamiliar course can ask for one exercise without first naming a topic or choosing a rating. [Quick practice](STUDY.md#practise-a-lesson-topic) uses the visible question or current lesson summary and waits for a deliberate attempt. A spoken attempt belongs to the exercise visible at the start of recording. The exercise, answer and feedback stay in the session. This avoids inferring a learning commitment or a score from an exploratory question. The tradeoff is that a learner who wants a scheduled review needs to start with guided practice.
 
+**Hold unfinished speech locally · 28 December 2026.** The desktop and Study Along share one bounded [spoken draft](LIVE.md#thinking-aloud). A fixed silence threshold alone split a printing-press analogy at each tested pause. Explicit hold and send commands work across complete sentences. A few wording rules handle unfinished clauses automatically. This keeps short controls responsive and avoids sending fragments to a separate model. The rules can misread a pause. A quiet timeout moves unfinished text to review and disarms the microphone. Changing the source discards the draft, and an expired approval must be requested again.
+
 ## Maintaining the record
 
 When a choice changes, add the reason, alternatives considered, evidence and consequences. Mark the earlier entry as superseded and link to its replacement. Keep experimental results and open checks in [status](STATUS.md). Record a proposal as tentative until it has actually been adopted.

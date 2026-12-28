@@ -30,6 +30,8 @@ The temporary trial uses local models. For your selected ChatGPT model, open **[
 
 Open a YouTube course of your choice at 1.5×. Press **Alt+Shift+J**, check the title and choose **Follow along**. Keep the lesson tab visible. Use CC if available.
 
+For a first impression, try learning a single idea with headphones, **Read aloud** and **Hands-free**. Ask about something that puzzled you. Say **“Quiz me on that”**, then **“My answer is…”** and think it through. For a longer pause, start with **“Let me think out loud”** and finish with **“I'm done, go ahead”**. Say **“Back to the lesson”** when ready. The useful question is whether you can explain the idea on your own afterwards. The checks below are optional.
+
 1. Enable **Review speech before sending**. After a meaningful sentence press **Alt+Shift+Q** with the lesson focused. Ask about it. Correct a technical word and send once. Check that the question points to the right moment. **More options → Pronunciation hints** can help with recurring errors.
 2. Choose **Keep open**. Say or type “Hang on. What’s a derivative?” Ask for an example. Scrub twice, **Stop**, reopen Study Along and follow again. Say or type “OK, back to it.” Expect the original lesson at 1.5× with a short lead-in. Allow a few seconds of timing error. If the seek fails, the return button should remain.
 3. Ask “Where were we?” Can you recover your original question in under 30 seconds? Try **Replay** or **Try an example**. Say “We figured that out” when ready. Check whether the explanation was correct and useful.

@@ -42,7 +42,7 @@ FIXTURE = (
 URL = "https://study.invalid/lesson"
 
 
-def recognize(lines):
+def recognize(lines, hold):
     import numpy as np
 
     from brain.voice import Listener, synthesizer
@@ -52,11 +52,26 @@ def recognize(lines):
     listener = Listener(None)
     if not listener.engine.prepare():
         raise RuntimeError("The speech trial requires local Parakeet weights.")
+
+    def clip(text, pause=2):
+        samples, rate = actor.create(text, voice="am_michael", speed=1.0)
+        assert rate == 24000
+        return np.pad(_pcm(samples), (4800, pause * 16000))
+
     recordings = []
     for line in lines:
-        samples, rate = actor.create(line, voice="am_michael", speed=1.0)
-        assert rate == 24000
-        audio = np.pad(_pcm(samples), (4800, 32000))
+        thinking = hold and line == lines[-2]
+        audio = (
+            np.concatenate(
+                [
+                    clip("Let me think out loud."),
+                    clip(line, pause=5),
+                    clip("I'm done, go ahead."),
+                ]
+            )
+            if thinking
+            else clip(line)
+        )
         blocks = (audio[i : i + 320].tobytes() for i in range(0, len(audio) - 319, 320))
         events = []
         listener.consume(
@@ -69,6 +84,9 @@ def recognize(lines):
         assert (
             not listener.engine.failed and sum(k == "voice" for k, _ in events) == 1
         ), events
+        if thinking:
+            assert sum(k == "holding" for k, _ in events) >= 2, events
+            assert next(t for k, t in events if k == "voice") == line, events
         recordings.append(events)
     return recordings
 
@@ -243,7 +261,7 @@ def run(folder, chat, recordings, live, speech):
             )
             try:
                 tab, panel = open_lesson(browser, video, host)
-                events, answers, errors = [], [], []
+                events, answers, errors, onsets = [], [], [], []
                 panel.on("pageerror", lambda e: errors.append(str(e)))
 
                 def wait_for(check, goal, timeout=10):
@@ -256,6 +274,8 @@ def run(folder, chat, recordings, live, speech):
                                 raise AssertionError((goal, event["text"]))
                             if event["op"] == "answer":
                                 answers.append(event)
+                            if event["op"] == "mic" and event["key"] == "onset":
+                                onsets.append(event["at"])
                             panel.evaluate("e => window.receiveFixture(e)", event)
                         assert not errors, errors
                         if check():
@@ -266,8 +286,30 @@ def run(folder, chat, recordings, live, speech):
                     )
 
                 def say(recording):
+                    count = len(onsets)
+                    calls = len(sent)
                     for key, text in recording:
                         host.listener.emit(host.listener.stop, key, text)
+                        if key == "holding":
+                            wait_for(
+                                lambda: (
+                                    "Still listening"
+                                    in panel.locator("#micState").inner_text()
+                                ),
+                                "hold",
+                            )
+                            assert len(sent) == calls
+                        if key == "onset":
+                            # Unlike the predecoded fixture, real speech takes
+                            # time. Let the player report its automatic pause.
+                            wait_for(
+                                lambda: (
+                                    len(onsets) > count
+                                    and host.voice_origin
+                                    and host.voice_origin.paused_at is not None
+                                ),
+                                "pause at onset",
+                            )
 
                 wait_for(lambda: "ready" in events, "handshake")
                 panel.locator("#mode").select_option("collaborate")
@@ -309,6 +351,7 @@ def run(folder, chat, recordings, live, speech):
                 ) and "Back to the lesson" in "".join(spoken)
                 pin = host.activity.state["detour"]
                 assert pin["rate"] == 1.5 and pin["mode"] == "collaborate"
+                assert pin["at"] == pin["replay_at"] == onsets[-2]
                 say(recordings[-1])
                 wait_for(
                     lambda: (
@@ -387,12 +430,18 @@ def main():
         action="store_true",
         help="Practise the current captions with no previous question",
     )
+    parser.add_argument(
+        "--hold",
+        action="store_true",
+        help="Include a spoken hold, five-second pause and deliberate send (implies --speech)",
+    )
     args = parser.parse_args()
+    speech = args.speech or args.hold
     os.environ["AI_TEACHER_EMBEDDINGS"] = "off"
     lines = ("Quiz me on this part.", *WORDS[-2:]) if args.here else WORDS
     recordings = (
-        recognize(lines)
-        if args.speech
+        recognize(lines, args.hold)
+        if speech
         else [[("onset", ""), ("decoding", ""), ("voice", line)] for line in lines]
     )
     chat = selected() if args.plan else PlanChat(None, None, "offline")
@@ -402,7 +451,7 @@ def main():
     chat.budget = ProviderBudget(plan=True, max_requests=len(lines) - 1)
     try:
         with tempfile.TemporaryDirectory() as folder:
-            run(Path(folder), chat, recordings, args.plan, args.speech)
+            run(Path(folder), chat, recordings, args.plan, speech)
         assert chat.budget.requests == (len(lines) - 1 if args.plan else 0)
     finally:
         if args.plan:

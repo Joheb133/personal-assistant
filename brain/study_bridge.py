@@ -102,7 +102,7 @@ def check_launch():
         "title": "Test",
         "at": 0,
     }
-    stream = packet(op="hello", reviewAck=True) + packet(
+    stream = packet(op="hello", reviewAck=True, spokenDraft=True) + packet(
         op="open", planAware=True, source=source
     )
     with tempfile.TemporaryDirectory() as folder:
@@ -122,7 +122,7 @@ def check_launch():
             check=True,
         )
     raw = result.stdout
-    for op, capability in (("hello", "reviewAck"), ("ready", "quickPractice")):
+    for op, capability in (("hello", "spokenDraft"), ("ready", "quickPractice")):
         size = int.from_bytes(raw[:4], "little")
         if not 0 < size <= len(raw) - 4:
             raise RuntimeError("The local bridge did not complete setup.")

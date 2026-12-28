@@ -38,7 +38,16 @@ from .live_session import (
 )
 from .memory_controls import MODE_CHANGES
 from .playback import playback_command
+from .provider_budget import BudgetError
+from .spoken_draft import QUESTION_CHARS, RECOVERY_CHARS
 from .voice import Listener, Speaker, audio_options, save_audio
+
+
+@dataclass(frozen=True)
+class _SpeechOrigin:
+    at: float
+    source: tuple
+    review: bool
 
 
 @dataclass(frozen=True, eq=False)
@@ -194,6 +203,9 @@ class Client:
         self.voice_events = queue.Queue()
         self.voice_epoch = self.recording_epoch = object()
         self.interrupted_at = float("-inf")
+        self.source_changed_at = float("-inf")
+        self.recording_origin = self.heard_origin = self.dictated_origin = None
+        self.append_draft = self.voice_submission = None
         self.displayed_review = (None, None, 0)
         self.retired_players = {}
         self.display_review_id = None
@@ -342,6 +354,7 @@ class Client:
         )
         self.screen_label.pack(side="left", padx=(14, 4))
         self.frame = ttk.Combobox(bar, state="readonly", width=33)
+        self.frame.bind("<<ComboboxSelected>>", self.speech_source_changed)
         self.frame.pack(side="right")
         self.frame.set("No attachment")
         ttk.Label(bar, text="Discuss with").pack(side="right", padx=5)
@@ -574,6 +587,7 @@ class Client:
         self.heard.pack(side="left", expand=True, fill="x", padx=6)
         self.heard.bind("<Return>", lambda _: self.submit_heard())
         button(self.review_bar, "Discuss", self.submit_heard)
+        button(self.review_bar, "Continue speaking", self.append_heard)
         button(self.review_bar, "Discard", self.discard_review)
         self.review_bar.grid_remove()
         self.weekly_id = None
@@ -756,9 +770,15 @@ class Client:
         self.advanced.lift()
 
     def submit_text(self, event=None):
-        if self.editor.get("1.0", "end").strip():
+        text = self.editor.get("1.0", "end").strip()
+        if self.dictated and len(text) > QUESTION_CHARS:
+            self.status.set(
+                f"Shorten the draft to {QUESTION_CHARS:,} characters. Nothing sent."
+            )
+            return "break"
+        if text:
             self.send()
-            self.dictated, self.dictated_review = "", None
+            self.dictated, self.dictated_review, self.dictated_origin = "", None, None
             self.editor.delete("1.0", "end")
             self.editor.focus_set()
         else:
@@ -1105,9 +1125,60 @@ class Client:
             self.status.set(str(exc))
 
     def discard_heard(self):
-        self.heard_review = None
+        self.heard_review = self.heard_origin = self.append_draft = None
         self.heard.delete(0, "end")
         self.review_bar.grid_remove()
+
+    def speech_source_changed(self, event=None):
+        self.source_changed_at = time.monotonic()
+        if self.recording_origin or self.heard_origin:
+            self.stop_and_cancel()
+            self.status.set("Source changed. Draft discarded and microphone off.")
+
+    def speech_source(self):
+        index = self.frame.current() - 1
+        frame = self.frame_ids[index] if 0 <= index < len(self.frame_ids) else None
+        return (
+            self.session.id,
+            self.session.window,
+            self.context.token,
+            self.capture_stopped,
+            frame,
+        )
+
+    def valid_speech(self, origin):
+        if origin is None:
+            return True
+        self.refresh_frames()
+        if origin.at > self.source_changed_at and origin.source == self.speech_source():
+            return True
+        self.stop_and_cancel()
+        self.status.set("Source changed or expired. Nothing sent. Please speak again.")
+        return False
+
+    def review_voice(self, text, origin, review, status):
+        self.mode.current(0)
+        self.change_mode()
+        self.discard_heard()
+        self.heard_origin = origin
+        self.heard_review = review
+        self.heard.insert(0, text)
+        self.review_bar.grid()
+        self.heard.focus_set()
+        self.status.set(status)
+
+    def append_heard(self):
+        text = self.heard.get().strip()
+        origin = self.heard_origin
+        if not origin or not self.valid_speech(origin):
+            return
+        if len(text) > QUESTION_CHARS:
+            self.status.set("Shorten the draft before continuing.")
+            return
+        self.discard_heard()
+        self.listen()
+        self.append_draft = (text, origin)
+        self.status.set("Continue speaking · review before sending")
 
     def discard_review(self):
         self.discard_proposals()
@@ -1171,9 +1242,18 @@ class Client:
         if self.immediate_control(control_phrase(text)):
             self.discard_heard()
             return
+        if len(text) > QUESTION_CHARS:
+            self.status.set(
+                f"Shorten the draft to {QUESTION_CHARS:,} characters. Nothing sent."
+            )
+            return
+        if not self.valid_speech(self.heard_origin):
+            return
         if self.stale_decision(text, self.heard_review):
             return
         if text:
+            if self.heard_origin:
+                self.context.voice_start = self.heard_origin.at
             self.discard_heard()
             self.send("Discuss", spoken=text, reviewed_voice=True)
         else:
@@ -1210,6 +1290,7 @@ class Client:
         self.picker.set("")
 
     def stop_screen(self):
+        self.speech_source_changed()
         self.actions.cancel_pending()
         self.capture_stopped.set()
         self.context.clear()
@@ -1317,6 +1398,7 @@ class Client:
                     self.status.set(result.text)
                     self.write("\n" + result.text)
                 else:
+                    self.speech_source_changed()
                     self.frame.current(len(self.frame_ids))
         except Exception as exc:  # noqa: BLE001 - stop all capture on adapter errors
             self.stop_screen()
@@ -1336,6 +1418,7 @@ class Client:
         ]
         self.frame.current(ids.index(selected) + 1 if selected in ids else 0)
         if selected and selected not in ids:
+            self.speech_source_changed()
             self.status.set("Frame expired. Select a current frame.")
         if not ids and self.next_sample is None:
             self.screen.set("Screen off")
@@ -1354,6 +1437,7 @@ class Client:
 
     def change_mode(self, event=None):
         self.native_onset = self.recording_review = None
+        self.recording_origin = self.append_draft = None
         self.retired_players.clear()
         self.mic_activity = time.monotonic()
         mode = ("off", "wake", "chat", "conversation")[self.mode.current()]
@@ -1379,6 +1463,8 @@ class Client:
         self.interrupted_at = time.monotonic()
         self.voice_epoch = object()
         self.native_onset = self.recording_review = None
+        self.recording_origin = self.append_draft = None
+        self.listener.rearm.set()
         if self.mode.current() == 0:
             # One-shot dictation has no later ready event to reset the label.
             self.change_mode()
@@ -1511,6 +1597,7 @@ class Client:
         self.kind.current(0)
         self.dictated, self.reply, self.draft = "", "", None
         self.dictated_review = None
+        self.dictated_origin = self.voice_submission = self.context.voice_start = None
         self.action_text = ""
         self.editor.delete("1.0", "end")
         self.status.set("Stopped")
@@ -1518,6 +1605,7 @@ class Client:
 
     def on_destroy(self, event):
         if event.widget is self.root:
+            self.listener.cancel()
             if self.native:
                 self.native.cancel()
             self.clear_displayed_review()
@@ -1545,7 +1633,12 @@ class Client:
                     self.messages.put((turn, action, part))
                 self.messages.put((turn, action, None))
             except Exception as exc:  # noqa: BLE001 - isolate desktop adapter failures
-                self.messages.put((turn, action, RuntimeError(str(exc))))
+                error = (
+                    BudgetError(exc.code)
+                    if isinstance(exc, BudgetError)
+                    else RuntimeError(str(exc))
+                )
+                self.messages.put((turn, action, error))
 
         Thread(target=work, daemon=action == "Discuss").start()
 
@@ -1580,7 +1673,17 @@ class Client:
             return
         if tag is not self.listener.stop or tag.is_set():
             return
-        if key in ("onset", "decoding", "voice", "empty"):
+        if key in (
+            "onset",
+            "decoding",
+            "voice",
+            "empty",
+            "resumed",
+            "holding",
+            "ack",
+            "parked",
+            "discarded",
+        ):
             if epoch is not None and epoch is not self.voice_epoch:
                 return
             if key == "onset":
@@ -1632,7 +1735,13 @@ class Client:
                 self.recording_review = _Unconfirmed(
                     frozenset(_player_choices(origin, current))
                 )
-            self.context.voice_start = time.monotonic()
+            started = captured if captured is not None else time.monotonic()
+            self.recording_origin = (
+                self.append_draft[1]
+                if self.append_draft
+                else _SpeechOrigin(started, self.speech_source(), self.review.get())
+            )
+            self.context.voice_start = self.recording_origin.at
             self.mic_activity = time.monotonic()
             self.native_onset = None
             if self.native and not self.native.delivered:
@@ -1646,22 +1755,22 @@ class Client:
                 self.interrupt()
             if self.mode.current() in (1, 3) and text != "follow":
                 self.speaker.wake_cue()
-            if (
-                not self.native
-                and not self.native_onset
-                and not self.cloud
-                and self.mode.current()
-                and self.preload.get()
-            ):
-                chat = (
-                    self.chat
-                    if self.frame.current() > 0
-                    else self.text_chat or self.chat
-                )
-                self.warmup.start(chat, enabled=True)
             self.mic_label.set("Listening...")
-        elif key == "empty":
+        elif key == "ack":
+            if self.speak.get() and self.conversation.allow_prompts:
+                self.speaker.aside(text)
+        elif key in ("holding", "resumed"):
+            if key == "resumed":
+                self.speaker.suspend()
+            self.mic_activity = time.monotonic()
+            self.mic_label.set("Still listening")
+            self.status.set("Say “I'm done, go ahead” to send or “Discard that draft”.")
+        elif key in ("empty", "discarded"):
             self.native_onset = self.recording_review = None
+            self.recording_origin = self.context.voice_start = None
+            if key == "discarded":
+                self.speaker.suspend()
+                self.status.set("Voice draft discarded.")
             self.discard_proposals()
             if self.check_native():
                 self.coordinator.empty(self.speaker, self.speak.get())
@@ -1672,20 +1781,41 @@ class Client:
             self.change_mode()
             self.discard_review()
             self.status.set(text)
-        elif key == "voice":
+        elif key in ("voice", "parked"):
             interrupted = self.native_onset is tag
             self.native_onset = None
             review = _shared_review(self.recording_review, self.current_review())
             self.recording_review = None
+            origin, self.recording_origin = self.recording_origin, None
+            append, self.append_draft = self.append_draft, None
             dictating = self.mode.current() == 0
             if dictating:
                 # One-shot recognition has no subsequent ready event, even
                 # when the utterance is consumed as a local control.
                 self.change_mode()
                 self.coordinator.listening = False
-            if (not dictating or interrupted) and self.immediate_control(
+            if (not dictating or interrupted or append) and self.immediate_control(
                 control_phrase(text)
             ):
+                return
+            if not self.valid_speech(origin):
+                return
+            if append:
+                text = (append[0] + " " + text).strip()
+            if len(text) > RECOVERY_CHARS:
+                self.stop_and_cancel()
+                self.status.set("Speech too long to recover. Nothing sent.")
+                return
+            if key == "parked" or append or len(text) > QUESTION_CHARS:
+                self.speaker.suspend()
+                self.review_voice(
+                    text,
+                    origin,
+                    _Unconfirmed(frozenset(_player_choices(review))),
+                    f"Shorten to {QUESTION_CHARS:,} characters. Nothing sent."
+                    if len(text) > QUESTION_CHARS
+                    else "Draft paused · mic off. Continue speaking, edit, discuss or discard.",
+                )
                 return
             # Onset already revoked the worker. Never send its stop or review
             # response to the ordinary discussion provider after transcription.
@@ -1696,18 +1826,30 @@ class Client:
                 previous = self.editor.get("1.0", "end").strip()
                 if previous:
                     review = _shared_review(self.dictated_review, review)
+                if not previous or not self.dictated_origin:
+                    self.dictated_origin = origin
                 self.editor.insert("end", (" " if previous else "") + text)
                 self.dictated = self.editor.get("1.0", "end").strip()
                 self.dictated_review = review
                 self.status.set("Draft ready")
-            elif self.review.get():
-                self.mode.current(0)
-                self.change_mode()
-                self.heard_review = review
-                self.heard.insert(0, text)
-                self.review_bar.grid()
-                self.heard.focus_set()
-                self.status.set("Mic off · edit or discard before discussing")
+                return
+            if (
+                not self.native
+                and not interrupted
+                and not self.cloud
+                and self.preload.get()
+                and not isolated_control(text)
+            ):
+                chat = (
+                    self.chat
+                    if self.frame.current() > 0
+                    else self.text_chat or self.chat
+                )
+                self.warmup.start(chat, enabled=True)
+            if self.review.get() or (origin and origin.review):
+                self.review_voice(
+                    text, origin, review, "Mic off · edit or discard before discussing"
+                )
             elif not self.stale_decision(text, review):
                 self.send("Discuss", spoken=text)
 
@@ -1815,13 +1957,22 @@ class Client:
         key = control_phrase(text)
         if action == "Discuss" and self.immediate_control(key):
             return
+        if not spoken and self.dictated and self.dictated_origin:
+            if not self.valid_speech(self.dictated_origin):
+                return
+            self.context.voice_start = self.dictated_origin.at
         if (
             not spoken
             and self.dictated
             and self.stale_decision(text, self.dictated_review)
         ):
             return
-        if self.sync_memory() and (review_reply(text) or action != "Discuss"):
+        from_draft = bool(
+            self.context.voice_start is not None or (not spoken and self.dictated)
+        )
+        if self.sync_memory() and (
+            from_draft or review_reply(text) or action != "Discuss"
+        ):
             self.status.set(
                 "Saved context changed. Review the current selection again."
             )
@@ -1903,7 +2054,7 @@ class Client:
         context.last_request = time.monotonic()
         context.asked_at = (
             context.voice_start
-            if spoken and context.voice_start
+            if (spoken or self.dictated) and context.voice_start is not None
             else context.last_request
         )
         context.voice_start = None
@@ -2011,9 +2162,16 @@ class Client:
                 self.status.set(str(exc))
                 return
         voice = bool(spoken) or text == self.dictated
+        self.voice_submission = (
+            (turn, text, _SpeechOrigin(context.asked_at, self.speech_source(), True))
+            if voice and action == "Discuss"
+            else None
+        )
         note = Observation(
             session_id=self.session.id,
             turn_id=turn.id,
+            timestamp=self.session.clock()
+            - timedelta(seconds=max(0, context.last_request - context.asked_at)),
             text=text,
             attachment=attachment,
             origin="local-whisper" if voice else "keyboard",
@@ -2352,10 +2510,24 @@ class Client:
             if isinstance(part, Exception):
                 self.speaker.cancel()
                 self.status.set(f"{str(part)[:110]}")
+                if (
+                    isinstance(part, BudgetError)
+                    and part.code in ("context_limit", "image_limit")
+                    and self.voice_submission
+                    and self.voice_submission[0] is turn
+                    and not self.recording_origin
+                ):
+                    _, text, origin = self.voice_submission
+                    if self.valid_speech(origin):
+                        self.review_voice(
+                            text, origin, _Unconfirmed(frozenset()), str(part)
+                        )
+                self.voice_submission = None
             elif turn is None:
                 # Offline diagnostics can arrive without an active submission.
                 continue
             elif part is None:
+                self.voice_submission = None
                 if action == "Discuss" and not self.control_reply:
                     self.remember_discussion(self.reply)
                 elif (

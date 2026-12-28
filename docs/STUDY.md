@@ -24,7 +24,9 @@ Answer a confirmation while its preview is visible. A new question, a separate t
 
 Choose **Hey Jarvis** for a course. Say the wake phrase, wait for the player to pause and the listening indicator to appear, then ask. **Hands-free** also lets you interrupt a reply by speaking. Use headphones. Nearby people, speakers or the video can trigger the open mic and create discussion excerpts. **Interrupt**, “Microphone off” and “Stop listening” disarm the mic and cancel pending action approvals while leaving the course attached. **Stop** ends the invitation. Voice mode never grants access to a new tab.
 
-**Review speech before sending** pauses the microphone after recognition and shows an editable draft. **Send** submits it once. **Discard** clears it. Moving to a different moment discards a pending correction. Re-enable the mic when ready. With review off, recognized questions go straight to discussion and the temporary “I heard” line clears after eight seconds.
+For a longer question or practice answer, say **“Let me think out loud”** by itself. Wait for **Still listening**, then explain your idea. Say **“I'm done, go ahead”** when you want feedback. **“Discard that draft”** clears it. **“Privacy pause”** ends the invitation. The assistant uses the lesson position where you started speaking, even when the player takes a moment to pause.
+
+**Review speech before sending** pauses the microphone after recognition and shows an editable draft. **Continue speaking** adds a dictation. **Send** submits it once. **Discard** clears it. After 30 seconds of silence an unfinished thought with words moves to review. A draft above 12,000 characters also needs editing. [Thinking aloud](LIVE.md#thinking-aloud) covers the recovery limits. Moving to a different moment discards pending speech. Re-enable the mic when ready. With review off, complete questions go straight to discussion and the temporary “I heard” line clears after eight seconds.
 
 Interrupting, switching the microphone or submitting another request discards any speech still being recognized, including buffered audio. For example, choosing **Bookmark** ends a single dictation and leaves hands-free mode ready for new speech. If the microphone stops delivering audio, the panel switches to **Microphone off**. You can still type or select a listening mode to try again. Restarting the microphone cannot bring back discarded speech.
 
@@ -138,7 +140,9 @@ The [spoken session](../scripts/study_session.py) uses a real Chromium player, t
 .\.venv\Scripts\python.exe -m scripts.study_session --here --speech
 ```
 
-By default the session uses fixed learner words and tutor replies. Add `--here` to start from captions without a saved question. Add `--speech` to synthesise and recognise the learner locally and render replies to a silent output. Add `--plan` to send the synthetic lesson to the selected ChatGPT model and show usage. The limit is two calls with `--here` or three with the opening question. Inspect the exercise and feedback for teaching quality separately.
+By default the session uses fixed learner words and tutor replies. Add `--here` to start from captions without a saved question. Add `--speech` to synthesise and recognise the learner locally and render replies to a silent output. Use `--hold` to include synthetic speech, an explicit hold and a five-second pause before sending the answer. Learner audio is decoded ahead of playback. The test replays the listener events and waits for the real player to pause. It does not measure speech latency.
+
+Add `--plan` to send the synthetic lesson to the selected ChatGPT model and show usage. The limit is two calls with `--here` or three with the opening question. Inspect the exercise and feedback for teaching quality separately.
 
 Use disposable profiles and vaults. The browser checks require Windows speech synthesis, FFmpeg on PATH, the registered bridge, local weights and Playwright's Chromium. The test copy grants access to the fixture origin to simulate activation. Only the final command samples a public YouTube video and requires live playback. It uses a temporary signed-out profile.
 

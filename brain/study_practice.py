@@ -150,9 +150,9 @@ def current_point(activity, conversation, point_id, *, here=False):
     return point
 
 
-def _quick_context(activity, point):
+def _quick_context(activity, point, at):
     """One invited source only. Never fetch the agenda or an earlier tutor reply."""
-    data = {"Location": point["location"] if point else activity.location()}
+    data = {"Location": point["location"] if point else activity.location(at=at)}
     if point:
         data["Saved question"] = point["question"]
     # Never attach the new section to a question from a different one.
@@ -165,7 +165,7 @@ def _quick_context(activity, point):
         )
     )
     if same_section:
-        cards = activity.topics(at=point["at"] if point else activity.position)
+        cards = activity.topics(at=point["at"] if point else at)
         if cards:
             data["Lesson summary"] = cards[0]
     if not point and "Lesson summary" not in data:
@@ -241,13 +241,16 @@ def practice_request(context, exercise="", reasoning=""):
 class Practice:
     """A session-only preview and attempt. Never infer a score from model output."""
 
-    def __init__(self, activity, conversation, point_id, *, quick=False):
+    def __init__(self, activity, conversation, point_id, *, quick=False, at=None):
         self.epoch = activity.epoch
         self.here = quick and point_id is None
         point = current_point(activity, conversation, point_id, here=self.here)
         self.point_id = point_id
         self.key = uuid4().hex
-        self.quick = _quick_context(activity, point) if quick else None
+        self.at = activity.position if at is None else at
+        if point and not study_topics.turn_available(activity.state, point, self.at):
+            raise ValueError("This question is ahead of the current passage.")
+        self.quick = _quick_context(activity, point, self.at) if quick else None
         self.options = [] if quick else choices(activity, point, conversation)
         self.stage = "preview"
         self.focus = None
@@ -274,7 +277,7 @@ class Practice:
         activity.checkpoint()
         point = current_point(activity, conversation, self.point_id, here=self.here)
         if self.quick is not None:
-            if self.here and self.quick != _quick_context(activity, None):
+            if self.here and self.quick != _quick_context(activity, None, self.at):
                 raise ValueError("This passage changed. Start another exercise.")
             return point
         if self.saved is not None:
@@ -309,7 +312,9 @@ class Practice:
         else:
             question = self.quick.get("Saved question", "Practise this passage")
         mode = event.get("mode", activity.mode)
-        pin = detour.begin(activity, question, mode, exact=True)
+        pin = detour.begin(
+            activity, question, mode, exact=True, at=self.at if self.quick else None
+        )
         self.stage = "asking"
         return pin
 

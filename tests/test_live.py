@@ -216,8 +216,9 @@ def test_review_and_preload_require_deliberate_voice(desktop, monkeypatch):
         assert not starts and not cues
         client.mode.current(1)
         client.voice_event(tag, "onset", "")
-        assert len(starts) == 1 and cues == ["wake"]
+        assert not starts and cues == ["wake"]
         client.voice_event(tag, "voice", "Who is Sir?")
+        assert len(starts) == 1
         assert not calls and tag.is_set() and client.heard.get() == "Who is Sir?"
         client.heard.delete(0, "end")
         client.heard.insert(0, "Who is Searle?")

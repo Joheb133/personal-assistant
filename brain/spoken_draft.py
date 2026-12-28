@@ -52,6 +52,12 @@ def _pause(text):
     clause = re.split(r"[.!?;…]\s+", tail)[-1]
     if re.search(r"\bmy (?:answer|reasoning) is(?: that)?[: ]*$", clause):
         return None
+    if re.fullmatch(
+        r"(?:please )?(?:save|capture|remember|write down|make a note of)"
+        r"(?: (?:a |an |this |the )?(?:note|task|idea|reminder|question|quote|decision))?[: ,]*",
+        clause,
+    ):
+        return None
     if re.search(
         r"\b(?:and|but|because|so|or|if|when|the|to|a|an|with|"
         r"of|about|um|uh|erm|i mean|let me rephrase|what i meant was|"
@@ -151,7 +157,7 @@ class SpokenDraft:
                 "yes i'm here",
             }:
                 return "holding", ""
-            if self.active and _key(control_phrase(words.strip(' "“”‘’'))) in _SEND:
+            if self.active and _key(control_phrase(words.strip(" \"“”‘’'"))) in _SEND:
                 # A quoted example is part of the thought, never a handoff.
                 resumed = True
         combined = _join(self.text, words, self.split)

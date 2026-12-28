@@ -81,7 +81,7 @@ def test_native_probe_is_disposable_and_refuses_old_hosts(monkeypatch, tmp_path)
         return struct.pack("<I", len(data)) + data
 
     monkeypatch.setattr(bridge, "ROOT", tmp_path)
-    hello = packet(op="hello", reviewAck=True)
+    hello = packet(op="hello", reviewAck=True, spokenDraft=True)
     result = SimpleNamespace(stdout=hello + packet(op="ready"))
     launch = Mock(return_value=result)
     monkeypatch.setattr(bridge.subprocess, "run", launch)
