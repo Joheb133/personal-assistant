@@ -20,6 +20,7 @@ from .provider_budget import (
     ProviderBudget,
     encode,
 )
+from .usage import quota, token_counts
 
 _NAMESPACE = "jarvis"
 _MAX_ARGUMENTS = 8192
@@ -299,12 +300,7 @@ class _Stream:
                 ),
                 "unsupported_replay",
             )
-        usage = response.get("usage") or {}
-        metrics = {
-            k: usage[k]
-            for k in ("input_tokens", "output_tokens", "total_tokens")
-            if type(usage.get(k)) is int and usage[k] >= 0
-        }
+        metrics = token_counts(response.get("usage"))
         return Reply(
             "".join(text), tuple(calls), tuple(replay) if calls else (), metrics
         )
@@ -351,6 +347,7 @@ class PlanProvider:
             "not_authorised",
         )
         stream = _Stream()
+        index = None
         stats = {"input_bytes": len(wire), "events": stream.events}
         start = monotonic()
         try:
@@ -370,14 +367,24 @@ class PlanProvider:
                 async def before_send(_request):
                     _require(not stopped(), "cancelled")
                     _require(monotonic() - start < 30, "timeout")
+                    nonlocal index
                     self.budget.dispatch(slot, wire)
+                    index = self.budget.usage.start(
+                        self._chat.model if self._chat else "gpt-6-luna"
+                    )
                     self.stats.append(stats)
 
                 with asyncio.Runner() as runner:
                     reply = runner.run(
                         self._watch(
                             self._receive(
-                                wire, headers, stream, names, previous, before_send
+                                wire,
+                                headers,
+                                stream,
+                                names,
+                                previous,
+                                before_send,
+                                stats,
                             ),
                             stopped,
                             start,
@@ -400,6 +407,14 @@ class PlanProvider:
             raise PilotError("invalid_stream") from None
         finally:
             stats["elapsed_ms"] = round((monotonic() - start) * 1000)
+            if index is not None:
+                self.budget.usage.update(
+                    index,
+                    running=False,
+                    elapsed_ms=stats["elapsed_ms"],
+                    quota=stats.get("quota"),
+                    **stats.get("usage", {}),
+                )
 
     @staticmethod
     async def _watch(work, stopped, start):
@@ -415,7 +430,9 @@ class PlanProvider:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
 
-    async def _receive(self, wire, headers, stream, names, previous, before_send):
+    async def _receive(
+        self, wire, headers, stream, names, previous, before_send, stats
+    ):
         async with (
             httpx.AsyncClient(
                 transport=self._transport,
@@ -427,6 +444,8 @@ class PlanProvider:
                 "POST", API + "/responses", content=wire, headers=headers
             ) as response,
         ):
+            if windows := quota(response.headers):
+                stats["quota"] = windows
             if response.status_code != 200:
                 raise PilotError(
                     {

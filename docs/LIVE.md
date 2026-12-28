@@ -2,13 +2,30 @@
 
 The Windows client uses the same vault, SQLite configuration and legacy aliases as the MCP server. T3 remains a separate client. Neither client supplies credentials to the other.
 
+## Luna study room
+
+On Windows, run `npm --prefix desktop ci` once from this checkout with Node.js 22.12 or later and npm. The install downloads Electron and local font and icon assets. The existing Python environment is still required. [Start Assistant.cmd](../Start%20Assistant.cmd) opens the study room with your usual provider and vault. [Try Assistant.cmd](../Try%20Assistant.cmd) uses temporary notes and excludes signed-in providers. If Electron is absent, either command opens the original Tk interface. [Start Classic.cmd](../Start%20Classic.cmd) always uses Tk.
+
+- **Study room** shows the model below the question box. Select a topic to fill in a question, then edit it or press Enter. Without a selected provider or portable Ollama, the room offers local tools. Topic cards then prepare a task for you to save. Model discussion requires a configured model. Open **Settings → Assistant models** in a regular session and restart after changing providers.
+- **My lessons** or **Ctrl+K** searches saved subjects. Choose a task or interest, or a note with a reviewed discussion. Check the preview and explicitly opt into model use for that opening if desired. **Start lesson** adds the subject to the study agenda. **Manage lesson evidence** opens the full editor and history.
+- **Voice** starts off. Choose a mode and click the microphone. **Review speech** lets you edit, continue or discard a spoken draft before sending it. On a narrow window, the top-right panel button reveals voice and usage. **Ctrl+Shift+M** stops listening in the focused window. **Pause all** or **Esc** also clears the current conversation and drafts. These desktop controls do not stop a separately invited browser session.
+- **Session usage** counts reported input and output once. Cached input is part of input, and reasoning is part of output. A dash means unavailable. A plus sign marks a partial sum. **Usage** lists model calls and the latest reported plan windows, if provided. The desktop request cap is separate from plan quota. Counters survive **New session** and clear when the desktop process exits.
+- **Classic controls** opens the original window in the same session. Audio configuration, lesson history editing and some reviews use native windows. Close the main classic window to return. This stops active capture, drops pending approvals and cancels outstanding work. Close the study room to end the desktop session.
+
+Run `npm --prefix desktop test` after installation for the [Windows smoke test](../desktop/smoke.cjs). It uses a temporary profile, vault and database. It checks startup, local save and lesson preview, clearing, layout, and synthetic plan counters. It makes no provider request. For local screenshots run `node desktop/smoke.cjs --pictures`. The images stay in the ignored `.local` folder.
+
 ## ChatGPT plan
 
 [Assistant Models.cmd](../Assistant%20Models.cmd) and the desktop **Advanced → Assistant Models** button open a shared Windows account picker. Choose **Continue with ChatGPT**, approve the plan grant in your default browser, choose a model, then **Test and use**. A short test consumes plan usage. Restart the client and start a fresh Study Along session. Both show the selected model. [Manage usage](https://chatgpt.com/settings/usage) lets you check limits and control access. See [OpenAI's sign-in guide](https://developers.openai.com/siwc/token-sharing-open-source) for eligibility and registration.
 
+**Live usage.** The desktop session summary and Study Along's expandable counter show dispatched requests against the app's local cap. The separate quota line shows the latest primary and secondary percentages only if the response carries Codex usage headers. These windows may include other activity. Use **Manage usage** for the authoritative account view. No polling, sign-in or extra inference is triggered by opening the counters.
+
+Open **Usage details** on desktop to inspect individual calls and copy the session counters as JSON before closing. Each call includes its model, conversation branch, start offset and elapsed milliseconds. Cached input is part of input. Reasoning is part of output. Missing counts appear as -- and partial sums show reporting coverage. A cancelled request may consume quota without returning counts. Tracking is in memory for this client session only and excludes prompts, replies, credentials and vault data. It does not collect usage from independent T3 threads.
+
+
 - Use **Load models** for an existing account or **Continue with ChatGPT** to reconnect. Select **Add a ChatGPT account** before signing in to a different account. **Sign out** removes its tokens and attempts remote revocation. Check ChatGPT settings if remote revocation fails. The encrypted registration and stable host ID remain for reconnection. Credentials use Windows DPAPI under `%LOCALAPPDATA%\Jarvis Study Along`, outside the vault.
 - **Use local Ollama** restores local discussion. Changing the selection requires new sessions. The app checks the selected account and model again before sending. Interrupt to stop an in-flight turn. There is no automatic failover. Practice mode and the default browser smoke test disable internet lookups. Ollama users can explicitly approve a Wikipedia search unless `AI_TEACHER_LOCAL_ONLY=1`.
-- Plan requests use streaming Responses with `store: false`. This disables server-side conversation storage for continuation. It does not imply zero provider retention. The app supplies recent turns, relevant context and selected images. It sends transcribed questions and lesson excerpts, never the audio stream. In Study Along, a question can include the source title, position, previous questions, topic hints and relevant passage. Developing an experiment includes its two sources. Use **Review speech** before submission if nearby conversation might be captured.
+- Plan requests use streaming Responses with `store: false`. This disables server-side conversation storage for continuation. It does not imply zero provider retention. The app supplies recent turns, relevant context and selected images. It sends transcribed questions and lesson excerpts, never the audio stream. In Study Along, a question can include the source title, position, previous questions, a saved open question, local topic summaries and the relevant passage. Developing an experiment includes its two sources. Use **Review speech** before submission if nearby conversation might be captured.
 - The plan model decides when a clarification would help. Explicit pacing and no-question choices still apply. Ollama retains the local opening heuristic. Preloading runs only for Ollama. In plan mode the idle worker handles local templates and leaves model jobs queued for a later local session.
 
 To run live checks, use `python -m scripts.plan_benchmark --compare gpt-6-luna --rounds 3` with an available comparison model. This sends five synthetic discussion turns and three voice transcriptions per model, using a disposable vault, generated frame and in-memory audio. `python -m scripts.course_smoke --plan` sends two synthetic Study Along questions and one frame. These checks use your plan allowance. The ordinary automated suites use simulated cloud responses.
@@ -114,6 +131,74 @@ The optional `brain.speech_models` installer adds about 986 MB of weights, inclu
 3. Try “Read your answers aloud” or “Speak a little slower”. **Advanced** contains the manual Find, Save and Discuss actions, window picker, speech replay buttons, model and background controls. Enable **Discuss with related notes** when you want up to three relevant excerpts included with a discussion.
 4. **Interrupt** cancels the turn and discards pending action proposals, search and sharing reviews. It ignores speech still being recognised or waiting to be processed. The microphone mode stays the same for your next utterance. **Stop mic & work** or **Ctrl+Shift+M** in the main window does the same and also disarms the microphone and cancels background work. In continuous microphone modes, saying “stop listening” or “microphone off” has the same effect as **Stop mic & work**. **Pause all** or **Esc** also clears the draft, visible conversation, session controls, selected window and replay. Capture and the wake detector start off.
 
+## Lessons from saved tasks
+
+1. Discuss an example in the desktop app. You might finish with “I want to learn about KV cache tomorrow, can you add that to my vault as a task?” Check the task and date on the preview before approving. You can also use an existing task.
+2. Open **Lessons**. Choose **Tasks**, **Interests** or **Notes** and search by title or text. Due reminders appear first. Check the short ID when titles match. A task alone is enough to start. For an interest or note you wrote, attach an explanation first. Only the title and approved lesson fields appear in that preview.
+3. Before the next discussion, choose **Use last discussion…** to attach context. Highlight your explanation and choose **My explanation**. You can also select your question separately and choose **My open question**. If the tutor finished answering, highlight the relevant part and choose **Keep selected tutor feedback**. Check that the quote makes sense in context. The app verifies the words against the reply. You decide whether the advice is sound.
+4. Review the chosen text. Choose **Save selection** to keep the highlighted text with this subject. This leaves your study agenda unchanged. **Pause all** clears the current exchange from the app. A new session can still use the excerpts you saved.
+5. When you return, open **Lessons**, select the subject and check the preview. For a model explanation, enable **Send only this preview once**. With sharing off, **Start lesson** opens the local preview. Either choice adds the subject to your study agenda, preserves any reminder and leaves mastery and review dates alone.
+
+The one-use choice resets when you switch subjects or open the history. It is separate from **Discuss with related notes**. The opening uses only the displayed subject and lesson fields. It omits previous chat, frames, other notes, local IDs and the rest of the original exchange. When you select ChatGPT the preview goes to OpenAI. The opening stays out of later ordinary chat history. Turn off **Allow a follow-up question** to request a short explanation without a quiz. Your existing no-question setting takes precedence.
+
+The note holds the selected text locally, with source and time information. The limits are 500 characters for the task or subject title, 1,600 for the explanation, 400 for a separate question and 600 for tutor feedback. The preview can focus on a shorter passage from a long explanation. Review it before sharing. [Idle preparation](WORKER.md) is optional. A separate T3 session can read the checkpoint through `read_memory`. Its provider can receive that result under T3's own permissions.
+
+### Follow a change of mind
+
+Choose the same subject after another discussion, then **Use last discussion…**. Highlight the new passages and choose how to save them.
+
+| Choice | What stays |
+| --- | --- |
+| **Add to history** | The earlier discussions and this update. An open question and a useful comparison can carry forward. |
+| **I changed my mind** | The dated history. Your new view takes precedence and previous questions and feedback become historical. |
+| **Replace all context** | Only the new selection. Check the confirmation before removing earlier selections and their analysis. |
+
+Each subject can hold 12 reviewed discussions. At the limit the app leaves the history intact. Choose replacement only if you want to discard it. An older selection without speaker records can be read or replaced.
+
+Choose **History** to inspect the local timeline. A prepared entry shows a date, speaker, excerpt and the reason for its label. An earlier tutor reply stays with its own attempt. Possible conflicts stay unsettled. These labels come from simple English wording rules and can miss a change or group statements incorrectly. **Back to preview** shows the smaller selection eligible for sharing. While preparation is pending or unavailable, **History** shows the approved words in order without inferred labels. You can start from the latest selection. For a local account of the saved evidence, select the subject and ask “Why do you think that?”
+
+**Mark resolved** removes all saved questions and feedback and records that you resolved the question. **Remove context…** clears the full lesson history. Correcting the underlying note clears its lesson context. Forgetting the note deletes its local record. Previously shared messages, backups and independent teaching records remain separate.
+
+### Review a new task with your explanation
+
+The desktop starts in **Saved subjects only**. To try the local pilot, open **Lessons**, choose **Review new tasks** and close the window. This applies to future discussions in this session. Nothing is saved automatically. To submit locally without a discussion provider, launch `.\.venv\Scripts\python.exe -m brain.live` with no model flags.
+
+1. Submit your explanation followed by one request for tomorrow. For example, “I picture a phone directory. Can I rule out half the names if they are shuffled? I want to study binary search tomorrow, can you add that to my vault?”
+2. Open **Lessons · Review task** and choose **Review tomorrow’s task…**. Opening Lessons interrupts any reply still in progress and clears the ordinary approval prompt. You can proceed even if the answer failed. Only a finished reply offers tutor feedback. Saying “yes” at the ordinary prompt saves the reminder alone.
+3. Check the date and wording. Highlight your own explanation, optionally select an open question and any useful tutor feedback, then choose **Save task and excerpts**. This writes one local reminder. It makes no model request and leaves your study agenda alone. The original discussion still uses your selected discussion provider. Starting a lesson later has its own sharing choice.
+
+Both excerpt paths accept submitted keyboard text, deliberately submitted dictation or speech confirmed through **Review speech**. Hands-free submissions without review, frames and discussions with related notes are ineligible. A quotation or recognised source attribution can disqualify the whole passage, even if you highlight just a few words. Restate your own reasoning in a fresh discussion. The app cannot detect every paraphrase or identify the speaker of recorded audio.
+
+**Private · no excerpts** blocks both paths for new discussions. The **Lessons** selector asks before clearing the session, including drafts and microphone activity. **Pause all** clears the current exchange, turns off new task reviews and keeps an active private setting until you leave it or close the client. Private mode still permits deliberate note saves, opening existing lessons and ordinary provider requests. It does not change settings in T3 or Study Along.
+
+### Inspect, correct or forget a memory
+
+Type **Memory status** in the desktop chat to see the current session mode and the vault’s discussion setting. These commands run locally. Automatic capture stays off.
+
+| Say or type | What happens |
+| --- | --- |
+| “Pause memory” | Blocks new discussion excerpts for this vault across restarts. It also disables **Discuss with related notes**. |
+| “Resume memory” | Allows deliberate selection again. New task reviews stay off until you choose them. |
+| “Start a private session” | Blocks new discussion excerpts and related note lookup in this desktop session only. |
+| “End private session” | Starts a fresh standard session. A vault pause still applies. |
+| “What have I been interested in lately?” or “What did we leave unresolved?” | Shows recent saved interests or questions, including open questions on saved subjects. The first result is selected. |
+| “What do you remember about caching?” or “What changed in my understanding of caching?” | Looks for that wording in saved material. Shows up to five dated matches. A corrected explanation alone cannot prove progress. |
+| “Why do you think that?” | Shows the selected record, the approved passages and their speakers, or the sources behind an assistant interpretation. |
+
+Changing either setting clears the current chat, drafts, pending actions and microphone session. Type or review speech to resume memory, end a private session or submit a correction to an explanation. You can still deliberately save a note, open an earlier lesson and send a request to the configured model. Private mode does not turn off that model or change other apps’ permissions.
+
+Choose the subject under **Lessons** or find a note in chat. Check the title and short identifier in the confirmation. Say **yes** within one minute to approve that exact change or **cancel** to keep the record. A different selection or an edit invalidates the approval.
+
+| Request | Scope |
+| --- | --- |
+| “Forget tutor feedback” | Removes every saved tutor reply from this subject. Keeps your explanations and questions. |
+| “Forget my open question” | Removes every saved question and tutor reply from this subject. It makes no claim that you resolved it. |
+| “Correct my explanation to Only fresh pages can be reused.” | Replaces the full lesson history with this correction. Use **I changed my mind** to keep earlier views. |
+| “Forget lesson context” | Removes the full lesson history. The note and any reminder remain. |
+| “Forget that note” | Deletes the selected managed note and its attached evidence. For an imported read-only note, excludes it locally and leaves the original in place. |
+
+Corrections and withdrawals remove dependent local summaries and invalidate pending work. The app clears old chat context and playback before another discussion. Independent notes and formal reviews remain. These controls cannot retract messages already sent, erase backups or change another app’s copy of an earlier answer.
+
 ## Conversation settings
 
 Type a question, ask in Study Along or speak when the mic is active. **Read aloud** also speaks clarification questions and acknowledgements. In a new desktop discussion, an open-ended concept question may get one quick choice between an overview and a lesson. Reply in your own words, for example “I already know about attention.” The assistant keeps your original question for the follow-up. An attached frame, a course or an explicit request for depth skips this opening choice.
@@ -158,7 +243,17 @@ Both clients share `data/voice/audio.json` on this PC. Existing microphone prefe
 
 Say “stop listening” during a recognised turn or use the visible controls. In the desktop main window, **Ctrl+Shift+M** disarms the microphone and cancels speech. **Interrupt** ends one-shot dictation and discards any unfinished transcript. A continuous desktop mic mode stays active for your next utterance. In Study Along, **Interrupt** disarms the microphone. The desktop microphone times out after 15 minutes without detected interaction. In Study Along the activity timeout applies, so continuous playback keeps an explicitly selected mic mode active.
 
-**Review speech** pauses the desktop microphone after a spoken question and offers an editable draft. Choose **Discuss** or **Discard**. The regular editor is separate. **Advanced → Session spellings** accepts up to eight comma-separated terms of 32 characters each. Select **Apply** after editing. Escape clears the spellings and the draft. The desktop **Dictate** action always uses the editor.
+**Review speech** pauses the desktop microphone after a spoken question and offers an editable draft. Choose **Discuss**, **Continue speaking** or **Discard**. The regular editor is separate. **Advanced → Session spellings** accepts up to eight comma-separated terms of 32 characters each. Select **Apply** after editing. Escape clears the spellings and the draft. Ordinary desktop **Dictate** places text in the editor.
+
+### Thinking aloud
+
+In an open microphone mode on desktop or in Study Along, say **“Let me think out loud”** by itself. Wait for **Still listening**. You can now speak several complete sentences and pause to find a word. Say **“I'm done, go ahead”** to submit the whole thought once, or **“Discard that draft”** to abandon it. **“Stop listening”** disarms the microphone. **“Privacy pause”** clears the desktop session or ends the Study Along invitation. Previously saved records remain.
+
+“Give me a moment” also starts a hold. With speech and questions enabled, the assistant can acknowledge a hold or presence check once. Speaking again interrupts that acknowledgement. The assistant stays quiet during ordinary thinking pauses. It can recognise some incomplete clauses automatically. If your opening sentence sounds like a complete request, use the explicit hold first.
+
+After 30 seconds of quiet, unfinished text moves to review and the microphone switches off. **Continue speaking** adds one more dictation and returns to review. Edit the wording, choose **Discuss** on desktop or **Send** in Study Along, or discard it. Review also opens if a draft exceeds 12,000 characters or the provider cannot fit an ordinary question with its evidence. Shorten it before retrying. If a single recognition result takes the draft past 24,000 characters, the client reports the failure and sends nothing. A recording gap can also require a fresh start.
+
+Speech stays with the original screen selection or sampled lesson position. Changing the source can clear a draft. An expired frame or approval needs a fresh selection or review. Study Along pauses the video on the first onset. If the player advances briefly before pausing, a later frame cannot stand in for the one you asked about. See the [spoken draft rules](specifications/voice.md#local-baseline).
 
 ## Speech controls
 
@@ -180,6 +275,8 @@ Run `python -m scripts.speech_compare` to compare Whisper and Parakeet on identi
 Run `python -m scripts.voice_smoke` with the portable voice and discussion models installed. The presence check uses a paced synthetic “Can you hear me?” with warm Whisper and Kokoro. Three Natural-mode trials on the development PC produced a median of 454 ms from the end of generated input to the first non-silent reply sample in memory. An earlier run before adaptive timing and caching measured 1,087 ms. The generated clip includes a short trailing silence. This measurement excludes wake detection, UI scheduling, real microphone and headphone buffering, and cloud generation. The app caches the fixed presence reply only in memory.
 
 ### Onset preloading
+
+Preloading now waits for the listener to finish the spoken request. An unfinished draft uses no discussion request. The earlier timing measurements below used preloading at the start of speech.
 
 Select **Advanced → Preload on speech** on the desktop or use **More options** in Study Along. It is off by default. Set `AI_TEACHER_VOICE_WARMUP=1` in the launching environment to start with it checked. The desktop prepares the selected discussion model. Study Along prepares the 8B text model, so a visual question can still incur a model switch. Passive following never triggers the preload. A speculative load lasts about 30 seconds. A completed answer normally keeps the model resident for 60 seconds.
 

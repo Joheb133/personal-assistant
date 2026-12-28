@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 92" fill="none">
+  <defs>
+    <linearGradient id="planet" x1=".2" y1=".1" x2=".95" y2=".8"><stop stop-color="#ead3ff"/><stop offset=".32" stop-color="#b395fb"/><stop offset=".7" stop-color="#7551da"/><stop offset="1" stop-color="#302365"/></linearGradient>
+    <linearGradient id="ring" x2=".96" y2=".28"><stop stop-color="#9784ed"/><stop offset=".42" stop-color="#ffdcfd"/><stop offset="1" stop-color="#c5a5ff"/></linearGradient>
+    <linearGradient id="bulb" x2=".35" y2="1"><stop stop-color="#a2ffeb"/><stop offset=".46" stop-color="#53c4c6"/><stop offset="1" stop-color="#24638b"/></linearGradient>
+    <linearGradient id="audio" x2=".84" y2="1"><stop stop-color="#ffdcad"/><stop offset=".38" stop-color="#ffa088"/><stop offset="1" stop-color="#ae4d79"/></linearGradient>
+    <clipPath id="sphere"><circle r="26"/></clipPath>
+    <path id="star" d="M0-5Q.5-.5 4 0Q.5.5 0 5Q-.5.5-4 0Q-.5-.5 0-5Z"/>
+  </defs>
+  <g transform="translate(60 45) rotate(-23)">
+    <ellipse rx="47" ry="10" stroke="#ab8dff" stroke-width="2"/>
+    <circle r="26" fill="url(#planet)"/>
+    <g clip-path="url(#sphere)" stroke="#ffdefa" opacity=".22"><path d="M-25-20Q-2-2 26-18M-25-15Q-2 1 32-13M-26 13Q0 24 26 11" stroke-width="3"/><path d="M-24-9Q-3 6 22-4M-23 17Q0 28 26 14" stroke-width="1"/></g>
+    <path d="M-47 0A47 10 0 0 0 47 0" stroke="url(#ring)" stroke-width="4"/>
+    <path d="M-52 2A52 13 0 0 0 52 2" stroke="#ac9ded" stroke-width=".8"/>
+  </g>
+  <g fill="#e1caff"><use href="#star" x="21" y="24"/><use href="#star" x="93" y="65"/><circle cx="82" cy="12" r="1.6"/><circle cx="34" cy="78" r="1.2"/><circle cx="10" cy="49" r="1.2"/></g>
+  <g transform="translate(180 46)" stroke="url(#bulb)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+    <g id="half">
+      <path d="M0-23C0-33-14-35-18-26Q-28-26-29-15C-38-11-40-1-35 5Q-40 19-25 23C-21 34-3 34 0 23Z" fill="#326474" fill-opacity=".72"/>
+      <path d="M-18-26q-2 9 5 10m-16 1q8-2 11 8m-17 12q5-7 12-6m-2 24q-2-12 9-11m4-16q6 3 2 11m0 14q2-9 10-9m-8-35q1 7 8 8"/>
+    </g>
+    <use href="#half" transform="scale(-1 1)"/>
+    <path d="M-38 0h-6l-4 5m5-18-5-4m7 37-4 4M38-2h6l4-5m-8 22 6 4m-9-41 5-6" stroke-width="1.2"/>
+    <g fill="#9bfae4" stroke="none"><circle cx="-48" cy="5" r="2"/><circle cx="-48" cy="-17" r="2"/><circle cx="-45" cy="24" r="2"/><circle cx="48" cy="-7" r="2"/><circle cx="46" cy="19" r="2"/><circle cx="42" cy="-28" r="2"/></g>
+  </g>
+  <g transform="translate(298 46) rotate(-10)">
+    <circle r="32" fill="#653c58" stroke="#eb957f" stroke-width="1.5"/>
+    <g stroke="#ffbe92" stroke-opacity=".46"><circle r="28"/><circle r="24"/><circle r="21"/><circle r="18"/></g>
+    <path d="M-30-10l20 7 5-6-10-19zM30 10L10 3l-5 6 10 19z" fill="#ffb28e" opacity=".34"/>
+    <circle r="13" fill="url(#audio)"/><circle r="3" fill="#4a3049"/>
+    <path d="M16 19c-6-1-13 3-13 7 0 7 15 5 16-2V5l18-3v12c-8-1-14 3-14 7 0 8 17 6 17-3V-7L16-3Z" fill="#ffc59d" stroke="#623a4e" stroke-width="1"/>
+  </g>
+  <g fill="#ffcda6"><use href="#star" x="260" y="22"/><use href="#star" x="334" y="18"/><circle cx="260" cy="66" r="1.5"/><circle cx="345" cy="51" r="1.5"/></g>
+</svg>

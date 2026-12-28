@@ -40,7 +40,7 @@ def test_offline_voice_regression_is_reproducible_without_settings_devices_or_mo
 
 
 def test_failed_dispatch_cannot_pass_silently(monkeypatch):
-    def failed(*args):
+    def failed(*args, **kwargs):
         raise RuntimeError("sensitive exception detail")
 
     monkeypatch.setattr(Dispatcher, "dispatch", failed)

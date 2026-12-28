@@ -8,6 +8,7 @@ from mcp.client.stdio import stdio_client
 
 from brain.activity import Activity
 from brain.handoff import Handoff
+from brain.lesson import Exchange
 from brain.memory import MemoryService
 
 
@@ -167,6 +168,16 @@ def test_stdio(tmp_path):
                 "capture_memory", {"kind": "task", "body": "Plan a playtest"}
             )
             ref = json.loads(task.content[0].text)["ref"]
+            # Only explicit MCP arguments reach a task. A previous tool result,
+            # plan or chat history cannot supply a desktop observation.
+            assert (
+                not {"exchange", "lesson_evidence", "events", "history"}
+                & schemas["capture_memory"]["properties"].keys()
+            )
+            opened = await client.call_tool("read_memory", {"ref": ref})
+            record = json.loads(opened.content[0].text)
+            assert record["body"] == "Plan a playtest" and "lesson" not in record
+            assert "rulebook" not in str(record)
             delayed = await client.call_tool(
                 "revise_memory",
                 {"action": "defer", "ref": ref, "until": "2020-01-01T00:00:00+00:00"},
@@ -180,5 +191,36 @@ def test_stdio(tmp_path):
                 {"suggestion_id": weekly["suggestion_id"], "action": "later"},
             )
             assert json.loads(action.content[0].text)["until"]
+
+            # The desktop approves the excerpts. A new T3 lookup has only the
+            # ordinary task reference and cannot see the rest of the exchange.
+            library = MemoryService(tmp_path / "vault", tmp_path / "test.db", {})
+            try:
+                task = library.read_memory(ref)
+                library.edit_lesson(
+                    ref,
+                    task["revision"],
+                    "save",
+                    exchange=Exchange(
+                        "turn",
+                        "2026-03-17T17:00:00Z",
+                        "Like a relay. Whose turn? Private detail.",
+                        "Each player passes the baton.",
+                    ),
+                    reasoning="Like a relay.",
+                    question="Whose turn?",
+                )
+            finally:
+                library.close()
+            await client.call_tool("reindex_memories", {})
+            read = await client.call_tool("read_memory", {"ref": ref})
+            checkpoint = json.loads(read.content[0].text)["lesson"]
+            assert checkpoint["source"] == ref
+            assert [event["speaker"] for event in checkpoint["events"]] == ["learner"]
+            assert checkpoint["learner_explanation"] == "Like a relay."
+            assert checkpoint["open_question"] == "Whose turn?"
+            assert not checkpoint["tutor_feedback"]
+            assert "Private detail" not in repr(read.content)
+            assert "baton" not in repr(read.content)
 
     asyncio.run(run())

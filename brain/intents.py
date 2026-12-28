@@ -4,6 +4,7 @@ import re
 
 from .conversation import saved_preference
 from .inventory import REVIEWABLE
+from .task_evidence import tomorrow_task
 
 # A conjunction or comma separates requests only when a new request follows.
 # Replay uses the same boundary to keep compound topic names intact.
@@ -78,24 +79,6 @@ def split_requests(text):
         )
         discussion = True
     return requests, discussion
-
-
-def tomorrow_task(text):
-    """Extract one explicit task from a discussion for a local preview only."""
-    matches = list(
-        re.finditer(
-            r"(?:^|[.!?\n])\s*(?:anyways?[, ]+)?i (?:want|need|would like) to "
-            r"(?P<body>[^.!?\n]{1,500}?) tomorrow[,.;!\s]+"
-            r"(?:(?:can|could|would) you )?(?:please )?(?:add|save|put) "
-            r"(?:that|this|it) (?:to|in|into) my (?:vault|notes|to[- ]do list)"
-            r"(?: as (?:a task|something to do|a to[- ]do))?(?: (?:for )?tomorrow)?"
-            r"(?=[.?!\n]|$)",
-            text,
-            re.IGNORECASE,
-        )
-    )
-    if len(matches) == 1:
-        return matches[0]["body"].strip()
 
 
 def _request(text):
@@ -203,11 +186,108 @@ def help_request(text):
         return "help", {"all": True}
 
 
+def memory_request(text):
+    """Match standalone requests locally, before any conversational fallback."""
+    phrase = control_phrase(text)
+    for command, phrases in (
+        (
+            "status",
+            (
+                "memory status",
+                "show memory status",
+                "is memory on",
+                "is memory paused",
+                "are you remembering this",
+                "what are your memory settings",
+            ),
+        ),
+        (
+            "pause",
+            (
+                "pause memory",
+                "pause discussion memory",
+                "stop remembering our discussions",
+            ),
+        ),
+        ("resume", ("resume memory", "resume discussion memory")),
+        (
+            "private",
+            (
+                "start a private session",
+                "start private session",
+                "go private",
+                "private session",
+            ),
+        ),
+        (
+            "end_private",
+            (
+                "end private session",
+                "end the private session",
+                "exit private mode",
+                "leave private session",
+            ),
+        ),
+        (
+            "inspect",
+            (
+                "why do you think that",
+                "why do you remember that",
+                "what do you remember about that",
+                "show my evidence",
+                "show the evidence",
+                "inspect that memory",
+            ),
+        ),
+        (
+            "interests",
+            ("what have i been interested in lately", "what are my interests"),
+        ),
+        (
+            "open",
+            (
+                "what did we leave unresolved",
+                "what questions did we leave open",
+                "show my open questions",
+            ),
+        ),
+    ):
+        if phrase in phrases:
+            return "memory_control", {"command": command}
+    if m := re.fullmatch(
+        r"(what changed in my understanding of|what do you remember about) (.+)", phrase
+    ):
+        return "memory_control", {
+            "command": "changes" if m[1].startswith("what changed") else "topic",
+            "query": m[2],
+        }
+    if m := re.fullmatch(
+        r"(?:forget|remove|delete) (?:(?:that|this|my|the|your) )?(lesson context|lesson evidence|explanation|tutor feedback|feedback|open question|question)",
+        phrase,
+    ):
+        field = m[1]
+        return "revise_memory", {
+            "action": "forget_feedback"
+            if "feedback" in field
+            else "forget_question"
+            if "question" in field
+            else "remove"
+        }
+    if m := re.fullmatch(
+        r"(?:correct|change|replace|update) (?:(?:that|my|the) )?explanation (?:to|with) (.+)",
+        _request(text),
+        re.IGNORECASE | re.DOTALL,
+    ):
+        return "revise_memory", {"action": "correct_explanation", "body": m[1]}
+
+
 def intent(text, previous=""):
     if saved_preference(text):
         return None
     raw = _request(text)
     phrase = control_phrase(text)
+    if request := memory_request(text):
+        return request
     if phrase in PREVIEW_BUTTONS:
         # A button label supplies neither approval nor a note body.
         return None

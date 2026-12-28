@@ -5,6 +5,7 @@ import base64
 import json
 import os
 import re
+from time import monotonic
 
 import httpx
 
@@ -17,6 +18,7 @@ from .provider_budget import (
     ProviderBudget,
     encode,
 )
+from .usage import quota, token_counts
 
 
 async def response_data(response):
@@ -210,6 +212,8 @@ class PlanChat(Chat):
                 },
             ) as response,
         ):
+            if windows := quota(response.headers):
+                yield {"quota": windows}
             checked(response)
             produced = False
             async for data in response_data(response):
@@ -217,8 +221,20 @@ class PlanChat(Chat):
                     break
                 event = json.loads(data)
                 kind = event["type"]
+                if kind in (
+                    "response.completed",
+                    "response.failed",
+                    "response.incomplete",
+                ):
+                    result = event.get("response")
+                    if isinstance(result, dict) and (
+                        counts := token_counts(result.get("usage"))
+                    ):
+                        yield counts
                 if kind in ("response.output_text.delta", "response.refusal.delta"):
                     delta = event["delta"]
+                    if not isinstance(delta, str):
+                        raise PlanError("Unexpected response format.")
                     if delta:
                         produced = produced or bool(delta.strip())
                         yield delta
@@ -235,6 +251,8 @@ class PlanChat(Chat):
     def _stream(self, question, history, image, stopped, style, *, reservation=None):
         if stopped.is_set():
             return
+        started = 0
+        index = None
         try:
             with reservation or self.budget.reserve(stopped=stopped) as slot:
                 wire = self.prepare(question, history, image, style)
@@ -255,7 +273,10 @@ class PlanChat(Chat):
                     # The runner and HTTP client can both take time to initialise.
                     if stopped.is_set():
                         raise asyncio.CancelledError
+                    nonlocal index, started
                     self.budget.dispatch(slot, wire, image)
+                    started = monotonic()
+                    index = self.budget.usage.start(self.model)
 
                 # Cancel blocked reads as well as discarding stale tokens.
                 with asyncio.Runner() as runner:
@@ -266,7 +287,10 @@ class PlanChat(Chat):
                                 part = runner.run(next_part(events, stopped))
                             except StopAsyncIteration:
                                 return
-                            if part:
+                            if isinstance(part, dict):
+                                if index is not None:
+                                    self.budget.usage.update(index, **part)
+                            elif part:
                                 yield part
                     finally:
                         runner.run(events.aclose())
@@ -279,6 +303,13 @@ class PlanChat(Chat):
             raise PlanError(
                 "ChatGPT request failed. Check sign-in and connection in Assistant Models."
             ) from None
+        finally:
+            if index is not None:
+                self.budget.usage.update(
+                    index,
+                    running=False,
+                    elapsed_ms=round((monotonic() - started) * 1000),
+                )
 
 
 async def next_part(events, stopped):

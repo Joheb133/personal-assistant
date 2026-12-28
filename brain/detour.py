@@ -6,16 +6,16 @@ import re
 from urllib.parse import quote
 from uuid import uuid4
 
-from .activity import Activity, clock, seconds, source_key
+from .activity import Activity, seconds, source_key
 
 _MODES = ("follow", "study", "teach", "collaborate")
 _TIMED_LINE = re.compile(r"^\[(\d+(?:\.\d+)?)s\] (.+)$", re.MULTILINE)
 _SENTENCE_END = re.compile(r"""[.!?]["'’”)]*$""")
 
 
-def _replay_at(a: Activity, passage: str) -> float:
+def _replay_at(a: Activity, passage: str, *, at=None) -> float:
     """Estimate a sentence boundary in media time without storing source text."""
-    at = a.position
+    at = a.position if at is None else at
     start = max(0, at - 20)
     fallback = max(0, at - 8)
     # Pasted lines and captions are timestamped near the start of a cue.
@@ -62,6 +62,9 @@ def other(a: Activity) -> dict | None:
                AND ref<>? AND status NOT IN ('archived','deferred')
                AND json_type(meta,'$.activity.detour')='object'
                AND json_extract(meta,'$.activity.source')=json_extract(meta,'$.activity.detour.source')
+               AND (json_extract(meta,'$.activity.type') <> 'article' OR (
+                    length(json_extract(meta,'$.activity.revision')) > 0
+                    AND json_extract(meta,'$.activity.revision')=json_extract(meta,'$.activity.detour.revision')))
                ORDER BY coalesce(json_extract(meta,'$.updated'),captured_at) DESC LIMIT 1""",
             (a.ref,),
         ).fetchone()
@@ -77,7 +80,8 @@ def other(a: Activity) -> dict | None:
 
 def _matches(a, pin):
     return (
-        pin["source"] == a.url
+        not pin.get("unverified")
+        and pin["source"] == a.url
         and pin["kind"] == a.kind
         and pin["revision"] == a.source_revision
     )
@@ -100,10 +104,17 @@ def info(a: Activity) -> dict | None:
         reason = "The original source or revision changed. Check the original lesson before resuming."
     elif pin["kind"] == "article" and not pin["anchor"]:
         reason = "This section has no anchor. Return to the heading manually."
-    return {**pin, "available": not reason, "reason": reason, "resume_url": _link(pin)}
+    return {
+        **pin,
+        "available": not reason,
+        "reason": reason,
+        "resume_url": _link(pin) if _matches(a, pin) else None,
+    }
 
 
-def begin(a: Activity, question: str, mode=None, passage="") -> dict:
+def begin(
+    a: Activity, question: str, mode=None, passage="", *, exact=False, at=None
+) -> dict:
     """Keep the original pin across follow-up questions, seeks and restarts."""
     pin = info(a)
     if pin:
@@ -112,6 +123,7 @@ def begin(a: Activity, question: str, mode=None, passage="") -> dict:
         a.mode = "teach"
         return pin
     mode = a.mode if mode is None else mode
+    at = a.position if at is None else at
     if mode not in _MODES or not question.strip():
         raise ValueError("Choose a discussion mode and a question for the detour.")
     a.state["detour"] = {
@@ -121,9 +133,11 @@ def begin(a: Activity, question: str, mode=None, passage="") -> dict:
         "revision": a.source_revision,
         "question": question.strip()[:450],
         "mode": mode,
-        "location": a.location(),
-        "at": a.position,
-        "replay_at": _replay_at(a, passage) if a.kind == "video" else 0,
+        "location": a.location(at=at),
+        "at": at,
+        "replay_at": (at if exact else _replay_at(a, passage, at=at))
+        if a.kind == "video"
+        else 0,
         "rate": a.state.get("speed", 1),
         "anchor": a.state.get("anchor", ""),
     }
@@ -152,9 +166,8 @@ def context(a: Activity, *, questions=True, preview="") -> str:
         if turn["location"] == pin["location"] and turn["question"] == pin["question"]:
             data["previous_assistant_explanation"] = turn["assistant"][:400]
             break
-    if a.kind == "video":
-        key = clock(int(pin["at"] // 300) * 300)
-        data["approximate_topic_hints"] = a.state["outline"].get(key, [])[:6]
+    if a.kind == "video" and pin["at"] <= a.position:
+        data["local_topic_summaries"] = a.topics(at=pin["at"])
     return (
         "Teach the prerequisite with a small worked example and connect it to the original question. "
         + ("Invite the learner to try one step only when useful. " if questions else "")

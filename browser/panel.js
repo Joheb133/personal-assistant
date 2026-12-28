@@ -28,9 +28,196 @@ let info,
   answerId = null,
   question = "";
 let pos = 0,
-  epoch = 0;
+  epoch = 0,
+  seeking = false;
 let transcript = [];
 let point = null;
+let guided = null;
+const practiceSections = ["guidedLink", "guidedPreview", "guidedExercise", "guidedFeedback"];
+function clearGuided() {
+  if (!guided) return;
+  if (guided.started) $("answer").textContent = $("context").textContent = "";
+  guided = null;
+  $("quickHere").hidden = !saved?.quickPractice;
+  $("guided").hidden = true;
+  $("guidedChoice").replaceChildren();
+  for (const id of ["guidedWork", "guidedDetails", "guidedTitle", "guidedStatus"])
+    $(id).textContent = "";
+  for (const id of ["guidedTopic", "guidedAttempt", "guidedRating", "guidedMastery", "guidedKind", "guidedObservation"])
+    $(id).value = "";
+}
+function practiceStage(section, title, status = "") {
+  $("guided").hidden = false;
+  $("quickHere").hidden = true;
+  $("guidedTitle").textContent = title;
+  $("guidedStatus").textContent = status;
+  $("skipPractice").textContent = section ? "Skip" : "Close";
+  for (const name of practiceSections) $(name).hidden = name !== section;
+  $("guided").scrollIntoView?.({ block: "nearest" });
+}
+function practicePending(action, text) {
+  guided.pending = action;
+  guided.commandId = null;
+  $("guidedStatus").textContent = text;
+  for (const id of ["linkTopic", "startPractice", "checkPractice", "savePractice", "guidedChoice", "guidedAttempt"])
+    $(id).disabled = !!action;
+}
+$("guidedPractice").onclick = () => {
+  if (!point || point.revised || !saved?.guidedPractice) return;
+  cancel();
+  if (info.kind === "video") control("pause");
+  $("point").open = false;
+  guided = {};
+  practiceStage(null, "Guided practice");
+  practicePending("preview", "Checking linked topics…");
+  post({ op: "guided", action: "preview", epoch, point: point.id });
+};
+$("guidedChoice").onchange = () => {
+  const item = guided?.options?.[$("guidedChoice").value];
+  if (!item) return;
+  $("guidedDetails").textContent = Object.entries(item)
+    .map(([name, value]) => name + " · " + value).join("\n");
+};
+function previewPractice(msg) {
+  if (!guided || !["preview", "link"].includes(guided.pending)) return;
+  guided = { key: msg.key, options: msg.options };
+  practicePending(null, "");
+  $("guidedTopic").value = "";
+  if (!msg.options.length) {
+    practiceStage("guidedLink", "Link a topic");
+    return $("guidedTopic").focus();
+  }
+  $("guidedChoice").replaceChildren(...msg.options.map((item, i) =>
+    new Option(item.Topic + (item["Prerequisite for"] ? " → " + item["Prerequisite for"] : ""), String(i))));
+  $("guidedChoice").value = "0";
+  $("guidedChoice").onchange();
+  practiceStage("guidedPreview", "Guided practice");
+}
+$("linkTopic").onclick = () => {
+  if (!guided?.key || guided.pending || guided.options.length) return;
+  const topic = $("guidedTopic").value.trim();
+  if (!topic) return $("guidedTopic").focus();
+  practicePending("link", "Adding to the study agenda…");
+  post({ op: "guided", action: "link", key: guided.key, epoch, topic });
+};
+function practiceTurn(action, fields) {
+  if (!guided || (!guided.key && action !== "quick") || guided.pending || answerId != null) return;
+  guided.started = true;
+  answerId = ++serial;
+  $("answer").textContent = "";
+  practicePending(action, action === "check" ? "Checking your reasoning…" : "Preparing an exercise…");
+  post({ op: "guided", action, key: guided.key, epoch, request: answerId, ...fields });
+}
+function quickPractice(here, origin = null) {
+  if (!saved?.quickPractice) return show(upgradeNotice);
+  if (closed || !session || reviewMoment || seeking) return;
+  if (!here && (!point || point.revised || point.ignored_session === session))
+    return show("Choose a current question or say “Quiz me on this part”.");
+  cancel();
+  if (info.kind === "video") control("pause");
+  $("point").open = false;
+  guided = { quick: true };
+  practiceStage(null, "Quick practice");
+  practiceTurn("quick", {
+    point: here ? null : point.id, mode: $("mode").value || "follow",
+    ...(origin && { voiceAt: origin.at }),
+  });
+}
+$("quickPractice").onclick = () => quickPractice(false);
+$("quizHere").onclick = () => quickPractice(true);
+$("startPractice").onclick = () => practiceTurn("start", {
+  choice: Number($("guidedChoice").value), mode: $("mode").value || "follow",
+});
+function checkPractice(origin = null) {
+  const answer = $("guidedAttempt").value.trim();
+  if (!answer) return $("guidedAttempt").focus();
+  if (tooLong(answer)) {
+    $("guidedStatus").textContent = "Shorten your answer to " + saved.questionChars + " characters. Nothing sent.";
+    return $("guidedAttempt").focus();
+  }
+  practiceTurn("check", { answer, ...(origin && { voiceAt: origin.at }) });
+}
+$("checkPractice").onclick = () => checkPractice();
+function showPracticeReply(msg) {
+  const turn = msg.guided;
+  if (!guided || !turn.key || !!guided.quick !== !!turn.quick) return;
+  if (guided.pending === "quick" && turn.stage === "exercise") guided.key = turn.key;
+  if (turn.key !== guided.key) return;
+  practicePending(null, "");
+  guided.stage = turn.stage;
+  $("answer").textContent = msg.text;
+  $("answer").scrollTop = 0;
+  if (turn.stage === "exercise") {
+    practiceStage("guidedExercise", "Your turn", "Say “My answer is…” or type your reasoning.");
+    $("guidedAttempt").focus();
+    show("Practice · session only");
+  } else if (turn.stage === "feedback") {
+    if (guided.quick) {
+      practiceStage(null, "Feedback · no grade saved", "Say “Back to the lesson” to continue.");
+      show("Practice complete");
+      $("answer").scrollIntoView?.({ block: "start" });
+      return;
+    }
+    guided.receipt = turn.receipt;
+    $("guidedWork").textContent = turn.exercise + "\n\nYour answer\n" + turn.answer;
+    practiceStage("guidedFeedback", "Review · " + turn.topic);
+    show("Feedback · no review saved");
+  }
+  $("answer").scrollIntoView?.({ block: "start" });
+}
+// Only an explicit attempt for this exercise bypasses ordinary conversation.
+// Capture the original words, including punctuation, after the spoken lead-in.
+function practiceCommand(submitted, phrase, isVoice, origin) {
+  const command = phrase.replace(/^(?:can|could|would) you (?:please )?/, "");
+  if (/^(?:quiz me(?: on (?:that|this|this part|this question))?|give me a practice question|another practice question)$/.test(command)) {
+    if (!isVoice) $("question").value = "";
+    if (guided?.pending) return true;
+    const here = command.endsWith("this part") || (!point && !command.endsWith("this question"));
+    quickPractice(here, origin);
+    return true;
+  }
+  if (guided && /^(?:skip|cancel|close) (?:this |the )?(?:exercise|practice)$/.test(command)) {
+    if (!isVoice) $("question").value = "";
+    $("skipPractice").onclick();
+    return true;
+  }
+  const answer = submitted.match(/^(?:jarvis[,\s]+)?my (?:answer|reasoning) is\b(?:[.!?…]+(?=\s|$))?[:,\s]*([\s\S]*)$/i);
+  if (!answer || (!guided && !origin?.exercise)) return false;
+  if (guided?.stage !== "exercise" || guided.pending || (isVoice && origin?.exercise !== guided.key)) {
+    show("Wait for the current exercise, then give your answer.");
+    return true;
+  }
+  const text = answer[1].trim();
+  if (!text) {
+    $("guidedStatus").textContent = "Include your reasoning after “My answer is…”. Nothing sent.";
+    return true;
+  }
+  if (!isVoice) $("question").value = "";
+  $("guidedAttempt").value = text;
+  checkPractice(origin);
+  return true;
+}
+$("savePractice").onclick = () => {
+  if (!guided?.receipt || guided.pending) return;
+  for (const id of ["guidedRating", "guidedMastery", "guidedKind", "guidedObservation"]) {
+    if (!$(id).value.trim()) {
+      $("guidedStatus").textContent = "Choose both ratings and describe one gap or strength.";
+      return $(id).focus();
+    }
+  }
+  practicePending("save", "Saving your review…");
+  post({
+    op: "guided", action: "save", key: guided.key, epoch, receipt: guided.receipt, confirmed: true,
+    rating: Number($("guidedRating").value), mastery: Number($("guidedMastery").value),
+    kind: $("guidedKind").value, observation: $("guidedObservation").value.trim(),
+  });
+};
+$("skipPractice").onclick = () => {
+  const saving = guided?.pending === "save";
+  cancel();
+  show(saving ? "Check the study agenda for the submitted review." : "Practice closed");
+};
+
 let offer = null;
 function renderExperiment(value, expand = true) {
   offer = value;
@@ -68,7 +255,7 @@ function renderDetour(pin, mode) {
   $("detour").hidden = !pin;
   if (pin) {
     priorMode = pin.mode;
-    if (pin.available || (!pin.anchor && pin.revision === info.revision))
+    if (pin.available || (!pin.unverified && !pin.anchor && pin.revision === info.revision))
       $("mode").value = "teach";
     $("detourTitle").textContent = "Teaching detour · " + pin.location;
     $("detourQuestion").textContent = pin.reason || pin.question;
@@ -92,29 +279,47 @@ $("discard").onclick = () => {
   cancel();
   post({ op: "discard_detour" });
 };
+function renderTopics(topics = [], previous = false) {
+  const card = $("lessonTopics");
+  card.hidden = !topics.length;
+  if (previous || card.hidden) card.open = !card.hidden;
+  $("topicTitle").textContent = previous ? "Last session · Topic summary" : "Topic summary";
+  $("topicDetails").textContent = topics.map((topic) =>
+    topic.location + " · " + topic.speaker + "\n" + topic.summary).join("\n\n");
+}
+function renderExplanation() {
+  // Keep the Replay control available without revealing a later answer.
+  const ahead = info?.kind === "video" && epoch > 0 && point?.at > pos;
+  const text = point?.assistant && !point.revised && !seeking && !ahead
+    ? "Previous explanation · " + point.assistant
+    : "";
+  if ($("pointAnswer").textContent !== text) $("pointAnswer").textContent = text;
+}
 function renderPoint(value, expand = false) {
   const changed = point?.id !== value?.id;
+  if (guided && (changed || value?.revised)) cancel();
   point = value;
+  renderExplanation();
   $("point").hidden = !point || (!expand && point.ignored_session === session);
   if (!point) return;
   if (changed || expand) $("point").open = expand;
   const pinned = point.status === "open";
   $("pointTitle").textContent =
-    (pinned ? "Open question" : "Revisit this question?") +
+    (point.revised ? "Earlier version" : pinned ? "Open question" : "Revisit this question?") +
     " · " +
     point.location;
   $("pointQuestion").textContent = point.question;
-  $("pointAnswer").textContent = point.assistant
-    ? "Previous explanation · " + point.assistant
-    : "";
   $("pin").hidden = pinned;
   $("practice").hidden = !!point.revised;
+  $("guidedPractice").hidden = !saved?.guidedPractice || !!point.revised;
+  $("quickPractice").hidden = !saved?.quickPractice || !!point.revised || point.ignored_session === session;
   $("revisit").hidden =
     point.revised || (info.kind === "article" && !point.anchor);
   $("revisit").textContent = info.kind === "video" ? "Replay" : "Go to section";
 }
 function questionAction(action) {
   if (!point) return show("No question to revisit.");
+  if (guided) cancel();
   const event = { op: "question_action", action, id: point.id };
   if (action === "practice") return generateFromCard(event, "point");
   post(event);
@@ -156,6 +361,7 @@ function post(event) {
       // the matching player command is still waiting for its destination.
       if (event.op !== "cancel") playerRequest = null;
       event = { ...event, commandId: ++commandId };
+      if (event.op === "guided") guided.commandId = event.commandId;
       if (event.op === "mic_mode" || event.op === "dictate") {
         listenerId = commandId;
         lastMicSignal = 0;
@@ -168,6 +374,7 @@ function post(event) {
         else showMicIdle(recordingMoment.follow);
       }
       recordingMoment = null;
+      appendMoment = null;
       if (reviewMoment) clearHeard();
       // Arming the microphone can accompany an answer to a prompt. A
       // separate panel command replaces the prompt, even on failure.
@@ -195,6 +402,7 @@ function finish(text, action = "stop") {
   clearTasks();
   globalThis.studyHandoff?.clear();
   recordingMoment = null;
+  appendMoment = null;
   clearHeard();
   clearVocabulary();
   source.disconnect();
@@ -205,7 +413,9 @@ function finish(text, action = "stop") {
   $("question").value = "";
   question = "";
   saved = null;
+  clearGuided();
   renderPoint(null);
+  renderTopics();
   renderExperiment(null);
   $("pointQuestion").textContent = $("pointAnswer").textContent = "";
   transcript = [];
@@ -213,6 +423,7 @@ function finish(text, action = "stop") {
   show(text);
 }
 function cancel({ replace = false, tasks = false, id } = {}) {
+  clearGuided();
   retireSubmission();
   if (!replace) takeFrame();
   clearSide();
@@ -254,7 +465,7 @@ function applyMicState(msg) {
   if (msg.op === "audio_saved") return micOff();
   if (!Number.isSafeInteger(msg.utterance) ||
       (msg.utterance !== 0 && msg.utterance < lastUtterance)) return;
-  if (msg.key === "failed" && msg.mode === "off") micOff();
+  if (["failed", "parked"].includes(msg.key) && msg.mode === "off") micOff();
   if (msg.key === "ready" && msg.mode === micMode &&
       (msg.text === micMode || (micMode === "conversation" && msg.text === "follow")))
     showMicIdle(msg.text === "follow");
@@ -408,6 +619,7 @@ $("clearTerms").onclick = () => {
 };
 
 let reviewMoment = null,
+  appendMoment = null,
   recordingMoment = null,
   micMode = "off",
   listenerId = 0,
@@ -425,48 +637,76 @@ function clearHeard() {
 function stopsListening(text) {
   return /^(?:(?:hey )?jarvis[, ]+)?(?:please[, ]+)?(?:(?:can|could|would|will) you (?:please )?)?(?:stop listening|microphone off)(?:,? please)?[.!?]*$/i.test(text);
 }
+function privacyPause(text) {
+  return /^(?:(?:hey )?jarvis[, ]+)?(?:please[, ]+)?(?:(?:can|could|would|will) you (?:please )?)?(?:pause all|privacy pause|clear (?:the|this|our) session)(?:,? please)?[.!?]*$/i.test(text);
+}
+function tooLong(text) {
+  // Match Python code points, including supplementary-plane characters.
+  return Array.from(text).length > saved.questionChars;
+}
+function reviewVoice(text, moment, reason) {
+  clearHeard();
+  setMic("off");
+  reviewMoment = moment;
+  $("heardAt").textContent =
+    "I heard… · " +
+    (info.kind === "video" ? clock(moment.at) : $("position").textContent);
+  $("heardText").value = text;
+  $("review").hidden = false;
+  for (const key of ["ask", "mic", "listening"]) $(key).disabled = true;
+  show(reason);
+  $("heardText").focus();
+}
 function hear(msg) {
   if (!recordingMoment || reviewMoment) return;
   clearHeard();
   const started = recordingMoment;
   const preview = started.preview;
   recordingMoment = null;
-  const text = msg.text.trim().slice(0, 1600);
-  if (!text) return dismissReview();
-  if (stopsListening(text)) return ask(text);
-  if (started.epoch !== epoch || started.chapter !== chapter) {
+  const words = msg.text.trim();
+  if (!words) return dismissReview();
+  if (stopsListening(words) || privacyPause(words)) return ask(words);
+  if (playing || started.pos !== pos || started.epoch !== epoch || started.chapter !== chapter) {
     dismissReview();
     show("The source changed. Please speak again.");
     return;
   }
+  const text = started.prefix ? started.prefix + " " + words : words;
+  delete started.prefix;
+  if (Array.from(text).length > 2 * saved.questionChars) {
+    setMic("off");
+    return show("Speech too long to recover. Nothing sent. Please start again.");
+  }
+  if (msg.key === "parked" || tooLong(text)) {
+    started.preview = null;
+    return reviewVoice(text, started, tooLong(text)
+      ? "Draft too long. Shorten it to " + saved.questionChars + " characters. Nothing sent."
+      : "Draft paused · mic off. Continue speaking, edit, send or discard.");
+  }
   voiceHints = (msg.hintText || "").slice(-1000);
   hintAt = pos;
   renderHints();
-  if (!$("reviewSpeech").checked) {
+  if (!$("reviewSpeech").checked && !started.review) {
     $("heard").hidden = false;
     $("heard").textContent = "I heard “" + text + "”";
     heardTimer = setTimeout(clearHeard, 8000);
-    return ask(text, null, preview);
+    return ask(text, started, preview);
   }
-  setMic("off");
-  if (playing) {
-    dismissReview();
-    return show("Pause the lesson and speak again.");
-  }
-  reviewMoment = { pos, epoch, chapter, preview };
-  $("heardAt").textContent =
-    "I heard… · " +
-    (info.kind === "video" ? clock(pos) : $("position").textContent);
-  $("heardText").value = text;
-  $("review").hidden = false;
-  for (const key of ["ask", "mic", "listening"]) $(key).disabled = true;
-  show("Check the wording before sending.");
-  $("heardText").focus();
+  reviewVoice(text, started, "Check the wording before sending.");
 }
+$("appendHeard").onclick = () => {
+  if (!reviewMoment || closed) return;
+  const prefix = $("heardText").value.trim();
+  if (tooLong(prefix)) return show("Shorten the draft before continuing.");
+  const next = { ...reviewMoment, preview: null, review: true, prefix };
+  clearHeard();
+  listen(next);
+};
 $("submitHeard").onclick = () => {
   const text = $("heardText").value.trim();
   if (!reviewMoment || closed) return;
   if (!text) return dismissReview();
+  if (tooLong(text)) return show("Shorten the draft to " + saved.questionChars + " characters. Nothing sent.");
   const moment = reviewMoment;
   clearHeard();
   ask(text, moment, moment.preview);
@@ -563,6 +803,7 @@ function speechControl(phrase) {
     .replace(/,? please$/, "");
   return [
     /^(?:pause|resume|continue|restart) (?:the |your )?(?:speech|answer|reading|response)$/,
+    /^(?:resume|continue) (?:the |your )?(?:speech|answer|response|reply|speaking|reading|read[ -]aloud),? yeah$/,
     /^read (?:all|it all|the rest|the whole answer)$/,
     /^(?:stop speaking|(?:say|read) (?:it|that) again|repeat (?:that|yourself))$/,
     /^(?:repeat|replay) (?:the |your )?(?:whole |last )?(?:answer|response|reply)$/,
@@ -583,6 +824,8 @@ function ask(spoken, origin = null, preview = null) {
   const isVoice = typeof spoken === "string";
   const submitted = (isVoice ? spoken : $("question").value).trim();
   if (!submitted) return dismissReview();
+  if (privacyPause(submitted)) return finish("Invitation ended · capture off");
+  if (tooLong(submitted)) return show("Shorten the question to " + saved.questionChars + " characters. Nothing sent.");
   const shown = displayedReview();
   const review = shown && (!isVoice || preview === shown) ? shown.id : null;
   retireSubmission();
@@ -606,6 +849,7 @@ function ask(spoken, origin = null, preview = null) {
     if (!isVoice) $("question").value = "";
     return playback(submitted);
   }
+  if (practiceCommand(submitted, phrase, isVoice, origin)) return;
   // Let the shared host decide whether this is an aside before interrupting
   // the primary stream, changing its question or requesting page evidence.
   const id = ++serial;
@@ -614,13 +858,15 @@ function ask(spoken, origin = null, preview = null) {
     id, submitted, isVoice, origin, phrase, review, epoch, mode, frame,
     previousMode: mode === "teach" ? priorMode : mode, phase: "interpret",
   };
-  post({ op: "coordinate", action: "interpret", query: submitted, epoch, id, mode, review });
+  post({ op: "coordinate", action: "interpret", query: submitted, epoch, id, mode, review,
+    ...(origin && { voiceAt: origin.at }) });
 }
 function sendQuestion(turn, details) {
   answerId = turn.id;
-  submission = { ...turn, phase: "answer", origin: null };
+  submission = { ...turn, phase: "answer" };
   post({
     op: "ask", id: turn.id, question: turn.submitted,
+    ...(turn.origin && { voiceAt: turn.origin.at }),
     mode: turn.mode, epoch: turn.epoch, ...details,
   });
 }
@@ -671,12 +917,13 @@ function ordinary(turn, local = false) {
     )
   ) {
     if (point) renderPoint(point, true);
-    const recap = point
+    const recap = point && !point.revised
       ? point.location + " · You asked “" + point.question + "”"
       : saved.saved != null
         ? "Last time · " + (saved.heading || clock(saved.saved))
         : "No earlier return point here.";
-    $("answer").textContent = recap;
+    const summary = $("topicDetails").textContent;
+    $("answer").textContent = summary ? recap + "\n\nLocal summary\n" + summary : recap;
     post({ op: "recap" });
     return;
   }
@@ -731,7 +978,7 @@ function ordinary(turn, local = false) {
     textOnly: frame === "text",
   });
 }
-function listen() {
+function listen(append = null) {
   if (!session || closed || reviewMoment) return;
   clearHeard();
   if (info.kind === "video") control("pause");
@@ -739,7 +986,8 @@ function listen() {
   micMode = "once";
   $("micState").textContent = "Starting microphone for one question...";
   show(dictatePrompt);
-  post({ op: "dictate" });
+  post({ op: "dictate", ...(append?.review && { voiceAt: append.at }) });
+  if (append?.review && !closed) appendMoment = append;
 }
 source.onMessage.addListener((msg) => {
   if (closed) return;
@@ -765,6 +1013,10 @@ source.onMessage.addListener((msg) => {
       finish(msg.text);
       break;
     case "seeking":
+      if (recordingMoment || appendMoment) setMic("off");
+      seeking = true;
+      renderTopics();
+      $("pointAnswer").textContent = "";
       clearHeard();
       captions.length = 0;
       voiceHints = "";
@@ -780,8 +1032,11 @@ source.onMessage.addListener((msg) => {
       $("signal").textContent = msg.text;
       break;
     case "sample":
+      seeking = false;
       if (epoch !== msg.epoch) {
+        if (recordingMoment || appendMoment) setMic("off");
         epoch = msg.epoch;
+        renderTopics();
         clearHeard();
         captions.length = 0;
         voiceHints = "";
@@ -789,6 +1044,7 @@ source.onMessage.addListener((msg) => {
         show("Position changed · ready");
       }
       pos = msg.at;
+      if (point) renderExplanation();
       playing = msg.playing;
       const nextChapter = [msg.anchor, msg.heading, msg.text].join("\n");
       if (chapter !== nextChapter || Math.abs(pos - hintAt) > 90)
@@ -799,14 +1055,21 @@ source.onMessage.addListener((msg) => {
       while (captions.length > 10 || pos - captions[0]?.at > 90)
         captions.shift();
       renderHints();
-      const moment = reviewMoment || submission?.origin;
+      const moment = recordingMoment || appendMoment || reviewMoment || submission?.origin;
+      // Permit only the short advance needed for the automatic pause.
+      // Keep the earlier sampled position for evidence and the return point.
+      if (moment?.pausing && pos >= moment.at && pos - moment.at <= 2 * (msg.rate || 1)) {
+        moment.pos = pos;
+        moment.pausing = playing;
+      }
       if (
         moment &&
-        (playing ||
+        ((playing && !moment.pausing) ||
           moment.epoch !== epoch ||
           moment.pos !== pos ||
           moment.chapter !== chapter)
       ) {
+        if (recordingMoment || appendMoment) setMic("off");
         clearHeard();
         cancel();
         show("The source changed. Please speak again.");
@@ -854,7 +1117,10 @@ source.onMessage.addListener((msg) => {
         show("The source changed. Please ask again.");
         break;
       }
-      if (["current", "previous"].includes(frame) && !msg.image) {
+      const at = submission.origin?.at ?? pos;
+      const newer = submission.origin && msg.image &&
+        (!Number.isFinite(msg.frameAt) || Math.round(msg.frameAt * 1000) > Math.round(at * 1000));
+      if (["current", "previous"].includes(frame) && (!msg.image || newer)) {
         dismissReview();
         show(
           frame === "previous"
@@ -867,10 +1133,10 @@ source.onMessage.addListener((msg) => {
         detour: teaching,
         previousMode,
         textOnly: frame === "text",
-        image: frame === "text" ? "" : msg.image || "",
+        image: frame === "text" || newer ? "" : msg.image || "",
         useFrame: ["current", "previous"].includes(frame),
         frameAt: msg.frameAt,
-        passage: transcriptAt(transcript, pos),
+        passage: transcriptAt(transcript, at),
       });
       break;
     }
@@ -888,6 +1154,7 @@ source.onDisconnect.addListener(() => {
 function startSession(msg) {
   if (
     msg?.op !== "ready" || msg.reviewAck !== true || msg.coordination !== true ||
+    !Number.isSafeInteger(msg.questionChars) || msg.questionChars <= 0 ||
     typeof msg.session !== "string" || !msg.session.trim() ||
     !Array.isArray(msg.bookmarks) || !Array.isArray(msg.questions)
   ) return finish(upgradeNotice);
@@ -899,6 +1166,7 @@ function startSession(msg) {
     ? "Using ChatGPT plan · " + msg.planModel + " · Text only unless you select a frame for this turn."
     : "Local discussion";
   $("usage").hidden = !msg.planModel;
+  $("planUsage").hidden = true;
   $("preload").disabled = !!msg.planModel;
   if (msg.planModel) {
     $("evidence").value = "text";
@@ -907,13 +1175,17 @@ function startSession(msg) {
   }
   $("preload").checked = !!msg.preload;
   saved = msg;
+  $("quickHere").hidden = !msg.quickPractice;
   renderDetour(msg.detour);
   renderPoint(msg.return_point, true);
+  renderTopics(msg.topics, true);
   listMarks();
   $("active").hidden = $("input").hidden = $("end").hidden = false;
   if (msg.revised)
     $("answer").textContent =
-      "This article changed since the previous session. Check the current section.";
+      info.kind === "article"
+        ? "The article changed or its version could not be verified. Check the current section."
+        : "The video version changed. Check the current position.";
   else if (msg.saved != null) {
     $("earlier").hidden = false;
     $("last").textContent =
@@ -962,7 +1234,8 @@ $("follow").onclick = () => {
     if (!session) {
       if (closed) return;
       if (awaitingHost) {
-        if (msg?.op !== "hello" || msg.reviewAck !== true) return finish(upgradeNotice);
+        if (msg?.op !== "hello" || msg.reviewAck !== true || msg.spokenDraft !== true)
+          return finish(upgradeNotice);
         awaitingHost = false;
         return sendHandshake({ op: "open", source: info, planAware: true, archive: $("archive").checked });
       }
@@ -978,6 +1251,12 @@ $("follow").onclick = () => {
     }
     if (closed) {
       if (msg.op === "error") show(msg.text);
+      return;
+    }
+    if (msg.op === "usage") {
+      $("usageSummary").textContent = msg.summary;
+      $("usageRows").textContent = msg.details;
+      $("planUsage").hidden = false;
       return;
     }
     if (msg.op === "mic" || msg.op === "audio_saved") {
@@ -1005,6 +1284,10 @@ $("follow").onclick = () => {
       retireSubmission();
       return show(msg.text);
     }
+    // A playback or mic command can cross a local preview or save acknowledgement.
+    // Only the matching practice command can update that card.
+    const practiceReply = msg.commandId != null && msg.commandId === guided?.commandId &&
+      (msg.op === "guided" || msg.op === "error");
     if (msg.id != null || ["answer", "token", "context"].includes(msg.op) || msg.asked) {
       if (answerId === null || msg.id !== answerId) return;
       // The new words may be a side question. Hold primary output until we
@@ -1014,13 +1297,25 @@ $("follow").onclick = () => {
         return;
       }
     } else if (msg.commandId != null) {
-      if (msg.commandId !== commandId) return;
+      if (msg.commandId !== commandId && !practiceReply) return;
     } else if (session && commandId && ["status", "error", "dropped", "audio_saved"].includes(msg.op)) return;
     globalThis.studyHandoff?.receive(msg);
+    if (msg.op === "guided" && practiceReply) {
+      if (msg.stage === "preview") return previewPractice(msg);
+      if (msg.stage === "saved" && guided?.key === msg.key && guided.receipt === msg.review) {
+        clearGuided();
+        guided = {};
+        practiceStage(null, "Review saved · " + msg.topic,
+          "Mastery " + msg.mastery + "/5 · Next review " + new Date(msg.due).toLocaleString());
+        show("Review saved · choose Back to lesson to resume");
+      }
+      return;
+    }
     if (msg.op === "task") renderTask(msg);
     if (msg.op === "review_lookup") reviewLookup(msg.query);
     if (msg.op === "task_error") show(msg.text);
     if (msg.op === "dropped") {
+      clearGuided();
       answerId = null;
       clearSide();
       show("Answer stopped.");
@@ -1047,6 +1342,7 @@ $("follow").onclick = () => {
       $("audioStatus").textContent = "Shared with desktop. Saving stops this turn and mic.";
     }
     if (msg.op === "audio_saved") {
+      clearGuided();
       micOff();
       retireSubmission();
       answerId = null;
@@ -1089,6 +1385,7 @@ $("follow").onclick = () => {
           " and choose Follow along. Access stays with this tab.",
       );
     }
+    if (msg.op === "topics" && !seeking && msg.epoch === epoch) renderTopics(msg.topics);
     if (msg.op === "point") {
       renderPoint(msg.point);
       if (msg.action === "ignore") $("point").hidden = true;
@@ -1107,6 +1404,7 @@ $("follow").onclick = () => {
     if (msg.op === "answer") {
       const current = submission?.phase === "answer" && submission.id === msg.id;
       answerId = null;
+      if (msg.guided) return showPracticeReply(msg);
       if (msg.review && !current) return;
       $("answer").textContent = msg.text;
       // Only a preview actually displayed for this submission can supply a
@@ -1133,7 +1431,7 @@ $("follow").onclick = () => {
       if (micMode === "off" || msg.commandId !== commandId ||
           !Number.isSafeInteger(msg.utterance)) return;
       if (msg.key === "onset" && msg.utterance <= lastUtterance) return;
-      if (["voice", "decoding", "empty"].includes(msg.key) &&
+      if (["voice", "decoding", "empty", "resumed", "holding", "discarded", "parked"].includes(msg.key) &&
           msg.utterance !== recordingMoment?.utterance) return;
       if (["failed", "ready"].includes(msg.key) &&
           msg.utterance !== (recordingMoment?.utterance ?? 0)) return;
@@ -1157,21 +1455,31 @@ $("follow").onclick = () => {
         // queue. A later display or a corrected draft cannot add permission.
         const shown = displayedReview();
         const preview = shown && msg.review === shown.id ? shown : null;
-        recordingMoment = { epoch, chapter, preview, utterance: msg.utterance, follow: msg.text === "follow" };
+        recordingMoment = {
+          epoch, chapter, preview, pos, at: msg.at ?? pos, pausing: !!playing,
+          exercise: guided?.stage === "exercise" && !guided.pending ? guided.key : null,
+          review: $("reviewSpeech").checked, ...appendMoment,
+          utterance: msg.utterance, follow: msg.text === "follow",
+        };
+        appendMoment = null;
         if (submission && submission.phase !== "answer") retireSubmission();
         if (info.kind === "video") control("pause");
         $("micState").textContent = "Mic on - listening...";
       }
       if (msg.key === "decoding")
         $("micState").textContent = "Transcribing locally...";
+      if (msg.key === "holding" || msg.key === "resumed")
+        $("micState").textContent = "Still listening · say “I'm done, go ahead” to send";
       if (msg.key === "ready") recordingMoment = null;
-      if (msg.key === "failed" || msg.key === "empty") {
+      if (["failed", "empty", "discarded"].includes(msg.key)) {
         recordingMoment = null;
+        appendMoment = null;
         retireSubmission();
         takeFrame();
         if (msg.key === "failed") show(msg.text);
+        if (msg.key === "discarded") show(msg.text || "Voice draft discarded");
       }
-      if (msg.key === "voice") {
+      if (msg.key === "voice" || msg.key === "parked") {
         hear(msg);
       }
     }
@@ -1195,14 +1503,19 @@ $("follow").onclick = () => {
     if (msg.op === "status" || msg.op === "error") {
       show(msg.text);
       if (msg.op === "error") {
+        if (guided?.pending && (msg.id != null || practiceReply)) practicePending(null, msg.text);
         if (msg.id != null) {
           answerId = null;
+          const recover = msg.recover && submission?.origin && submission.id === msg.id;
+          const turn = submission;
           retireSubmission();
+          if (recover && !recordingMoment)
+            reviewVoice(turn.submitted, { ...turn.origin, preview: null }, msg.text);
         } else dismissReview();
       }
     }
   });
-  sendHandshake({ op: "hello", reviewAck: true });
+  sendHandshake({ op: "hello", reviewAck: true, spokenDraft: true });
 };
 $("ask").onclick = ask;
 $("mic").onclick = listen;

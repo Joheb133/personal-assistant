@@ -104,6 +104,7 @@ class _Sink:
         self.stop_time = None
         self.faults = 0
         self.first_signal = None
+        self.signals = []
 
     def output(self, clip, rate, stop):
         index = len(self.played)
@@ -115,8 +116,10 @@ class _Sink:
 
             signal = np.flatnonzero(np.abs(clip.audio) > 0.01)
             _check(len(signal) > 0 and rate == 24000, "Invalid synthesized clip.")
+            start = monotonic() + int(signal[0]) / rate
+            self.signals.append((clip.text, start))
             if self.first_signal is None:
-                self.first_signal = monotonic() + int(signal[0]) / rate
+                self.first_signal = start
         if index == self.block_at:
             # The actor hears a fragment and interrupts before completion.
             if clip.audio is not None:
@@ -253,20 +256,46 @@ class _Trial:
         _check(rate == 24000, "Unexpected actor sample rate.")
         return _pcm(clip.audio)
 
-    def _listen(self, audio, *, interrupt=None, detector=None):
+    def _listen(
+        self,
+        audio,
+        *,
+        interrupt=None,
+        detector=None,
+        listener=None,
+        observe=None,
+        reference=None,
+    ):
         import numpy as np
 
         # Preserve speech timing and measure end from the last audible input
         # sample, excluding the generated clip's trailing silence.
+        # With overlapping tracks, only the learner defines the endpoint.
+        reference = audio if reference is None else reference
+        _check(len(reference) == len(audio), "Misaligned input tracks.")
         audio = np.pad(audio, (4800, 32000))
-        signal = np.flatnonzero(np.abs(audio.astype("int32")) > 300)
+        signal = np.flatnonzero(np.abs(reference.astype("int32")) > 300)
         start = monotonic()
-        self.last_end = start + (int(signal[-1]) + 1) / 16000 if len(signal) else None
+        self.last_end = (
+            start + (4800 + int(signal[-1]) + 1) / 16000 if len(signal) else None
+        )
         events = []
         stop = Event()
+        offset = -4800
+        decoding = False
 
         def capture(key, text=""):
+            nonlocal decoding
+            if key == "decoding":
+                decoding = True
+            elif key in ("voice", "holding", "empty", "ready", "failed", "parked"):
+                decoding = False
             events.append((key, text))
+            if observe:
+                # Drive the host at the actual event, even on an early split.
+                # Keep feeding the tail to catch a second, unwanted submission.
+                observe(key, text, offset, start + 0.3)
+                return
             if key == "onset" and interrupt:
                 interrupt()
             # End at submission rather than charging the answer for unused
@@ -281,14 +310,21 @@ class _Trial:
                 stop.set()
 
         def blocks():
+            nonlocal offset
             for i in range(0, len(audio) - 319, 320):
                 if stop.is_set():
                     break
                 if self.realtime:
                     sleep(max(0, start + (i + 320) / 16000 - monotonic()))
+                elif decoding:
+                    # Feeding minutes of PCM before an asynchronous decode gets
+                    # CPU time can join independent requests. Keep delivering
+                    # the original frames at capture rate until it publishes.
+                    sleep(0.02)
+                offset = i + 320 - 4800
                 yield audio[i : i + 320].tobytes()
 
-        self.listener.consume(
+        (listener or self.listener).consume(
             "conversation" if detector else "chat", blocks(), capture, detector, stop
         )
         return events
@@ -486,7 +522,11 @@ class _Trial:
     def _dispatch(self, dispatcher, request, name, status="done"):
         # Only the built-in synthetic workflow can reach this path. Optional
         # recordings are scored in human() and never become events or commands.
-        result = dispatcher.dispatch(request)
+        # The confirmation names the selected note, so the scripted source
+        # also needs a repeatable identity.
+        result = dispatcher.dispatch(
+            request, event_id=f"voice-trial-{len(self.events)}"
+        )
         self.events.append(
             {
                 "expected": [name, status],
@@ -666,6 +706,9 @@ def run_voice_trials(*, seed=0, real=False, realtime=False, fixtures=None):
     trial.case("headphone disconnect and local replay", trial.device_failure)
     trial.case("mid-turn pause and paced explanation", trial.pause)
     trial.case("hands-free vault and speech controls", trial.operations)
+    from .course_voice_trials import course_cases
+
+    course_cases(trial)
     if fixtures is not None:
         trial.case("human recognition", lambda: trial.human(fixtures))
     return trial.report(seed)

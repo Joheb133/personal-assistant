@@ -90,6 +90,7 @@ class LiveSession:
         turn = self.turn
         if (
             not turn
+            or turn.stopped.is_set()
             or observation.session_id != self.id
             or observation.turn_id != turn.id
             or turn.submitted
@@ -312,7 +313,7 @@ class LocalChat(Chat):
         if self.ensure_model and not stopped.is_set():
             self.ensure_model(self.model)
         if stopped.is_set():
-            yield None, False
+            yield None
             return
         conn, thinking_only = self._checked_connection(bool(image))
         try:
@@ -323,11 +324,11 @@ class LocalChat(Chat):
                 body["options"]["num_predict"] = self.thinking_limit
             wire = encode(body)
             if stopped.is_set():
-                yield None, False
+                yield None
                 return
             self.budget.dispatch(slot, wire, image)
             conn.request("POST", "/api/chat", wire)
-            yield conn.getresponse(), thinking_only
+            yield conn.getresponse()
         finally:
             conn.close()
 
@@ -354,7 +355,7 @@ class LocalChat(Chat):
             return
         with slot:
             body = self.prepare_preload()
-            with self._request(body, None, stopped, slot) as (response, _):
+            with self._request(body, None, stopped, slot) as response:
                 if response is None:
                     return
                 if response.status != 200 or not json.load(response).get("done"):
@@ -383,13 +384,13 @@ class LocalChat(Chat):
             return
         with reservation or self.budget.reserve(stopped=stopped) as slot:
             body = self.prepare(question, history, image, style)
-            with self._request(body, image, stopped, slot) as (response, thinking_only):
+            with self._request(body, image, stopped, slot) as response:
                 if response is None:
                     return
-                yield from self._read(response, stopped, thinking_only)
+                yield from self._read(response, stopped)
 
     @staticmethod
-    def _read(response, stopped, thinking_only):
+    def _read(response, stopped):
         if response.status != 200:
             raise ValueError("Local model could not start.")
         produced = False
@@ -411,10 +412,12 @@ class LocalChat(Chat):
                 produced = produced or bool(part.strip())
                 yield part
             if data.get("done"):
-                if thinking_only and data.get("done_reason") == "length":
+                if data.get("done_reason") == "length":
                     raise ValueError(
                         "The local model ran out of space to answer. Try a shorter question."
                     )
+                if data.get("done_reason") not in (None, "stop"):
+                    raise ValueError("Local model stopped before finishing.")
                 if not produced:
                     raise ValueError(
                         "No answer from the local model. Try a shorter question."
@@ -493,6 +496,7 @@ def respond(
     history=(),
     image=None,
     use_memories=False,
+    memory_scope=None,
     playback="",
     plan=None,
 ):
@@ -525,13 +529,25 @@ def respond(
             raise ValueError("Start with --model to discuss via local Ollama.")
         request = plan.request if plan else note.text
         question = playback + request
+        if memory_scope is not None:
+            state, sources = memory_scope
+            if service.memory_state() != state or (use_memories and state[0]):
+                raise ValueError("Memory settings changed. Start a fresh discussion.")
         if use_memories:
             hits = service.recall(request, limit=3)["results"]
+            if memory_scope is not None:
+                sources.update((hit["ref"], hit["revision"]) for hit in hits)
             if hits:
                 evidence = [
                     {"source": hit["ref"], "text": hit["excerpt"][:600]} for hit in hits
                 ]
                 question = with_related_notes(question, evidence)
+        if memory_scope is not None and (
+            not service.context_current(sources) or service.memory_state() != state
+        ):
+            raise ValueError("Memory changed. Start a fresh discussion.")
+        if stopped.is_set():
+            return
         options = {"plan": plan} if plan else {}
         yield from chat.stream(question, history, image, stopped, **options)
     else:

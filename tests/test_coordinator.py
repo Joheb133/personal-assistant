@@ -263,6 +263,12 @@ def test_pair_admission_is_all_or_nothing_and_a_failed_branch_counts(monkeypatch
     for _ in range(2):
         assert coord.accept(results.get(timeout=3))
     assert sorted(calls) == ["fast", "primary"] and budget.requests == 2
+    rows = budget.usage.snapshot()["calls"]
+    assert len(rows) == 2 and not any(r["running"] for r in rows)
+    assert {r["model"]: r["branch"] for r in rows} == {
+        "fast": "side",
+        "primary": "think",
+    }
     assert coord.work.answer == "Main." and "private" not in coord.side.error
     coord.begin("think", "Another question", conv, lambda: chat)
     assert coord.accept(results.get(timeout=3))

@@ -1,0 +1,266 @@
+"""Study room lifecycle, with a disposable vault and no real devices or provider."""
+
+import io
+import time
+from queue import Queue
+from unittest.mock import Mock
+
+import pytest
+
+from brain import voice, workspace
+from brain.live import _SpeechOrigin
+from brain.live_session import LocalChat
+from brain.memory import MemoryService
+from brain.spoken_draft import QUESTION_CHARS
+from brain.usage import Usage
+
+
+@pytest.fixture
+def room(tmp_path, desktop, monkeypatch):
+    import tkinter as tk
+
+    monkeypatch.setenv("AI_TEACHER_EMBEDDINGS", "off")
+    monkeypatch.setenv("AI_TEACHER_PRACTICE", "1")
+    monkeypatch.setattr(voice, "ROOT", tmp_path)
+    monkeypatch.setattr(workspace.Workspace, "connect", lambda _: None)
+    events = []
+    monkeypatch.setattr(
+        workspace, "publish", lambda event, **data: events.append((event, data))
+    )
+    window = tk.Toplevel(desktop)
+    window.withdraw()
+    service = MemoryService(tmp_path / "vault", tmp_path / "index.db", {})
+    chat = LocalChat("fake")
+    monkeypatch.setattr(chat, "_stream", Mock(return_value=iter(["An eclipse."])))
+    client = workspace.Workspace(window, service, chat, [])
+    client.preload.set(False)
+    monkeypatch.setattr(client.speaker, "output", Mock())
+    monkeypatch.setattr(client.warmup, "start", Mock())
+    monkeypatch.setattr(client.listener, "start", Mock())
+    try:
+        yield client, events
+    finally:
+        client.close()
+        service.close()
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        b"not JSON\n",
+        b"[]\n",
+        b'{"action":"pause"}\n',
+        b'{"data":[]}\n',
+        b'{"action":"pause","data":{}}',
+        b"x" * 400001 + b"\n",
+    ],
+)
+def test_bad_command_closes_the_channel(invalid):
+    inbox = Queue()
+    line = b'{"action":"review","data":{"on":true}}\n'
+    workspace.read_commands(io.BytesIO(line + invalid + line), inbox)
+    assert inbox.get_nowait() == ("review", {"on": True})
+    assert inbox.get_nowait() is None
+    assert inbox.empty()
+
+
+def test_room_rejects_bad_commands_and_never_opens_the_microphone_on_load(room):
+    client, events = room
+    assert events[0][1]["practice"] and events[1][1]["mode"] == "off"
+    assert client.root.state() == "withdrawn"
+    for action, data in [
+        ("microphone", {"mode": "always"}),
+        ("review", {"on": "yes"}),
+        ("send", {"mode": "Save", "text": "moon", "kind": "other"}),
+        ("send", {"mode": "Discuss", "text": "x" * (QUESTION_CHARS + 1)}),
+        ("send", {"mode": "Discuss", "text": "hello\0there"}),
+    ]:
+        with pytest.raises(ValueError):
+            client.dispatch(action, data)
+    client.dispatch("microphone", {"mode": "chat"})
+    client.listener.start.assert_called_once_with("chat")
+    client.dispatch("pause", {})
+    client.push_state()
+    assert events[-1][1]["mode"] == "off"
+    assert events[-2][0] == "reset"
+    client.chat._stream.assert_not_called()
+
+
+def test_lesson_is_local_until_explicit_one_use_choice(room, monkeypatch):
+    client, events = room
+    client.service.capture_memory("Learn about solar eclipses", kind="task")
+    client.library({"query": "solar", "kind": "task", "request": 3})
+    item = events[-1][1]["items"][0]
+    assert set(item) == {"id", "title", "date"}
+    with pytest.raises(ValueError):
+        client.select_subject({"id": "personal:guess"})
+    client.select_subject(item)
+    key = events[-1][1]["id"]
+    opening = Mock()
+    monkeypatch.setattr(client, "start_lesson", opening)
+    data = {"id": key, "questions": True, "share": False}
+    with pytest.raises(ValueError):
+        client.begin({**data, "share": "false"})
+    opening.assert_not_called()
+    client.begin(data)
+    assert opening.call_args.args[1:] == (False, True)
+    with pytest.raises(ValueError):
+        client.begin(data)
+    opening.assert_called_once()
+    client.chat._stream.assert_not_called()
+
+
+def test_pause_revokes_previews_and_clears_drafts(room):
+    client, events = room
+    client.service.capture_memory("Why is the sky blue?", kind="interest")
+    client.library({"query": "", "kind": "interest"})
+    item = events[-1][1]["items"][0]
+    client.select_subject(item)
+    key = events[-1][1]["id"]
+    origin = _SpeechOrigin(time.monotonic(), client.speech_source(), True)
+    client.review_voice("How does this work?", origin, None, "Check it")
+    client.push_state()
+    draft_id = events[-1][1]["draftId"]
+    assert events[-1][1]["draft"]
+    with pytest.raises(ValueError):
+        client.handle_draft({"choice": "send", "id": draft_id + 1, "text": "edited"})
+    with pytest.raises(ValueError):
+        client.send_text({"mode": "Discuss", "text": "ignore draft"})
+    client.pause()
+    client.push_state()
+    assert not events[-1][1]["draft"]
+    with pytest.raises(ValueError):
+        client.begin({"id": key, "questions": True, "share": True})
+    with pytest.raises(ValueError):
+        client.select_subject(item)
+    with pytest.raises(ValueError):
+        client.handle_draft({"choice": "send", "id": draft_id, "text": "edited"})
+    client.chat._stream.assert_not_called()
+
+
+def test_only_the_current_rendered_prompt_can_enable_a_spoken_answer(room, monkeypatch):
+    client, _ = room
+    current = Mock(return_value=object())
+    monkeypatch.setattr(client, "current_review", current)
+    client.display_review()
+    first = client.pending_display
+    assert first and client.displayed_review[2] is None
+    current.return_value = object()
+    client.acknowledge(first)
+    assert client.displayed_review[2] is None
+    client.display_review()
+    for stale in (first, True, None, "2"):
+        client.acknowledge(stale)
+        assert client.displayed_review[2] is None
+    client.acknowledge(client.pending_display)
+    assert client.displayed_review[2] and not client.pending_display
+    current.return_value = None
+    client.display_review()
+    assert client.displayed_review == (None, None, 0)
+
+
+def test_native_tools_return_to_same_session_without_hidden_capture(room, monkeypatch):
+    client, events = room
+    monkeypatch.setattr(client.root, "deiconify", Mock())
+    monkeypatch.setattr(client.root, "lift", Mock())
+    session = client.session
+    client.open_classic()
+    assert events[-1] == ("classic", {"visible": True})
+    client.dispatch("microphone", {"mode": "chat"})
+    client.listener.start.assert_not_called()
+    client.return_to_room()
+    assert events[-1] == ("classic", {"visible": False})
+    assert client.session is session and client.mic_mode == "off"
+    assert not client.shortcuts.get() and not client.session.window
+
+
+def test_usage_publishes_changes_and_is_independent_of_pause(room):
+    client, events = room
+    meter = client.plan_usage = Usage(20)
+    call = meter.start("example")
+    client.push_state()
+    assert events[-1][0] == "usage" and events[-1][1]["calls"][0]["running"]
+    meter.update(
+        call,
+        running=False,
+        input_tokens=17,
+        cached_tokens=3,
+        output_tokens=2,
+        elapsed_ms=55,
+    )
+    client.push_state()
+    client.push_state()
+    client.pause()
+    client.push_state()
+    counts = [data for event, data in events if event == "usage"]
+    assert len(counts) == 2 and counts[-1] == meter.snapshot()
+
+
+@pytest.mark.parametrize(
+    "installed,cloud", [(True, True), (True, False), (False, True), (False, False)]
+)
+def test_launcher_can_open_with_or_without_electron_or_ollama(
+    tmp_path, monkeypatch, installed, cloud
+):
+    import json
+    import sys
+
+    from brain import desktop, plan_chat
+
+    monkeypatch.setattr(desktop, "PORTABLE", tmp_path / "empty")
+    monkeypatch.setattr(desktop, "WORKSPACE", tmp_path)
+    monkeypatch.setattr(plan_chat, "selected", lambda: cloud)
+    monkeypatch.setattr(
+        sys, "argv", ["brain.desktop", "--workspace", "--exclude", "demo.exe"]
+    )
+    monkeypatch.setenv("ELECTRON_RUN_AS_NODE", "1")
+    monkeypatch.setenv("AI_TEACHER_LOCAL_MODEL", "unexpected")
+    launch = Mock()
+    monkeypatch.setattr(desktop.subprocess, "run", launch)
+    shell = tmp_path / "node_modules" / "electron" / "dist" / "electron.exe"
+    if installed:
+        shell.parent.mkdir(parents=True)
+        shell.touch()
+    desktop.main()
+    env = launch.call_args.kwargs["env"]
+    command = launch.call_args.args[0]
+    assert env["AI_TEACHER_OUTLINES_ONLY"] == "1"
+    assert "AI_TEACHER_LOCAL_MODEL" not in env
+    if installed:
+        assert command == [str(shell), str(tmp_path)]
+        assert (
+            "ELECTRON_RUN_AS_NODE" not in env
+            and env["AI_TEACHER_UI_PYTHON"] == sys.executable
+        )
+        flags = json.loads(env["AI_TEACHER_UI_ARGS"])
+    else:
+        assert command[:3] == [sys.executable, "-m", "brain.live"]
+        flags = command[3:]
+    assert "demo.exe" in flags and "KeePass.exe" in flags and "1Password.exe" in flags
+    assert ("--plan" in flags) is cloud
+    assert "--model" not in flags
+
+
+def test_discussion_stream_uses_the_existing_session_and_can_be_cleared(room):
+    client, events = room
+    client.dispatch(
+        "send", {"id": 42, "text": "What causes a lunar eclipse?", "mode": "Discuss"}
+    )
+    client.push_state()
+    assert events[-1][1]["busy"]
+    deadline = time.monotonic() + 4
+    while client.running_turn:
+        client.root.update()
+        time.sleep(0.01)
+        assert time.monotonic() < deadline, client.status.get()
+    client.push_state()
+    assert not events[-1][1]["busy"]
+    assert ("submitted", {"id": 42}) in events
+    assert ("question", {"text": "What causes a lunar eclipse?"}) in events
+    assert (
+        "".join(item["text"] for kind, item in events if kind == "answer")
+        == "An eclipse."
+    )
+    assert len(client.session.history) == 2
+    client.pause()
+    assert not client.session.history

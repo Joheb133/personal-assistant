@@ -1,0 +1,13 @@
+trial,teaching_notes,call,input_tokens,cached_tokens,output_tokens,reasoning_tokens,provider_ms
+rates-initial,3,exercise,,,,,
+rates-initial,3,feedback,,,,,
+rates-correct,3,exercise,328,0,31,0,1594
+rates-correct,3,feedback,476,0,80,0,2438
+rates-reversed,10000,exercise,328,0,37,0,1375
+rates-reversed,10000,feedback,490,0,89,0,2156
+rates-repeated,10000,exercise,332,0,41,0,1813
+rates-repeated,10000,feedback,545,0,110,0,3859
+logic,3,exercise,359,0,52,0,1812
+logic,3,feedback,571,0,90,0,2360
+logic-replay,,feedback,586,0,96,0,2422
+rates-replay,,feedback,575,0,108,0,2625

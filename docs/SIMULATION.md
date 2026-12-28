@@ -1,5 +1,7 @@
 ﻿# Testing the assistant without a personal vault
 
+For authorised signed-in trials, the plan and turn benchmarks print a final `plan_usage` JSON record. The Luna pilot includes `usage_by_request` for each case and route. Compare input and cached input per call, output, reasoning, duration and missing reports before changing caching or retrieval. Keep unreported cache counts unknown. Use start offsets and durations to identify overlapping calls in session exports. Offline fixtures do not measure real plan consumption.
+
 Double-click **Test Assistant.cmd** for the short offline check. The launcher prints a pass/fail summary and the path to a fresh JSON report under `data/simulation-reports`. A run never replaces an existing report. A failed, skipped or unverified requested trial produces a nonzero exit code.
 
 ## Selecting a run
@@ -21,6 +23,14 @@ The default is one pass, two parallel text workers, 1,000 distractors, seed 41 a
 For authorised human recordings, supply `--real-voice --fixtures directory` with 1–12 WAV and matching TXT file pairs. The runner stages copies under temporary names, scores recognition only and removes them after the run. The report excludes human speech and transcripts.
 
 ## Optional model trials
+
+Run `.\.venv\Scripts\python.exe -m scripts.lesson_replay` for the [next-day task lesson](LIVE.md#lessons-from-saved-tasks). It approves one reminder, crosses local midnight on a controlled clock, rebuilds the index and checks the actual model input for a task alone, a printing press and a library catalogue. It uses disposable vaults and a simulated answer. Add `--notes 1000` or `--notes 10000` to include conflicting notes. Add `--plan` only for a signed-in comparison. It sends three synthetic openings to the selected ChatGPT model, prints each answer and reports usage. Assess the teaching quality separately from the input checks.
+
+Run `.\.venv\Scripts\python.exe -m scripts.evidence_replay --notes 10000 --rounds 2` for the [new task pilot](LIVE.md#review-a-new-task-with-your-explanation). The default is one round with 30 tasks. Each of six subjects has a task alone, an interrupted answer, accurate feedback, deliberately false feedback and a resolved question. The replay retries each evidence save, runs local preparation, rebuilds and opens the lessons with three concurrent clients. Only the optional `--plan` flag sends synthetic openings to the selected ChatGPT model, 30 requests per round. Each call has a separate history and a named usage record. Check the answers for adopted errors, invented history and unnecessary recaps. The automatic checks cover what reached the model and whether questions were suppressed.
+
+Add `--history` to the evidence replay to test [changes of mind](LIVE.md#follow-a-change-of-mind). Each subject now has five versions with the same title. Compare a task alone, another attempt without fresh feedback, a reply to the latest attempt, a change of mind followed by a demonstration, and conflicting statements with a self-assessment. The run verifies the exact reviewed evidence at the provider boundary. Each row includes the warm lookup time, JSON evidence size and the time for the **whole** batch of 24 background jobs. Repeated rounds reuse that preparation. The optional `--plan` flag still sends 30 synthetic openings per round. Read the answers separately for unsupported agreement, invented critique and continued remediation of an earlier belief.
+
+The [five-hour lesson replay](STUDY.md#reproduce-the-checks) runs offline by default. Its separate `--plan` option measures two signed-in answers after a restart and rewind with the transcript archive off.
 
 The [v4 agent pilot](research/pilot.md#reproduction) has its own disposable runner. Run `.\.venv\Scripts\python.exe -m scripts.agent_pilot` for all 25 offline cases. It uses no account or personal vault. The signed-in comparison and virtual speech timing are separate trials. The modes below describe the original simulation launcher.
 

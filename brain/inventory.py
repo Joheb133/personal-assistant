@@ -31,7 +31,7 @@ from .service import BrainService
 DESKTOP = ("desktop",)
 STUDY = ("study",)
 RECORD = "ref title kind status revision captured_at"
-READ = RECORD + " path body origin links teaching"
+READ = RECORD + " path body origin links teaching lesson"
 WEEKLY = "action ref title until next_step resume_url"
 EXPERIMENT = "suggestion_id ref title experiment why follow_up minutes sources"
 BRIEFING = "focus due work decisions curiosities weekly experiment suggestions study"
@@ -91,6 +91,32 @@ ACTIONS = (
         disclose_effect=True,
     ),
     action(
+        "memory_control",
+        "Inspect saved evidence or change discussion memory",
+        "Memory status",
+        "this vault or desktop session",
+        "show sources, pause or resume discussion memory, or change private mode",
+        "local state or dated evidence",
+        needs=("vault",),
+        clients=DESKTOP,
+        command=(
+            Literal[
+                "status",
+                "pause",
+                "resume",
+                "private",
+                "end_private",
+                "inspect",
+                "interests",
+                "open",
+                "topic",
+                "changes",
+            ],
+            ...,
+        ),
+        query=(str, ""),
+    ),
+    action(
         "read_memory",
         "Read the selected note",
         "Read that note",
@@ -122,7 +148,20 @@ ACTIONS = (
         needs=("vault", "focus"),
         approval="confirm selected record",
         cancel="decline or let the preview expire",
-        action=(Literal["forget", "correct", "defer", "resume"], ...),
+        action=(
+            Literal[
+                "forget",
+                "correct",
+                "defer",
+                "resume",
+                "remove",
+                "forget_feedback",
+                "forget_question",
+                "correct_explanation",
+            ],
+            ...,
+        ),
+        reviewed_voice=(bool, False),
         body=(str | None, None),
     ),
     action(
@@ -469,6 +508,20 @@ CONTROLS = (
         fields={"answer": str},
     ),
     control(
+        "task_lesson",
+        "Start a lesson from a saved subject",
+        "Lessons",
+        "one task, interest or note with reviewed discussion excerpts",
+        "save selected words or a change of view locally, or start a topic with optional one-use sharing",
+        "linked concept and displayed opening",
+        clients=DESKTOP,
+        manual=True,
+        needs=("vault",),
+        approval="opt in for new reminders, approve any excerpts and choose sharing separately",
+        cancel="close the preview or interrupt the opening",
+        fields={"concept": str, "answer": str},
+    ),
+    control(
         "related_notes",
         "Discuss with note excerpts",
         "Discuss with related notes",
@@ -684,7 +737,7 @@ CONTROLS = (
         "Start following this source",
         "Follow along",
         "one selected video or article in a visible tab",
-        "start observing and save progress, topic hints and discussion excerpts locally",
+        "start observing and save progress, topic summaries and discussion excerpts locally",
         "source title, active session and capture indicator",
         clients=STUDY,
         manual=True,
@@ -917,6 +970,32 @@ CONTROLS = (
         needs=("point", "unchanged", "model"),
         cancel="interrupt the reply",
         fields={"answer": str},
+    ),
+    control(
+        "quick_practice",
+        "Try one exercise and explain your answer aloud",
+        "Quiz me on this part",
+        "current lesson summary or a saved question, then your attempt",
+        "ask for an exercise and feedback without scheduling a review",
+        "the exercise, feedback and return point",
+        clients=STUDY,
+        needs=("unchanged", "current_detour", "questions_on", "model"),
+        cancel="skip the exercise or return to the lesson",
+        fields={"answer": str},
+    ),
+    control(
+        "guided_practice",
+        "Practise a linked lesson topic and check the reasoning",
+        "Guided practice",
+        "saved question, lesson requirements and linked teaching records",
+        "preview the topic, generate an exercise and feedback, optionally record one review",
+        "confirmed review and next due date, or no grade",
+        clients=STUDY,
+        needs=("point", "unchanged", "current_detour", "questions_on", "model"),
+        manual=True,
+        approval="select the topic and explicitly confirm your assessment after feedback",
+        cancel="skip the exercise or return to the lesson",
+        fields={"review": str},
     ),
     control(
         "study",
@@ -1177,7 +1256,7 @@ MCP = (
         "personal activity checkpoints",
         "Read source locations, questions and bookmarks.",
         RECORD
-        + " source resume_url covered_seconds position heading questions return_point question_feedback detour bookmarks",
+        + " source source_revision resume_url covered_seconds position heading topics questions return_point question_feedback detour bookmarks",
         "activity references and saved positions",
     ),
     service(
@@ -1195,7 +1274,7 @@ MCP = (
         MemoryService.read_memory,
         "evidence",
         "one qualified library reference",
-        "Read body, path, metadata and links.",
+        "Read body, path, metadata, links and any approved lesson checkpoint.",
         READ,
         "exact record reference, provenance and revision",
     ),

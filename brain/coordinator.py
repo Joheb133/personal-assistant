@@ -9,10 +9,11 @@ import re
 from dataclasses import dataclass, field
 from threading import Event, Thread
 
-from . import research
+from . import research, usage
 from .conversation import Conversation, Plan
 from .intents import BACKGROUND_STOPS, control_phrase
 from .provider_budget import BudgetError, ProviderBudget, Reservation
+from .spoken_draft import QUESTION_CHARS
 
 
 def command(text, *, discussing=False):
@@ -398,7 +399,9 @@ class Coordinator:
         query = query.strip()
         if not query:
             raise ValueError("Enter a question first.")
-        if len(query) > (research.QUERY_LIMIT if kind == "research" else 1600):
+        if len(query) > (
+            research.QUERY_LIMIT if kind == "research" else QUESTION_CHARS
+        ):
             raise ValueError("Shorten the question before sending.")
         if kind == "research" and not research.available():
             raise ValueError("Wikipedia is unavailable in this local-only session.")
@@ -467,6 +470,7 @@ class Coordinator:
         ).start()
 
     def _run(self, job, provider, plan, history, context):
+        scope = usage.branch.set(job.kind)
         try:
             if job.stop.is_set():
                 return
@@ -523,6 +527,7 @@ class Coordinator:
                 error="Could not finish the request. Check the selected model and connection.",
             )
         finally:
+            usage.branch.reset(scope)
             if job.reservation:
                 job.reservation.release()
         if not job.stop.is_set():

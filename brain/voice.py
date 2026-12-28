@@ -14,6 +14,7 @@ from urllib.request import urlopen
 
 from . import speech_models
 from .playback import Reply
+from .spoken_draft import SpokenDraft
 
 VOICES = {
     "Heart (US)": "af_heart",
@@ -705,6 +706,7 @@ class Endpoint:
         self.frames = []
         self.onset_at = None
         self.voiced = self.quiet = 0
+        self.cut = self.carry = self.silence_only = False
 
     def push(self, block):
         block = _CapturedBlock(block)
@@ -727,9 +729,18 @@ class Endpoint:
         self.frames.append(block)
         self.quiet = 0 if speech else self.quiet + 1
         if speech:
+            self.carry = False
             self.adapted = None
         if self.quiet >= (self.adapted or self.limit) or len(self.frames) >= 3000:
             pcm = b"".join(self.frames)
+            self.cut = self.quiet < (self.adapted or self.limit)
+            if self.cut:
+                # Speech may span the decoder window. Keep VAD open and
+                # overlap just the last 480 ms for words crossing the cut.
+                self.frames = self.frames[-24:]
+                self.carry = True
+                return pcm
+            self.silence_only = self.carry
             self.frames = []
             self.onset_at = None
             self.voiced = self.quiet = 0
@@ -1071,12 +1082,10 @@ class Listener:
                     send("device", name)
 
                     def deliver(key, text=""):
-                        if key == "decoding":
-                            # Release input during CPU inference, discarding buffered speech.
+                        if mode == "once" and key == "decoding":
+                            # Only the end of one-shot dictation closes input.
                             mic.abort()
                             buffer.clear()
-                        elif key == "ready" and not stop.is_set() and not mic.active:
-                            mic.start()
                         send(key, text)
 
                     self.consume(
@@ -1112,29 +1121,113 @@ class Listener:
 
         gate = Endpoint(self.pause)
         wake = mode in ("wake", "conversation")
+        once = mode == "once"
         armed = not wake
-        following = False
-        confirmed = False
-        damaged = False
+        following = confirmed = damaged = playback = False
         raw = []
         # Wake scores span several 80 ms predictions. Keep three seconds of
         # timing to cover the detector's window without retaining more audio.
         wake_times = deque(maxlen=3 * 50)
         ticks = 0
         pending = None
+        draft = SpokenDraft()
+        # Final decodes can finish after the next word has already begun.
+        # Keep draining the device and commit only in capture order.
+        decoding = deque()
+
+        def decode(pcm):
+            future = Future()
+            Thread(target=self._decode, args=(future, pcm, stop), daemon=True).start()
+            return future
+
+        def publish(result):
+            nonlocal draft, armed, following, ticks
+            key, text = result
+            if key == "empty" and once:
+                key = "failed"
+                text = (
+                    "Audio interrupted. Please dictate again."
+                    if damaged
+                    else "No speech recognised. Try again."
+                )
+            if text:
+                send(key, text)
+            else:
+                send(key)
+            if key in ("holding", "ack"):
+                return False
+            if once or key in ("failed", "parked") or stop.is_set():
+                return True
+            # Empty recognition during an existing follow-up should
+            # neither close the window nor extend its timeout.
+            draft = SpokenDraft()
+            following = mode == "conversation" and (following or key == "voice")
+            armed = not wake or following
+            if key == "voice":
+                ticks = 0
+            send("ready", "follow" if following else mode)
+            return False
+
+        def drain(*, final=False):
+            nonlocal ticks
+            while decoding:
+                future, cut, during_playback = decoding[0]
+                if future is not None and not final and not future.done():
+                    return False
+                # A candidate in the lead-in could be the next word. Let VAD
+                # settle it before allowing a late completion to escape.
+                if (gate.voiced or gate.frames) and not confirmed and not cut:
+                    return False
+                if stop.is_set():
+                    return True
+                words = future.result() if future is not None else ""
+                if stop.is_set():
+                    return True
+                if self.rearm.is_set():
+                    return False
+                decoding.popleft()
+                resumed = bool(decoding or confirmed)
+                if future is None:
+                    # Only silence followed a hard cut. Do not decode the
+                    # repeated lead-in as a second, independent utterance.
+                    result = draft.finish(once=once, resumed=resumed)
+                elif not words and (resumed or draft.active or cut):
+                    result = (
+                        "failed",
+                        "Speech interrupted. Nothing sent. Please start again.",
+                    )
+                else:
+                    result = draft.accept(
+                        words,
+                        cut=cut,
+                        once=once,
+                        playback=during_playback,
+                        resumed=resumed,
+                    )
+                if result[0] == "holding":
+                    ticks = 0
+                if publish(result):
+                    return True
+            return False
+
         send("ready", mode)
         for block in blocks:
             if stop.is_set():
                 return
             block = _CapturedBlock(block)
-            if mode == "conversation" and self.rearm.is_set():
+            if self.rearm.is_set():
                 self.rearm.clear()
-                armed = following = confirmed = damaged = False
+                armed = not wake
+                following = confirmed = damaged = playback = False
                 pending = None
+                draft = SpokenDraft()
+                decoding.clear()
                 raw.clear()
                 wake_times.clear()
-                detector.reset()
+                if detector:
+                    detector.reset()
                 gate = Endpoint(self.pause)
+                ticks = 0
                 send("ready", mode)
             if not armed:
                 raw.append(block)
@@ -1159,15 +1252,21 @@ class Listener:
                 self._onset(send, wake_at)
                 wake_times.clear()
                 continue
-            ticks = 0 if following and self.playing.is_set() else ticks + 1
+            ticks = (
+                0
+                if following and self.playing.is_set() and not draft.active
+                else ticks + 1
+            )
             # A missing correction can turn a refusal into an approval.
-            # After wake, the utterance already started even if VAD has yet
-            # to find the first word. Ignore any earlier speculative answer.
-            if block.captured_at == _UNKNOWN_START and (
-                gate.frames or (wake and not following)
-            ):
-                damaged = True
-                pending = gate.adapted = None
+            if block.captured_at == _UNKNOWN_START:
+                if draft.active or decoding:
+                    send(
+                        "failed", "Audio interrupted. Nothing sent. Please start again."
+                    )
+                    return
+                if gate.frames or (wake and not following):
+                    damaged = True
+                    pending = gate.adapted = None
             if (
                 self.pause != "Quick"
                 and gate.adapted is None
@@ -1179,79 +1278,78 @@ class Listener:
             event = gate.push(block)
             if event == "onset" and gate.onset_at == _UNKNOWN_START:
                 damaged = True
-            if mode != "once" and not confirmed:
+            if gate.voiced:
+                playback |= self.playing.is_set()
+            if not confirmed and gate.frames and (once or len(gate.frames) % 4 == 0):
                 # WebRTC often flags a knock or exhale. Check the candidate
-                # before cancelling a reply, preloading or starting a decode.
-                if gate.frames and len(gate.frames) % 4 == 0:
-                    confirmed = likely_speech(gate.frames)
-                    if confirmed:
-                        if following:
-                            self._onset(send, gate.onset_at, "follow")
-                        elif not wake:
-                            self._onset(send, gate.onset_at)
-                if isinstance(event, bytes) and not confirmed:
-                    gate = Endpoint(self.pause)
-                    if not wake or following:
-                        damaged = False
-                    continue
-                if gate.frames and not confirmed:
-                    continue
-            # Start local recognition during the pause. Never publish until
-            # the full endpoint, and invalidate the guess if speech resumes.
+                # before cancelling a reply or starting a decode.
+                confirmed = once or likely_speech(gate.frames)
+                if confirmed:
+                    if draft.active or decoding:
+                        draft.resume()
+                        send("resumed")
+                    elif following:
+                        self._onset(send, gate.onset_at, "follow")
+                    elif not wake:
+                        self._onset(send, gate.onset_at)
+            if isinstance(event, bytes) and not confirmed:
+                gate = Endpoint(self.pause)
+                playback = False
+                if not wake or following:
+                    damaged = False
+                continue
+            if gate.frames and not confirmed:
+                continue
+            # Start local recognition during the pause. A new word before
+            # the endpoint supersedes the whole tentative transcript.
             if gate.frames and gate.quiet == 0:
                 pending = None
-            if gate.quiet == 9 and not damaged and not self.decode_lock.locked():
-                pending = Future()
-                Thread(
-                    target=self._decode,
-                    args=(pending, b"".join(gate.frames), stop),
-                    daemon=True,
-                ).start()
-            if event == "onset":
-                if mode == "once":
-                    self._onset(send, gate.onset_at)
-            elif isinstance(event, bytes):
-                send("decoding")
+            if isinstance(event, bytes):
+                if not gate.cut:
+                    send("decoding")
                 if stop.is_set():
                     return
-                words = ""
-                if not damaged:
-                    if pending is None:
-                        pending = Future()
-                        self._decode(pending, event, stop)
-                    words = pending.result()
-                pending = None
-                if stop.is_set():
-                    return
-                if mode == "conversation" and self.rearm.is_set():
-                    send("ready", mode)
-                    continue
-                if words:
-                    send("voice", words)
-                elif mode == "once":
-                    send(
-                        "failed",
-                        "Audio interrupted. Please dictate again."
-                        if damaged
-                        else "No speech recognised. Try again.",
-                    )
+                if damaged:
+                    if gate.cut:
+                        send(
+                            "failed",
+                            "Audio interrupted. Nothing sent. Please start again.",
+                        )
+                        return
+                    if publish(("empty", "")):
+                        return
                 else:
-                    send("empty")
-                if mode == "once":
-                    return
-                # Empty recognition during an existing follow-up should
-                # neither close the window nor extend its timeout.
-                following = mode == "conversation" and (following or bool(words))
-                armed = not wake or following
-                confirmed = damaged = False
-                if words:
-                    ticks = 0
-                gate = Endpoint(self.pause)
-                send("ready", "follow" if following else mode)
-            elif not gate.frames and ticks >= (
-                FOLLOW_SECONDS * 50 if following else 500
+                    if len(decoding) >= 3:
+                        send(
+                            "failed",
+                            "Recognition fell behind. Nothing sent. Please start again.",
+                        )
+                        return
+                    if not gate.silence_only and pending is None:
+                        pending = decode(event)
+                    decoding.append((pending, gate.cut, playback))
+                pending = None
+                if not gate.cut:
+                    confirmed = damaged = playback = False
+                    gate = Endpoint(self.pause)
+            elif (
+                gate.quiet == 9
+                and not gate.carry
+                and not damaged
+                and not self.decode_lock.locked()
             ):
-                if mode == "once":
+                pending = decode(b"".join(gate.frames))
+            if decoding:
+                if drain(final=once and not gate.cut):
+                    return
+                continue
+            if gate.frames or gate.voiced:
+                continue
+            if draft.active:
+                if (result := draft.quiet(ticks)) and publish(result):
+                    return
+            elif ticks >= (FOLLOW_SECONDS * 50 if following else 500):
+                if once:
                     send("failed", "No speech detected.")
                     return
                 if wake:
@@ -1260,6 +1358,9 @@ class Listener:
                     following = False
                     armed = False
                     send("ready", mode)
+        # Finite recordings (e.g. virtual devices) may end at an endpoint.
+        # Never turn the end of an input stream into a new endpoint.
+        drain(final=True)
 
 
 if __name__ == "__main__":

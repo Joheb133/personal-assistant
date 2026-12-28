@@ -205,21 +205,26 @@ def test_review_and_preload_require_deliberate_voice(desktop, monkeypatch):
             client.warmup, "start", lambda chat, **kw: starts.append(chat)
         )
         monkeypatch.setattr(
-            client, "send", lambda action, spoken: calls.append((action, spoken))
+            client,
+            "send",
+            lambda action, spoken, *, reviewed_voice: calls.append(
+                (action, spoken, reviewed_voice)
+            ),
         )
         tag = client.listener.stop = Event()
         client.voice_event(tag, "onset", "")
         assert not starts and not cues
         client.mode.current(1)
         client.voice_event(tag, "onset", "")
-        assert len(starts) == 1 and cues == ["wake"]
+        assert not starts and cues == ["wake"]
         client.voice_event(tag, "voice", "Who is Sir?")
+        assert len(starts) == 1
         assert not calls and tag.is_set() and client.heard.get() == "Who is Sir?"
         client.heard.delete(0, "end")
         client.heard.insert(0, "Who is Searle?")
         client.submit_heard()
         client.submit_heard()
-        assert calls == [("Discuss", "Who is Searle?")]
+        assert calls == [("Discuss", "Who is Searle?", True)]
         assert client.editor.get("1.0", "end").strip() == "Separate draft"
         client.pause()
         assert client.listener.engine.hotwords is None and not client.heard.get()

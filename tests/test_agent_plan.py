@@ -165,6 +165,9 @@ def test_fragmented_namespace_call_replays_encrypted_items_without_persisting(
     assert first_wire["tools"][0]["tools"] == list(REQUEST.tools)
     assert second_wire["input"] == [*REQUEST.items, *first.replay, result]
     assert provider.requests == 2 and provider.remaining == 0
+    report = provider.budget.usage.snapshot()
+    assert len(report["calls"]) == provider.requests == 2
+    assert report["calls"][0]["total_tokens"] == 15
     assert provider.stats[0]["usage"] == {
         "input_tokens": 10,
         "output_tokens": 5,

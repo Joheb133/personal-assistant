@@ -209,7 +209,8 @@ def test_context_correction_prevents_using_old_relevance(library):
     card = library.get_briefing()["weekly"]
     assert card["context_ref"] == work["ref"]
     library.revise_memory(work["ref"], "correct", "New direction")
-    with pytest.raises(ValueError, match="context changed"):
+    assert card["suggestion_id"] not in library.controls.read_text()
+    with pytest.raises(ValueError, match="no longer available"):
         library.weekly_action(card["suggestion_id"], "continue")
 
 

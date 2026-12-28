@@ -25,9 +25,21 @@ Use inexpensive signals first. Discard silence, duplicates and irrelevant transi
 4. **Support reading.** For a wiki article, use the page identity, revision when available, heading, section anchor and selected passage. Prefer accessible text over screenshots. Save the last meaningful location and discussion. A linked article is a separate source. Do not collect general browsing history.
 5. **Support natural controls.** Route requests to pause, resume, bookmark, seek to a previous explanation, discuss or practise through the appropriate adapter. Verify the resulting position. If the adapter cannot control playback, say so and keep discussion available.
 
+### Topic summaries
+
+Keep bounded local summaries in the activity checkpoint. Label captions, transcribed course audio and article sections separately. Retain the source identity, revision and locator. Distinguish summaries from current observations, the learner's question and previous explanations. A summary can support a qualified paraphrase. Request a replay or the current passage for exact wording.
+
+Require actual playback before saving a video topic. Split on gaps, speaker changes and chapter boundaries. Preserve independently timed details so a rewind can cut through a topic. For ordinary questions, select up to three summaries from the current played interval at or before the cursor. An explicitly open question can carry its own earlier context. Keep the replay target available after a rewind. For articles, require a matching section and verified revision. Exclude highlighted selections and pasted transcripts from summaries.
+
+Following quietly and combining topics must work offline. The lesson remains usable before the [idle job](../WORKER.md) runs. Recheck the completed activity revision and job lease before publication. A retry, foreground interruption, new session or deletion must never restore superseded material.
+
 ## 2.13 Returning to a question or idea
 
 Save one candidate question per source at submission so an interrupted answer cannot lose it. An explicit open question takes precedence over later discussion. Keep learner words, assistant explanations and assessed practice distinct. Track deliberate returns within 30 seconds, dismissals and skips. Never infer confusion from playback.
+
+For [guided practice](learning.md#guided-practice-in-study-along), honour the current question setting. A local preview makes no model request. Starting the exercise preserves an existing teaching detour or pins the current position, speed and mode. Retire the draft on interruption, seek or a new invitation. A skipped exercise leaves the return point available. Require a matching player confirmation before clearing the pin on return.
+
+With listening enabled, accept an explicit spoken request to practise the current passage or a visible question. Use an ungraded exercise by default. Accept “My answer is…” as an attempt only if the exercise was already displayed when the recording started and remains current at submission. Honour speech review. Keep playback commands local, including recovery after an output failure. A return to the lesson restores the original mode as well as playback.
 
 Keep one teaching detour per activity. Preserve its origin, speed, prior mode and replay boundary through follow-ups, seeks and restarts. Confirm the player or section reached the target before clearing the pin. A changed source requires an explicit invitation. A changed article revision requires checking the section again.
 
@@ -48,7 +60,7 @@ Use synthetic media and article fixtures for automated replay. Run a separate fi
 2. **Pause and ask.** Pause after a diagram changes and ask “Why are we multiplying those together?” Ground the answer in the correct explanation and diagram. Repeat after a seek and at increased playback speed. Ask for clarification when the evidence has expired. Verify assistant speech never becomes lecturer or learner evidence.
 3. **Teach and return.** Request a detour into the chain rule, practise and resume at the previous position. Verify the assistant distinguishes exposure from assessed reasoning. Replaying a segment must not create another grade.
 4. **Resume without a thread.** End the activity, restart with an empty model context and ask to continue another day. Recover the correct position, covered intervals, chapter summary, unresolved question and any verified learning gaps. Never enable capture on restart alone.
-5. **Read together.** Invite the assistant into one wiki article. Ask about a selected sentence, leave and return. Recover the relevant section and discussion. Detect a changed revision and avoid presenting the old passage as current.
+5. **Read together.** Invite the assistant into one wiki article. Ask about a selected sentence, leave and return. Recover the relevant section and discussion. On reopening, reuse question excerpts and second opinions only when their recorded revision matches a known current revision. Keep older and unverifiable turns labelled in the activity history, within the same retention limit. A missing revision permits discussion during this invitation only. Do not use an unverified return point or detour to resume automatically.
 6. **Respect the boundary.** Switch to an unrelated tab, play a game, encounter autoplay, revoke permission and inject late capture events. Verify no unrelated content enters storage, logs, jobs or model requests. After stop, verify all capture ends and buffers empty. Check that the assistant can describe shared activities without inventing the rest of the day.
 7. **Sleep, consolidate and forget.** Verify zero inference while sleeping. Exercise idle consolidation and foreground preemption without live capture. With transcript retention both enabled and disabled, forget an activity mid-job and rebuild the indexes. Confirm no private activity data resurfaces.
 

@@ -11,12 +11,13 @@ from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from queue import Empty, SimpleQueue
+from uuid import uuid4
 
 import yaml
 from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
 
-from . import retrieval
+from . import retrieval, worker
 from .vault_io import atomic_write
 
 SCHEMA = """
@@ -127,6 +128,32 @@ class Library:
     def save_preferences(self, prefs):
         atomic_write(self.controls, json.dumps(prefs, indent=2, sort_keys=True))
 
+    def memory_state(self):
+        """A cheap per-vault check, including when another client withdrew evidence."""
+        prefs = self.preferences()
+        return bool(prefs.get("observations_paused")), prefs.get("memory_epoch", "")
+
+    def retire_evidence(self, ref, data):
+        from . import lesson
+
+        # Exact versions protect rebuilds. The event also blocks a stale
+        # selection retry with a different crop, scoped to this task.
+        for group, key in (
+            ("withdrawn", lesson.revision(data)),
+            ("retired_turns", digest(ref + ":" + data["turn"])),
+        ):
+            ledger = self.prefs.setdefault(group, [])
+            if key not in ledger:
+                ledger.append(key)
+
+    def withdraw_context(self, ref=None):
+        from . import weekly
+
+        if ref:
+            weekly.forget(self.prefs, ref)
+        self.prefs["memory_epoch"] = uuid4().hex
+        self.save_preferences(self.prefs)
+
     def _observe(self):
         if self.watch and not self.observer:
             folder = inside(self.root, self.roots["personal"])
@@ -143,12 +170,13 @@ class Library:
             self.catalog.parent.mkdir(parents=True, exist_ok=True)
             with closing(sqlite3.connect(self.catalog, timeout=60)) as conn, conn:
                 conn.row_factory = sqlite3.Row
+                conn.execute("PRAGMA secure_delete=ON")
                 conn.executescript(SCHEMA)
                 conn.execute("BEGIN IMMEDIATE")
                 retrieval.init(conn)
                 self._observe()
                 self.prefs = self.preferences()
-                config = digest(json.dumps([str(self.roots), self.prefs["excluded"]]))
+                config = self._config()
                 previous = conn.execute(
                     "SELECT value FROM settings WHERE key='roots'"
                 ).fetchone()
@@ -163,12 +191,22 @@ class Library:
                 try:
                     self._sync(conn)
                     yield conn
+                    # An in-process withdrawal has already removed precisely the
+                    # affected rows. Don't rebuild every independent vector.
+                    if config != (current := self._config()):
+                        conn.execute(
+                            "UPDATE settings SET value=? WHERE key='roots'", (current,)
+                        )
                 except BaseException:
                     self.last_scan = None
                     raise
 
+    def _config(self):
+        return digest(json.dumps([str(self.roots), self.prefs["excluded"]]))
+
     def _sync(self, conn):
         changed = set()
+        cold = self.last_scan is None
         full = (
             not self.observer
             or self.last_scan is None
@@ -209,43 +247,155 @@ class Library:
             for path in sorted(changed):
                 self.refresh(conn, path)
             self.invalidate(conn)
+        if changed or cold:
+            worker.reconcile(self.db_path, conn)
 
-    def invalidate(self, conn, *, erase=False):
+    def verify_sources(self, conn, refs):
+        """Verify just the selected records and their evidence before disclosure."""
+        pending, seen = list(refs), set()
+        changed = False
+        while pending:
+            ref = pending.pop()
+            if ref in seen:
+                continue
+            seen.add(ref)
+            row = conn.execute(
+                "SELECT path,revision FROM documents WHERE ref=?", (ref,)
+            ).fetchone()
+            if not row:
+                continue
+            path = Path(row["path"])
+            base = self.roots[ref.split(":", 1)[0]]
+            if (
+                path.is_symlink()
+                or not path.is_file()
+                or digest(inside(base, path).read_text(encoding="utf-8-sig"))
+                != row["revision"]
+            ):
+                self.refresh(conn, path)
+                changed = True
+            pending.extend(
+                r[0]
+                for r in conn.execute("SELECT dst FROM evidence WHERE src=?", (ref,))
+            )
+        if changed:
+            self.invalidate(conn)
+            worker.reconcile(self.db_path, conn)
+        return changed
+
+    def _missing_source(self, ref):
+        """A missing file under a mounted root is distinct from an unavailable import."""
+        alias, _, name = ref.partition(":")
+        base = self.roots.get(alias)
+        if not base or not base.is_dir():
+            return False
+        if alias == "personal":
+            # A move can arrive in separate notifications. Don't treat it as
+            # deletion when the stable key is still present in another folder.
+            return bool(ID.fullmatch(name)) and not any(base.rglob(name + ".md"))
+        try:
+            path = inside(base, base / name)
+            return not path.exists() and not path.is_symlink()
+        except (ValueError, OSError):
+            return False
+
+    def invalidate(self, conn):
         # Resolve dependencies after the whole import, regardless of filesystem order.
+        retired = set()
         while True:
-            stale = conn.execute("""SELECT DISTINCT e.src,
-                s.vault='personal' AND s.kind='suggestion'
-                    AND json_extract(s.meta,'$.origin')='assistant'
-                    AND json_type(s.meta,'$.experiment_id')='text' AS experiment
+            stale = conn.execute("""SELECT e.src, e.dst, d.ref AS found,
+                s.vault='personal' AND json_extract(s.meta,'$.origin')='assistant' AS derived,
+                s.kind='suggestion' AND json_type(s.meta,'$.experiment_id')='text' AS experiment
                 FROM evidence e JOIN documents s ON s.ref=e.src LEFT JOIN documents d
                 ON d.ref=e.dst LEFT JOIN content_versions v ON v.ref=e.dst
                 WHERE d.ref IS NULL OR (e.revision<>d.revision AND e.revision IS NOT v.version)""").fetchall()
             if not stale:
                 return
+            # An unavailable import only invalidates search. One confirmed
+            # withdrawal is enough to retire a multi-source derivative.
+            remove = set()
             for row in stale:
-                # A generated experiment has a stable filename per pair. Its
-                # obsolete file must not block creation after an activity edit.
-                self.drop(conn, row[0], erase=erase or bool(row["experiment"]))
+                ref = row["dst"]
+                if row["derived"] and (
+                    row["found"]
+                    or ref in retired
+                    or digest(ref) in self.prefs["excluded"]
+                    or self._missing_source(ref)
+                ):
+                    remove.add(row["src"])
+            for row in stale:
+                self.drop(
+                    conn,
+                    row["src"],
+                    erase=row["src"] in remove,
+                    reusable=bool(row["experiment"]),
+                )
+            retired.update(remove)
 
-    def drop(self, conn, ref, erase=False):
+    def drop(self, conn, ref, erase=False, *, reusable=False):
         row = conn.execute(
             "SELECT vault,path,revision FROM documents WHERE ref=?", (ref,)
         ).fetchone()
         if not row:
             return
-        if erase and row["vault"] == "personal":
-            path = self.managed_path(ref, Path(row["path"]))
-            if (
-                path.exists()
-                and digest(path.read_text(encoding="utf-8-sig")) != row["revision"]
-            ):
-                raise ValueError("File was edited externally. Refresh before deleting.")
-            path.unlink(missing_ok=True)
+        if erase:
+            path = None
+            if row["vault"] == "personal":
+                path = self.managed_path(ref, Path(row["path"]))
+                self._check_delete(path, row["revision"])
+            self.unlink_references(conn, ref)
+            if path:
+                self._check_delete(path, row["revision"])
+                path.unlink(missing_ok=True)
+            worker.retire_source(self.db_path, ref)
+            if not reusable and digest(ref) not in self.prefs["excluded"]:
+                self.prefs["excluded"].append(digest(ref))
+            self.withdraw_context(ref)
         retrieval.remove(conn, ref)
         conn.execute("DELETE FROM documents WHERE ref=?", (ref,))
         conn.execute("DELETE FROM links WHERE src=?", (ref,))
         conn.execute("DELETE FROM evidence WHERE src=?", (ref,))
         conn.execute("DELETE FROM content_versions WHERE ref=?", (ref,))
+
+    @staticmethod
+    def _check_delete(path, revision):
+        if path.is_symlink() or (
+            path.exists() and digest(path.read_text(encoding="utf-8-sig")) != revision
+        ):
+            raise ValueError("File was edited externally. Refresh before deleting.")
+
+    def unlink_references(self, conn, ref):
+        """Remove inbound links without deleting the independent linking notes."""
+        rows = conn.execute(
+            """SELECT d.* FROM links l JOIN documents d ON d.ref=l.src
+               WHERE l.dst=? AND l.src<>? AND d.vault='personal'
+               AND NOT EXISTS (SELECT 1 FROM evidence WHERE src=l.src AND dst=l.dst)""",
+            (ref, ref),
+        ).fetchall()
+        # Don't start withdrawing links or remove the source when an editor
+        # has already changed any of the independently owned notes.
+        for row in rows:
+            self._linked_path(row)
+        for row in rows:
+            meta = json.loads(row["meta"])
+            meta["links"] = [link for link in meta["links"] if link != ref]
+            if meta.get("question_project_link") == ref:
+                meta.pop("question_project_link")
+            point = (meta.get("activity") or {}).get("return_point")
+            if point and point.get("project_ref") == ref:
+                point["project_ref"] = None
+            path = self._linked_path(row)
+            write_markdown(path, meta, row["body"])
+            self.refresh(conn, path, external=False)
+
+    def _linked_path(self, row):
+        path = self.managed_path(row["ref"], Path(row["path"]))
+        if (
+            path.is_symlink()
+            or digest(path.read_text(encoding="utf-8-sig")) != row["revision"]
+        ):
+            raise ValueError("Linked note changed. Refresh before deleting.")
+        return path
 
     def managed_path(self, ref, path):
         key = ref.removeprefix("personal:")
@@ -266,13 +416,15 @@ class Library:
             raise ValueError("Invalid memory header")
         return meta, text[match.end() :]
 
-    def refresh(self, conn, path):
+    def refresh(self, conn, path, *, external=True):
         old = conn.execute(
-            "SELECT ref FROM documents WHERE path=?", (str(path),)
+            "SELECT ref,revision,title,body,kind,meta FROM documents WHERE path=?",
+            (str(path),),
         ).fetchone()
         if not path.is_file() or path.is_symlink():
             if old:
                 self.drop(conn, old[0])
+                self.withdraw_context(old[0])
             return
         for alias, base in self.roots.items():
             if path.is_relative_to(base):
@@ -311,6 +463,24 @@ class Library:
                 )
             ):
                 raise ValueError("Invalid links")
+            content = [title, body, meta.get("motivation"), meta.get("locator")]
+            data = None
+            if personal and "lesson_evidence" in meta:
+                from . import lesson
+
+                data = lesson.evidence(
+                    {"ref": ref, "title": title, "body": body}, meta["lesson_evidence"]
+                )
+                if (
+                    data
+                    and meta.get("kind") in lesson.SUBJECTS
+                    and meta.get("origin") == "user"
+                    and not evidence
+                    and lesson.revision(data) not in self.prefs.get("withdrawn", [])
+                ):
+                    content.append(lesson.revision(data))
+                else:
+                    meta.pop("lesson_evidence")
             encoded = json.dumps(meta, default=str)
         except (ValueError, TypeError, yaml.YAMLError, OSError, RecursionError):
             if old:
@@ -351,11 +521,19 @@ class Library:
             [(ref, x, v) for x, v in evidence.items()],
         )
         # Links and scheduling metadata can change without altering evidence.
-        version = digest(
-            json.dumps(
-                [title, body, meta.get("motivation"), meta.get("locator")], default=str
-            )
-        )
+        version = digest(json.dumps(content, default=str))
+        if external and old and old["revision"] != digest(text):
+            if personal and "lesson_evidence" in old["meta"]:
+                from . import lesson
+
+                previous = lesson.evidence(
+                    old, json.loads(old["meta"]).get("lesson_evidence")
+                )
+                if previous and (
+                    not data or lesson.revision(data) != lesson.revision(previous)
+                ):
+                    self.retire_evidence(ref, previous)
+            self.withdraw_context(ref)
         conn.execute(
             "INSERT OR REPLACE INTO content_versions VALUES(?,?)", (ref, version)
         )

@@ -72,10 +72,10 @@ function beforeFollow({ kind = "video", invite } = {}) {
   return { host, source, get, timers, command, document };
 }
 
-const hello = { op: "hello", reviewAck: true };
+const hello = { op: "hello", reviewAck: true, spokenDraft: true };
 function ready(overrides = {}) {
   return {
-    op: "ready", coordination: true, reviewAck: true,
+    op: "ready", coordination: true, reviewAck: true, questionChars: 12000,
     session: "active", bookmarks: [], questions: [], ...overrides,
   };
 }
@@ -116,6 +116,135 @@ function say(view, text, mode, review) {
   start(review)(text);
 }
 
+test("a held question crosses the automatic pause with its original time and only trailing action", () => {
+  for (const review of [false, true]) {
+    const view = panel();
+    const { host, get, source } = view;
+    get("reviewSpeech").checked = review;
+    const sample = { op: "sample", epoch: 0, at: 27, playing: true, rate: 1.5 };
+    source.receive(sample);
+    const speak = arm(view)();
+    source.receive({ ...sample, playing: false, at: 28.5 });
+    const text = "Ink and paper on the same press. ".repeat(80) + "Save a note: compare the blocks.";
+    const before = host.log.length;
+    speak("", "holding");
+    assert.match(get("micState").textContent, /Still listening/);
+    speak("", "resumed");
+    assert.equal(host.log.length, before);
+    speak(text);
+    if (review) {
+      assert.equal(get("heardText").value, text);
+      assert.match(get("heardAt").textContent, /00:00:27/);
+      get("submitHeard").onclick();
+    }
+    const turn = host.log.at(-1);
+    assert.equal(turn.voiceAt, 27);
+    assert.equal(turn.query, text);
+    ordinaryReply(host);
+    const request = source.log.at(-1).request;
+    source.receive({ op: "evidence", epoch: 0, request, frameAt: 28.5, image: "newer" });
+    source.receive({ op: "evidence", epoch: 0, request });
+    const sent = host.log.filter((m) => m.op === "ask");
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].voiceAt, 27);
+    assert.equal(sent[0].question, text);
+    assert.ok(!sent[0].image);
+  }
+});
+
+test("a parked draft requires explicit recovery and cannot renew confirmation", () => {
+  const view = panel();
+  const { host, get, source } = view;
+  source.receive({ op: "sample", epoch: 0, at: 41, playing: false, rate: 1 });
+  const first = arm(view)();
+  first("", "holding");
+  first("For the print to change", "parked");
+  assert.equal(get("listening").value, "off");
+  assert.equal(get("heardText").value, "For the print to change");
+  assert.ok(!host.log.some((m) => m.op === "coordinate"));
+  first("Yes.");
+  get("appendHeard").onclick();
+  const next = host.log.at(-1);
+  assert.equal(next.op, "dictate");
+  assert.equal(next.voiceAt, 41);
+  const packet = { op: "mic", commandId: next.commandId, utterance: 2, at: 41 };
+  host.receive({ ...packet, mode: "once", key: "onset", review: "later" });
+  host.receive({ ...packet, mode: "off", key: "voice", text: "would I need another block?" });
+  assert.equal(get("heardText").value, "For the print to change would I need another block?");
+  assert.ok(!host.log.some((m) => m.op === "coordinate"));
+  get("submitHeard").onclick();
+  const turn = host.log.at(-1);
+  assert.equal(turn.query, "For the print to change would I need another block?");
+  assert.equal(turn.voiceAt, 41);
+  assert.equal(turn.review, null);
+});
+
+test("over-limit typed or spoken text retains the tail for editing without any dispatch", () => {
+  for (const route of ["typed", "voice", "parked"]) {
+    const view = panel();
+    const { get, host } = view;
+    const text = "🖋".repeat(12000) + "save the final instruction";
+    if (route === "typed") {
+      get("question").value = text;
+      get("ask").onclick();
+    } else {
+      arm(view)()(text, route);
+      get("submitHeard").onclick();
+    }
+    const editor = get(route === "typed" ? "question" : "heardText");
+    assert.equal(editor.value, text);
+    assert.match(get("status").textContent, /Shorten/);
+    assert.ok(!host.log.some((m) => m.op === "coordinate"));
+    editor.value = "🖋".repeat(12000);
+    get(route === "typed" ? "ask" : "submitHeard").onclick();
+    assert.equal(host.log.at(-1).query, "🖋".repeat(12000));
+  }
+});
+
+test("provider envelope refusal recovers the complete question while the speech source is valid", () => {
+  const view = panel();
+  const { get, host, source, timers } = view;
+  const question = "The plate is fixed. ".repeat(99) + "How does the image change?";
+  say(view, question);
+  ordinaryReply(host);
+  const request = source.log.at(-1).request;
+  source.receive({ op: "evidence", epoch: 0, request });
+  host.receive({ op: "error", id: request, text: "Model context limit reached.", recover: true });
+  for (const expire of timers.values()) expire();
+  assert.equal(get("heardText").value, question);
+  assert.equal(get("listening").value, "off");
+  get("discardHeard").onclick();
+  assert.equal(get("heardText").value, "");
+});
+
+test("a held draft cannot cross movement, a later frame, privacy pause or a new listener", () => {
+  for (const change of ["seek", "move", "newer", "privacy", "listener"]) {
+    const view = panel();
+    const { get, host, source } = view;
+    source.receive({ op: "sample", epoch: 0, at: 11, playing: false, rate: 1 });
+    const say = arm(view)();
+    say("", "holding");
+    if (change === "seek") source.receive({ op: "seeking" });
+    if (change === "move") source.receive({ op: "sample", epoch: 0, at: 12, playing: false, rate: 1 });
+    if (change === "privacy") {
+      say("Privacy pause.");
+      assert.equal(host.log.at(-1).op, "stop");
+      assert.equal(get("signal").textContent, "Capture off");
+    }
+    if (change === "listener") arm(view, "wake");
+    if (change === "newer") {
+      get("evidence").value = "current";
+      say("What did he show?");
+      ordinaryReply(host);
+      source.receive({ op: "evidence", epoch: 0, request: source.log.at(-1).request, frameAt: 12, image: "newer" });
+    }
+    say("Save the wrong note.");
+    say("Stale draft.", "parked");
+    assert.ok(!get("heardText").value);
+    assert.ok(!host.log.some((m) => m.op === "ask" || m.query === "Save the wrong note."), change);
+  }
+});
+
 test("queued speech cannot save, consume fresh frame consent or replace a new utterance", () => {
   for (const action of ["interrupt", "reopen", "once", "mute", "replace", "play", "seek", "failed", "empty"]) {
     const view = panel("main", { coordination: true });
@@ -150,7 +279,7 @@ test("queued speech cannot save, consume fresh frame consent or replace a new ut
       const current = host.log.at(-1);
       assert.equal(current.query, "Explain this.");
       host.receive({ op: "ordinary", id: current.id });
-      source.receive({ op: "evidence", request: current.id, epoch: 0, image: "fresh" });
+      source.receive({ op: "evidence", request: current.id, epoch: 0, image: "fresh", frameAt: 0 });
       assert.equal(host.log.at(-1).image, "fresh");
     }
   }
@@ -477,6 +606,9 @@ test("speech navigation needs no turn or frame and a disconnect keeps read aloud
   say({ host, get }, "Repeat the last sentence.");
   assert.equal(host.log.at(-1).op, "playback");
   assert.equal(host.log.at(-1).text, "Repeat the last sentence.");
+  say({ host, get }, "Resume speech, yeah.");
+  assert.equal(host.log.at(-1).op, "playback");
+  assert.equal(host.log.at(-1).text, "Resume speech, yeah.");
   assert.equal(get("answer").textContent, "Last answer.");
   assert.ok(!source.log.some((item) => item.op === "evidence"));
 });
@@ -1117,7 +1249,7 @@ test("no source, evidence, command or audio can leave before the compatibility c
   for (const failure of [
     { op: "error", text: "Start following first" }, // older native host
     { op: "ready", session: "legacy" }, ready(),
-    { op: "hello" }, { op: "hello", reviewAck: "true" },
+    { op: "hello" }, { op: "hello", reviewAck: "true" }, { op: "hello", reviewAck: true },
     "disconnected", "timeout",
   ]) {
     const view = beforeFollow();
@@ -1226,4 +1358,276 @@ test("a superseded decision or empty voice draft cannot submit a late Yes", () =
   get("heardText").value = " ";
   get("submitHeard").onclick();
   assert.equal(host.log.at(-1).op, "dismiss_review");
+});
+
+function openPractice() {
+  const view = panel("main", { guidedPractice: true, return_point: {
+    id: "p1", location: "0:00:27", question: "Why multiply?", status: "open",
+  } });
+  const { get, host } = view;
+  assert.equal(get("guidedPractice").hidden, false);
+  get("guidedPractice").onclick();
+  const request = host.log.at(-1);
+  assert.equal(request.action, "preview");
+  assert.equal(request.point, "p1");
+  host.receive({ op: "guided", stage: "preview", key: "key", commandId: request.commandId,
+    options: [{ Topic: "Rates", "Prerequisite for": "Chain rule", Gaps: "<text only>" }] });
+  assert.match(get("guidedDetails").textContent, /<text only>/);
+  assert.equal(get("guidedPreview").hidden, false);
+  get("mode").value = "collaborate";
+  get("startPractice").onclick();
+  const start = host.log.at(-1);
+  assert.equal(start.mode, "collaborate");
+  assert.equal(start.choice, 0);
+  get("startPractice").onclick();
+  assert.equal(host.log.at(-1), start);
+  host.receive({ op: "answer", id: start.request, text: "Exercise", guided: {
+    key: "key", stage: "exercise", topic: "Rates", exercise: "Exercise",
+  } });
+  assert.equal(get("guidedExercise").hidden, false);
+  get("guidedAttempt").value = "My attempt";
+  get("checkPractice").onclick();
+  assert.equal(host.log.at(-1).answer, "My attempt");
+  const feedback = { op: "answer", text: "Feedback", id: host.log.at(-1).request,
+    guided: { key: "key", stage: "feedback", receipt: "r1", exercise: "Exercise",
+      answer: "My attempt", topic: "Rates" } };
+  return { ...view, feedback };
+}
+
+test("guided practice requires a fresh explicit assessment and clears drafts after saving", () => {
+  const { get, host, feedback } = openPractice();
+  host.receive(feedback);
+  assert.equal(get("answer").textContent, "Feedback");
+  assert.equal(get("guidedFeedback").hidden, false);
+  assert.match(get("guidedWork").textContent, /My attempt/);
+  get("guidedRating").value = "1";
+  get("guidedKind").value = "gap";
+  get("guidedObservation").value = "Need to check units";
+  get("savePractice").onclick();
+  assert.equal(host.log.at(-1).action, "check");
+  get("guidedMastery").value = "0";
+  get("savePractice").onclick();
+  const save = host.log.at(-1);
+  assert.equal(save.action, "save");
+  assert.equal(save.confirmed, true);
+  assert.equal(save.receipt, "r1");
+  assert.equal(save.mastery, 0);
+  assert.equal(save.observation, "Need to check units");
+  get("savePractice").onclick();
+  assert.equal(host.log.at(-1), save);
+  host.receive({ op: "error", text: "Retry", commandId: save.commandId });
+  get("savePractice").onclick();
+  const retry = host.log.at(-1);
+  assert.ok(retry.commandId > save.commandId);
+  assert.equal(retry.receipt, save.receipt);
+  get("speak").onchange();
+  assert.ok(host.log.at(-1).commandId > retry.commandId);
+  host.receive({ op: "guided", stage: "saved", key: "key", review: "wrong", topic: "Rates",
+    mastery: 0, due: "2026-12-30T12:00:00Z", commandId: retry.commandId });
+  assert.equal(get("guidedFeedback").hidden, false);
+  host.receive({ op: "guided", stage: "saved", key: "key", review: "r1", topic: "Rates",
+    mastery: 0, due: "2026-12-30T12:00:00Z", commandId: retry.commandId });
+  assert.match(get("guidedStatus").textContent, /Next review/);
+  assert.equal(get("guidedFeedback").hidden, true);
+  assert.equal(get("guidedAttempt").value, "");
+  assert.equal(get("guidedWork").textContent, "");
+  get("returnLesson").onclick();
+  assert.equal(get("guided").hidden, true);
+  assert.equal(host.log.at(-1).op, "return");
+});
+
+test("late replies, voice, skips and seeks never confirm a practice review", () => {
+  for (const action of ["skip", "seek", "voice", "stop"]) {
+    const view = openPractice();
+    const { host, get, source, feedback } = view;
+    if (action === "skip") get("skipPractice").onclick();
+    if (action === "seek") source.receive({ op: "seeking" });
+    if (action === "stop") get("end").onclick();
+    if (action === "voice") {
+      host.receive(feedback);
+      say(view, "yes, save my review", "once");
+      ordinaryReply(host);
+    }
+    host.receive(feedback);
+    assert.equal(get("guided").hidden, true);
+    assert.equal(get("guidedAttempt").value, "");
+    get("savePractice").onclick();
+    assert.ok(!host.log.some((m) => m.op === "guided" && m.action === "save"));
+  }
+});
+
+test("a new topic is an explicit choice and does not start inference", () => {
+  const point = { id: "p", question: "How?", location: "Intro" };
+  assert.equal(panel(null, { return_point: point }).get("guidedPractice").hidden, true);
+  const { get, host } = panel(null, { guidedPractice: true, return_point: point });
+  get("guidedPractice").onclick();
+  const preview = (key, options) => host.receive({
+    op: "guided", key, stage: "preview", options, commandId: host.log.at(-1).commandId,
+  });
+  preview("empty", []);
+  assert.equal(get("guidedLink").hidden, false);
+  get("linkTopic").onclick();
+  assert.equal(host.log.at(-1).action, "preview");
+  get("guidedTopic").value = "Rates";
+  get("linkTopic").onclick();
+  assert.equal(host.log.at(-1).action, "link");
+  assert.equal(host.log.at(-1).key, "empty");
+  preview("linked", [{ Topic: "Rates" }]);
+  assert.equal(get("guidedLink").hidden, true);
+  assert.equal(get("guidedPreview").hidden, false);
+  assert.ok(!host.log.some((msg) => msg.op === "guided" && msg.action === "start"));
+});
+
+test("last-session topics are local, and seek, late packets and stop cannot restore future hints", () => {
+  const topic = { location: "0:00:20", speaker: "course captions", summary: "Speed — 6 m/s" };
+  const { get, source, host } = panel("main", {
+    topics: [topic], saved: 20, return_point: {
+      id: "p", question: "Why divide?", location: "0:00:19", status: "open",
+      at: 19, assistant: "The speed was 6 m/s.",
+    },
+  });
+  assert.equal(get("lessonTopics").open, true);
+  assert.match(get("topicDetails").textContent, /course captions/);
+  get("question").value = "Where were we?";
+  get("ask").onclick();
+  ordinaryReply(host);
+  assert.equal(host.log.at(-1).op, "recap");
+  assert.match(get("answer").textContent, /Why divide/);
+  assert.match(get("answer").textContent, /Speed/);
+  assert.match(get("pointAnswer").textContent, /6 m/);
+  source.receive({ op: "seeking" });
+  assert.equal(get("lessonTopics").hidden, true);
+  host.receive({ op: "topics", topics: [topic], epoch: 0 });
+  assert.equal(get("topicDetails").textContent, "");
+  source.receive({ op: "sample", epoch: 1, at: 9, rate: 1 });
+  assert.equal(get("pointAnswer").textContent, "");
+  assert.equal(get("revisit").hidden, false);
+  host.receive({ op: "topics", topics: [topic], epoch: 0 });
+  assert.equal(get("topicDetails").textContent, "");
+  host.receive({ op: "topics", topics: [{ ...topic, location: "0:00:08", summary: "Mass" }], epoch: 1 });
+  assert.match(get("topicDetails").textContent, /Mass/);
+  source.receive({ op: "sample", epoch: 2, at: 20, rate: 1 });
+  assert.match(get("pointAnswer").textContent, /6 m/);
+  get("end").onclick();
+  assert.equal(get("topicDetails").textContent, "");
+  assert.equal(get("lessonTopics").hidden, true);
+});
+
+test("revised article history cannot speak or display a stale explanation in the recap", () => {
+  const { get, host } = panel(null, { revised: true, return_point: {
+    id: "p", location: "Old heading", question: "Stale question?", assistant: "Stale answer", revised: true,
+  } }, { kind: "article" });
+  assert.equal(get("pointAnswer").textContent, "");
+  get("question").value = "Where were we?";
+  get("ask").onclick();
+  ordinaryReply(host);
+  assert.doesNotMatch(get("answer").textContent, /Stale/);
+});
+
+function quickSession() {
+  const view = panel("main", {
+    quickPractice: true, guidedPractice: true, return_point: {
+      id: "p1", location: "0:00:27", question: "Why multiply?", status: "open",
+    },
+  });
+  const start = arm(view);
+  const { get, host } = view;
+  get("mode").value = "collaborate";
+  get("evidence").value = "current";
+  start()("Could you quiz me on that?");
+  const request = host.log.at(-1);
+  assert.equal(request.op, "guided");
+  assert.equal(request.action, "quick");
+  assert.equal(request.point, "p1");
+  assert.equal(request.mode, "collaborate");
+  assert.equal(request.image, undefined);
+  const deliver = () => host.receive({
+    op: "answer", id: request.request, text: "What is the speed?",
+    guided: { quick: true, stage: "exercise", key: "session-key" },
+  });
+  return { ...view, start, deliver };
+}
+
+test("a spoken exercise, answer and return use one ungraded detour", () => {
+  const { host, start, get, source, deliver } = quickSession();
+  deliver();
+  assert.match(get("guidedStatus").textContent, /My answer is/);
+  const answer = "4.5 m/s, because 9 divided by 2 is 4.5.";
+  start()("My answer is: " + answer);
+  const sent = host.log.at(-1);
+  assert.equal(sent.key, "session-key");
+  assert.equal(sent.action, "check");
+  assert.equal(sent.answer, answer);
+  start()("My answer is: duplicate");
+  assert.equal(host.log.at(-1), sent);
+  host.receive({ op: "answer", id: sent.request, text: "Correct units.",
+    guided: { quick: true, stage: "feedback", key: sent.key, receipt: null } });
+  assert.equal(get("guidedFeedback").hidden, true);
+  assert.match(get("guidedStatus").textContent, /Back to the lesson/);
+  get("savePractice").onclick();
+  assert.equal(host.log.some(e => e.action === "save" || e.action === "link"), false);
+  assert.equal(source.log.some(e => e.op === "evidence"), false);
+  assert.equal(host.log.some(e => e.op === "coordinate"), false);
+  start()("Back to the lesson.");
+  ordinaryReply(host);
+  assert.equal(host.log.at(-1).op, "return");
+  assert.equal(get("guided").hidden, true);
+  assert.equal(get("guidedAttempt").value, "");
+});
+
+test("reviewed speech keeps its exercise and the corrected answer", () => {
+  const { start, get, host, deliver } = quickSession();
+  deliver();
+  get("reviewSpeech").checked = true;
+  start()("My answer is 45");
+  assert.equal(host.log.some(e => e.action === "check"), false);
+  get("heardText").value = "My answer is 4.5 metres per second.";
+  get("submitHeard").onclick();
+  assert.equal(host.log.at(-1).answer, "4.5 metres per second.");
+  assert.equal(host.log.at(-1).key, "session-key");
+});
+
+test("a pause after the lead-in preserves decimal answers and long corrections", () => {
+  for (const reasoning of [".5 metres per second.", "A step. ".repeat(260) + "I meant to divide."]) {
+    const { get, host, deliver } = quickSession();
+    deliver();
+    get("question").value = "My answer is. " + reasoning;
+    get("ask").onclick();
+    assert.equal(host.log.at(-1).answer, reasoning);
+  }
+});
+
+test("an overlong attempt stays editable and sends no partial draft", () => {
+  const { get, host, deliver } = quickSession();
+  deliver();
+  const draft = "x".repeat(12001);
+  get("guidedAttempt").value = draft;
+  get("checkPractice").onclick();
+  assert.equal(get("guidedAttempt").value, draft);
+  assert.match(get("guidedStatus").textContent, /Nothing sent/);
+  assert.equal(host.log.some(e => e.action === "check"), false);
+});
+
+test("speech that predates an exercise cannot be submitted as its answer", () => {
+  const { start, deliver, host } = quickSession();
+  const voice = start();
+  deliver();
+  voice("My answer is 9.");
+  assert.equal(host.log.some(e => e.action === "check" || e.op === "coordinate"), false);
+});
+
+test("quiz me on this part needs no pin, and closing retires the exercise", () => {
+  const view = panel("main", { quickPractice: true });
+  const { get, host } = view;
+  assert.equal(get("quickHere").hidden, false);
+  const start = arm(view);
+  start()("Quiz me on this part.");
+  const request = host.log.at(-1);
+  assert.equal(request.action, "quick");
+  assert.equal(request.point, null);
+  start()("Skip this exercise");
+  host.receive({ op: "answer", id: request.request, text: "Late problem",
+    guided: { stage: "exercise", key: "late", quick: true } });
+  assert.equal(get("guided").hidden, true);
+  assert.doesNotMatch(get("answer").textContent, /Late problem/);
 });

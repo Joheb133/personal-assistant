@@ -147,6 +147,9 @@ def main():
                 benchmark(chat, service, sample, synth, listener, args.rounds)
         finally:
             service.close()
+            print(
+                json.dumps({"plan_usage": active.budget.usage.snapshot()}), flush=True
+            )
 
 
 if __name__ == "__main__":

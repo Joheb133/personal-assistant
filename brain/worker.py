@@ -1,4 +1,4 @@
-"""Idle-only suggestion worker. The queue lives beside the disposable search DB."""
+"""Idle-only suggestion and lesson worker. The queue lives beside the disposable search DB."""
 
 import argparse
 import ctypes
@@ -10,10 +10,11 @@ import sqlite3
 import sys
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from uuid import uuid4
 
+from . import reasoning, study_topics
 from .provider_budget import BudgetError, ProviderBudget, encode
 
 _SCHEMA = """
@@ -38,6 +39,7 @@ def _queue(db_path):
     db = sqlite3.connect(base.with_name(base.name + ".jobs.sqlite"), timeout=15)
     db.row_factory = sqlite3.Row
     try:
+        db.execute("PRAGMA secure_delete=ON")
         db.executescript(_SCHEMA)
         with db:
             db.execute("BEGIN IMMEDIATE")
@@ -53,16 +55,48 @@ def enqueue(db_path, ref, revision, *, operation=None, model=None):
         operation = "local" if model else "outline"
     if operation == "local":
         model = model or os.getenv("AI_TEACHER_LOCAL_MODEL", "qwen3:4b")
-    elif operation != "outline" or model:
-        raise ValueError("Choose outline or local. Only local takes a model.")
+    elif operation not in ("outline", "topics", "lesson") or model:
+        raise ValueError(
+            "Choose outline, topics, lesson or local. Only local takes a model."
+        )
     identity = json.dumps([ref, revision, operation, model, 1]).encode()
     key = hashlib.sha256(identity).hexdigest()
     with _queue(db_path) as db:
+        if operation in ("topics", "lesson"):
+            # A newer checkpoint contains all retained observations for this
+            # activity. Superseded jobs must not use the daily allowance.
+            db.execute(
+                """DELETE FROM jobs WHERE ref=? AND operation=? AND id<>?
+                   AND state<>'running'""",
+                (ref, operation, key),
+            )
         db.execute(
             "INSERT OR IGNORE INTO jobs(id,ref,revision,operation,model) VALUES(?,?,?,?,?)",
             (key, ref, revision, operation, model),
         )
     return key
+
+
+def retire_source(db_path, ref):
+    """Revoke running leases too. No source-specific history survives a withdrawal."""
+    with _queue(db_path) as db:
+        db.execute("DELETE FROM jobs WHERE ref=?", (ref,))
+
+
+def reconcile(db_path, catalog):
+    """Recheck queued work after a filesystem import, including a cold rebuild."""
+    base = Path(db_path)
+    if not base.with_name(base.name + ".jobs.sqlite").exists():
+        return
+    with _queue(db_path) as db:
+        for job in db.execute(
+            "SELECT id,ref,revision FROM jobs WHERE state IN ('queued','running')"
+        ).fetchall():
+            row = catalog.execute(
+                "SELECT revision FROM documents WHERE ref=?", (job["ref"],)
+            ).fetchone()
+            if not row or row[0] != job["revision"]:
+                db.execute("DELETE FROM jobs WHERE id=?", (job["id"],))
 
 
 def control(db_path, action="status", job_id=None):
@@ -94,7 +128,29 @@ def control(db_path, action="status", job_id=None):
         }
 
 
-def _claim(db_path, daily_limit):
+def lesson_status(db_path, row, data):
+    if not data:
+        return "absent"
+    if data.get("analysis", {}).get("version") == reasoning.VERSION:
+        return "ready"
+    if not data.get("events"):
+        return "unavailable"
+    # Reading an explanation must not create a queue or wait for a worker.
+    path = Path(str(db_path) + ".jobs.sqlite").resolve()
+    try:
+        with closing(
+            sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0)
+        ) as db:
+            state = db.execute(
+                "SELECT state FROM jobs WHERE operation='lesson' AND ref=? AND revision=?",
+                (row["ref"], row["revision"]),
+            ).fetchone()
+    except sqlite3.Error:
+        return "unavailable"
+    return "pending" if state and state[0] in ("queued", "running") else "unavailable"
+
+
+def _claim(db_path, daily_limit, *, lessons_paused=False):
     at = time.time()
     # The durable UTC counter already reserves attempts across processes and
     # retries. A tighter launch limit can leave only template work eligible.
@@ -113,13 +169,15 @@ def _claim(db_path, daily_limit):
             return None
         job = db.execute(
             """SELECT * FROM jobs WHERE state='queued' AND ready<=?
-               AND (?=0 OR operation='outline')
+               AND (?=0 OR operation IN ('outline','topics','lesson'))
+               AND (?=0 OR operation<>'lesson')
                AND NOT EXISTS(SELECT 1 FROM jobs WHERE state='running')
                ORDER BY rowid LIMIT 1""",
             (
                 at,
                 os.getenv("AI_TEACHER_OUTLINES_ONLY") == "1"
                 or config["used"] >= model_limit,
+                lessons_paused,
             ),
         ).fetchone()
         if not job:
@@ -298,7 +356,7 @@ def generate(note, model, check):
 def run_one(service, db_path, *, idle_seconds=600, daily_limit=30):
     if not available(idle_seconds):
         return "busy"
-    job = _claim(db_path, daily_limit)
+    job = _claim(db_path, daily_limit, lessons_paused=service.memory_state()[0])
     if not job:
         return "waiting"
 
@@ -306,6 +364,13 @@ def run_one(service, db_path, *, idle_seconds=600, daily_limit=30):
         _check(db_path, job, idle_seconds)
 
     try:
+        if job["operation"] == "lesson":
+            check()
+            try:
+                written = service.prepare_lesson(job["ref"], job["revision"], check)
+            except KeyError:
+                written = False
+            return _finish(db_path, job, "done" if written else "stale")
         try:
             note = service.read_memory(job["ref"])
         except KeyError:
@@ -313,6 +378,19 @@ def run_one(service, db_path, *, idle_seconds=600, daily_limit=30):
         if note["revision"] != job["revision"]:
             return _finish(db_path, job, "stale")
         check()
+        if job["operation"] == "topics":
+            state = note.get("activity")
+            if not state or state["type"] != "video" or not state.get("topics"):
+                return _finish(db_path, job, "stale")
+            topics = study_topics.consolidate(state, check)
+            check()
+            try:
+                written = service.publish_topics(
+                    job["ref"], job["revision"], topics, check
+                )
+            except KeyError:
+                written = False
+            return _finish(db_path, job, "done" if written else "stale")
         if job["operation"] == "local":
             body, _ = generate(note, job["model"], check)
         else:

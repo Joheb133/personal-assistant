@@ -219,9 +219,13 @@ class Source:
             activity = meta.get("activity", {})
             point = activity.get("return_point") or {}
             parts = [activity.get("heading", "")]
-            if point.get("status") in {"open", "candidate"} and (
-                not point.get("revision")
-                or point["revision"] == activity.get("revision")
+            if (
+                not point.get("unverified")
+                and point.get("status") in {"open", "candidate"}
+                and (
+                    not point.get("revision")
+                    or point["revision"] == activity.get("revision")
+                )
             ):
                 parts.append(point["question"])
             for q in reversed(activity.get("questions", [])[-2:]):

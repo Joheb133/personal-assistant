@@ -330,11 +330,14 @@ def test_cancellation_closes_a_blocked_stream(monkeypatch):
     thread = Thread(target=lambda: output.extend(c.stream("question", (), None, stop)))
     thread.start()
     assert opened.wait(2)
+    assert c.budget.usage.snapshot()["calls"][0]["running"]
     stop.set()
     thread.join(2)
     assert closed.is_set() and output == ["Hello."] and not thread.is_alive()
     assert not list(c.stream("nothing", (), None, stop))
     assert len(requests) == c.budget.requests == 1
+    (row,) = c.budget.usage.snapshot()["calls"]
+    assert not row["running"] and "input_tokens" not in row
 
 
 def test_course_plan_never_loads_ollama_or_attaches_automatic_frames(
@@ -389,8 +392,11 @@ def test_course_plan_never_loads_ollama_or_attaches_automatic_frames(
             assert ("input_image" in str(body)) == use
             assert "The square is red." in str(body) and "I'm tired" not in str(body)
     host.ensure_runtime.assert_not_called()
-    send("stop")
-    service.close()
+    host.queue.put({"op": "disconnect"})
+    host.run()
+    report = next(msg for msg in sent if msg["op"] == "usage")
+    assert "Session requests 2/" in report["summary"]
+    assert "fast (main)" in report["details"] and "model (main)" in report["details"]
 
 
 def test_study_refuses_before_lookup_and_keeps_local_capture(tmp_path, monkeypatch):
@@ -549,5 +555,79 @@ def test_desktop_with_plan_uses_contextual_opening(monkeypatch, desktop):
             len(requests) == 2 and json.loads(requests[-1].content)["model"] == "fast"
         )
         assert "ChatGPT plan" in root.title()
+        ui.tick()
+        assert "Session requests 2/" in ui.usage_label.cget("text")
+        ui.show_usage()
     finally:
         root.destroy()
+
+
+def test_live_usage_separates_cache_and_quota(monkeypatch):
+    usage = {
+        "input_tokens": 120,
+        "input_tokens_details": {"cached_tokens": 100},
+        "output_tokens": 40,
+        "output_tokens_details": {"reasoning_tokens": 10},
+        "total_tokens": 160,
+        "private": "secret",
+    }
+    data = {"type": "response.completed", "response": {"usage": usage}}
+    requests = transport(
+        monkeypatch,
+        httpx.Response(
+            200,
+            headers={
+                "x-codex-primary-used-percent": "22.5",
+                "x-codex-primary-window-minutes": "300",
+                "x-codex-secondary-used-percent": "nan",
+            },
+            text=event("output_text.delta", "secret answer")
+            + "data: "
+            + json.dumps(data)
+            + "\n\n",
+        ),
+    )
+    c = chat()
+    assert "".join(c.stream("secret question", (), None, Event())) == "secret answer"
+    report = c.budget.usage.snapshot()
+    (row,) = report["calls"]
+    assert row["input_tokens"] == 120 and row["cached_tokens"] == 100
+    assert row["output_tokens"] == 40 and row["reasoning_tokens"] == 10
+    assert row["total_tokens"] == 160 and row["branch"] == "main"
+    assert "secret" not in str(report) and len(requests) == 1
+    summary, _ = c.budget.usage.display()
+    assert "22.5% used" in summary and "secondary" not in summary
+    assert "100 cached" in summary and "120 in" in summary
+
+
+def test_unreported_usage_is_unknown(monkeypatch):
+    from brain.usage import token_counts
+
+    assert (
+        token_counts(
+            {
+                "input_tokens": True,
+                "output_tokens": -2,
+                "input_tokens_details": {"cached_tokens": 5},
+            }
+        )
+        == {}
+    )
+    transport(monkeypatch, httpx.Response(429))
+    c = chat()
+    with pytest.raises(PlanError):
+        list(c.stream("question", (), None, Event()))
+    summary, details = c.budget.usage.display()
+    assert "-- cached" in summary and "quota unavailable" in summary
+    assert "running" not in details and "1/" in summary
+
+
+def test_text_delta_cannot_inject_usage(monkeypatch):
+    sse = event("output_text.delta", "Hello") + event(
+        "output_text.delta", {"input_tokens": 500}
+    )
+    transport(monkeypatch, httpx.Response(200, text=sse))
+    c = chat()
+    with pytest.raises(PlanError):
+        list(c.stream("question", (), None, Event()))
+    assert "input_tokens" not in c.budget.usage.snapshot()["calls"][0]

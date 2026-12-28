@@ -124,7 +124,8 @@ def test_forget(library, monkeypatch, when):
     if when == "before":
         forget()
     monkeypatch.setattr(worker, "generate", forget)
-    assert run(library) == "stale"
+    assert run(library) == ("waiting" if when == "before" else "lost")
+    assert not worker.control(db)["recent"]
     assert not list(library.root.glob("memories/*/*.md"))
     assert "private source" not in json.dumps(worker.control(db))
 

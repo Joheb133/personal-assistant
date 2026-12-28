@@ -7,16 +7,19 @@ instead and never has access to execute(), device handlers or IDs.
 import json
 import re
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from time import monotonic
 from uuid import uuid4
 
+from . import memory_controls
 from .availability import Availability
 from .intents import intent, review_reply, split_requests
 from .inventory import CAPABILITIES, MEMORY, REVIEWABLE, TEACHING
+from .lesson import task_concept
 from .library import digest
 from .models import now
 from .operations import Capability, Kind, Result, Status
+from .task_evidence import tomorrow as next_midnight
 
 __all__ = [
     "CAPABILITIES",
@@ -59,6 +62,7 @@ class PlayerChoice:
 class Dispatcher:
     def __init__(self, service, *, client="desktop", handlers=None, available=None):
         self.service = service
+        self.private = False
         self.client = client
         self.handlers = handlers or {}
         self.available = available or {}
@@ -73,6 +77,9 @@ class Dispatcher:
 
     def discussion(self, question, answer, locator):
         """Keep only an attributed, bounded outcome. No input evidence is copied."""
+        if self.private:
+            self.drop_discussion()
+            return
         if question.strip() and answer.strip():
             self.outcome = (question.strip()[:500], answer.strip()[:1400], locator)
 
@@ -175,12 +182,13 @@ class Dispatcher:
         self.pending = self.players = self._grant = None
 
     def _confirm(self, name, args, prompt, remaining=()):
+        self._review_service = self.service
         self.pending = (monotonic() + 60, name, args, remaining)
         if remaining:
             prompt += f" ({len(remaining)} more. Say yes, skip, or cancel all.)"
         return Result(name, "pending", prompt)
 
-    def prepare(self, text, *, previous=""):
+    def prepare(self, text, *, previous="", reviewed_voice=False):
         """Resolve the current user's turn before sending any text to a model."""
         self._grant = None
         players, self.players = self.players, None
@@ -229,6 +237,8 @@ class Dispatcher:
         action = intent(text, previous)
         if action:
             name, args = action
+            if name == "revise_memory" and args["action"] == "correct_explanation":
+                args["reviewed_voice"] = reviewed_voice
             if name == "capture_memory" and args.get("shared"):
                 if not self.outcome:
                     return Result(
@@ -333,8 +343,8 @@ class Dispatcher:
                     or "tomorrow" not in original.casefold()
                 ):
                     raise ValueError
-                date = now().astimezone().date() + timedelta(days=1)
-                until = datetime.combine(date, datetime.min.time()).astimezone(UTC)
+                until = next_midnight(now())
+                date = until.astimezone().date()
                 args = {
                     "body": body.strip(),
                     "kind": "task",
@@ -411,6 +421,10 @@ class Dispatcher:
             if confirmed and name in ("link_project", "revise_memory"):
                 # Only a one-shot confirmation produced by prepare can bind IDs.
                 return self._revise(name, args, stopped)
+            if confirmed and name == "start_learning":
+                if args != {k: self.focus[k] for k in ("ref", "revision")}:
+                    return Result(name, "cancelled", "Choose the note to study again.")
+                args = {}
             if confirmed and name == "capture_memory" and "until" in args:
                 record = self.service.capture_deferred_task(
                     args["body"], args["until"], event_id or uuid4().hex, self.client
@@ -455,6 +469,8 @@ class Dispatcher:
             return Result(name, "done", text, data or {})
 
         service = self.service
+        if name == "memory_control":
+            return memory_controls.control(self, **a)
         if name == "help":
             return done(self.describe(a["all"]))
         if name == "read_aloud":
@@ -527,9 +543,18 @@ class Dispatcher:
             if record["revision"] != self.focus["revision"]:
                 raise ValueError("The chosen source changed")
             if not confirmed:
-                return self._confirm(name, a, f"Add “{title}” to your study agenda?")
-            concept = "study-" + digest(title.casefold())[:16]
-            data = service.start_learning(record["ref"], concept, title)
+                target = {k: record[k] for k in ("ref", "revision")}
+                return self._confirm(
+                    name, target, f"Add “{title}” to your study agenda?"
+                )
+            concept = (
+                task_concept(record)
+                if record["kind"] == "task" or record.get("lesson")
+                else "study-" + digest(title.casefold())[:16]
+            )
+            data = service.start_learning(
+                record["ref"], concept, title, revision=record["revision"]
+            )
             self.focus = service.read_memory(record["ref"])
             if "concept:" + concept not in self.focus["teaching"]:
                 raise ValueError("Missing linked concept")
@@ -557,6 +582,27 @@ class Dispatcher:
                     project_revision=service.read_memory(matches[0]["ref"])["revision"],
                 )
                 prompt = f"Link “{target['title']}” to “{matches[0]['title']}”?"
+            elif a["action"] in memory_controls.LESSON_EDITS:
+                if self.client != "desktop":
+                    return Result(
+                        name,
+                        "unavailable",
+                        "Review the selected subject in desktop Lessons.",
+                    )
+                prompt = memory_controls.lesson_preview(
+                    target,
+                    updates,
+                    a,
+                    event_id,
+                    self.private,
+                    service.memory_state()[0],
+                )
+                if not prompt:
+                    return Result(
+                        name,
+                        "unavailable",
+                        "Select a subject with that saved excerpt. Corrections require active discussion memory.",
+                    )
             elif a["action"] == "defer":
                 updates.update(
                     action="defer", until=(now() + timedelta(days=1)).isoformat()
@@ -566,8 +612,17 @@ class Dispatcher:
                 updates.update(action="resume")
                 prompt = f"Clear the deferral on “{target['title']}”?"
             elif a["action"] == "correct":
-                updates.update(a)
-                prompt = f"Replace “{target['title']}” with “{a['body']}”?"
+                if not target["ref"].startswith("personal:") or target["kind"] in (
+                    "activity",
+                    "transcript",
+                ):
+                    return Result(
+                        name,
+                        "unavailable",
+                        "Only ordinary personal notes can be corrected here.",
+                    )
+                updates.update(action="correct", body=a["body"])
+                prompt = f"Replace “{target['title']}” with “{a['body']}”? This removes attached lesson evidence and dependent summaries. Formal reviews stay."
             else:
                 personal = target["ref"].startswith("personal:")
                 updates.update(action="forget" if personal else "exclude")
@@ -575,7 +630,18 @@ class Dispatcher:
                     "Delete the saved note"
                     if personal
                     else "Exclude this read-only note from search"
-                ) + f" “{target['title']}”?"
+                ) + f" “{target['title']}” ({target['ref'][-6:]})?"
+                if not personal:
+                    prompt += " The read-only original stays in place."
+                elif target["kind"] == "task":
+                    prompt += (
+                        " The reminder and all attached lesson evidence will go too."
+                    )
+                elif target.get("lesson"):
+                    prompt += " Its entire lesson history will go too."
+                elif target["kind"] == "activity":
+                    prompt += " Its saved transcript will go too."
+                prompt += " This removes dependent summaries, links and queued work. Independent notes and formal reviews stay."
             return self._confirm(name, updates, prompt)
         if name == "recent_activities":
             items = service.recent_activities(3)
@@ -636,14 +702,25 @@ class Dispatcher:
 
     def _revise(self, name, args, stopped):
         updates = dict(args)
+        if self._review_service is not self.service or any(
+            self.focus[k] != updates[k] for k in ("ref", "revision")
+        ):
+            raise ValueError("The selection changed.")
         if updates["action"] == "link":
             project = self.service.read_memory(updates["links"][0])
             if project["revision"] != updates.pop("project_revision"):
                 raise ValueError("Project changed")
         if stopped and stopped.is_set():
             return Result(name, "cancelled", "Cancelled.")
-        data = self.service.revise_memory(**updates)
         action = updates["action"]
+        if action in memory_controls.LESSON_EDITS:
+            if self.private and action == "correct_explanation":
+                raise ValueError("Private session")
+            data = memory_controls.apply_lesson_edit(self.service, updates)
+        else:
+            data = self.service.revise_memory(**updates)
+        if action in memory_controls.LESSON_EDITS or action == "correct":
+            self.drop_discussion()
         if action in ("forget", "exclude"):
             if not data["removed"]:
                 raise ValueError("Still present")
@@ -663,6 +740,10 @@ class Dispatcher:
                 "resume": "Deferral cleared.",
                 "link": "Linked to your project.",
                 "correct": "Updated the note.",
+                "correct_explanation": "Updated your explanation.",
+                "remove": "Removed the saved lesson context.",
+                "forget_question": "Removed the question and its feedback.",
+                "forget_feedback": "Removed the tutor feedback.",
                 "forget": "Deleted the note.",
                 "exclude": "Excluded the note. The original is unchanged.",
             }[action],

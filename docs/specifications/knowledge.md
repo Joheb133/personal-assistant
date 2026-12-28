@@ -69,7 +69,7 @@ These additive operations leave the v1 teaching tools intact.
 | --- | --- |
 | `capture_memory` | Accept free text or a link, provenance, optional metadata and a retry key. Return a stable reference. A retry returns the original result. |
 | `recall` | Accept a natural-language query and optional vault, kind, date, status and result limits. Return ranked references, excerpts and match reasons. Support browsing saved interests without a query. |
-| `read_memory` | Resolve a qualified reference to original content, provenance, linked records and separately labelled interpretations. |
+| `read_memory` | Resolve a qualified reference to original content, provenance, linked records and separately labelled interpretations. A selected personal task, interest or note can include an attributed [lesson checkpoint](memory.md#returning-to-a-lesson). |
 | `revise_memory` | Correct, link, defer, archive, forget or exclude a record according to its origin and write permissions. |
 | `suggest_connections` | Return relevant memories and possible developments for the current context with evidence and a reason to revisit each. |
 | `recent_activities` | Return the last position, question, feedback counters and any pinned detour with source links where available. |
@@ -79,7 +79,7 @@ These additive operations leave the v1 teaching tools intact.
 | `get_briefing` | Collect work, decisions, interests, suggestions and study needs. Scope to a project by qualified reference. |
 | `weekly_action` | Apply an explicit continue, later or drop choice to the current weekly suggestion. Retain the original record and grades. |
 | `return_study_answer` | Return an answer, source and uncertainty to a live, reviewed handoff by one-time code. The learner decides whether to persist it. |
-| `start_learning` | Link a chosen interest, resource or question to an active concept while preserving demonstrated mastery. |
+| `start_learning` | Link a chosen interest, resource, question, activity or task to an active concept. Preserve demonstrated mastery, existing reviews and any task reminder. |
 | `reindex_memories` | Rebuild the memory and retrieval index independently from the teaching index. |
 
 ## 2.6 Retrieval at scale

@@ -247,6 +247,7 @@
           if (length > 3000) break;
         }
       return {
+        selected: !!quote,
         text: quote || paragraphs.join("\n").slice(0, 3200),
         anchor: heading?.id || heading?.querySelector("[id]")?.id || "",
         heading:

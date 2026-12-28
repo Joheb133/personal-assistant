@@ -12,7 +12,7 @@ STEPS = {
     "vault": "open a session with a personal library",
     "focus": "find or save a note first",
     "writable": "find or save a personal note first",
-    "learning": "find or save a personal interest, question or resource first",
+    "learning": "find or save a personal interest, question, resource or task first",
     "offer": "request an experiment first",
     "weekly": "request a briefing with a weekly card first",
     "media_control": "use a Windows desktop session with media controls enabled",
@@ -48,6 +48,7 @@ STEPS = {
     "lesson_question": "choose Follow or use End here to clear the old detour",
     "returnable_detour": "return to the article heading manually, then choose End here",
     "point": "open a question on this source first",
+    "questions_on": "turn questions on to practise with feedback",
     "unchanged": "ask a question on the current revision first",
     "lesson_offer": "find a lesson experiment first",
     "handoff": "finish a new lesson question first",
@@ -107,6 +108,9 @@ def session_checks(ui, client):
                 (detour.info(ui.activity) or {}).get("available")
             ),
             point=lambda: bool(ui.activity.return_point()),
+            questions_on=lambda: (
+                ui.conversation.defaults | ui.conversation.session
+            ).get("questions", True),
             unchanged=lambda: not ui.activity.return_point()["revised"],
             lesson_offer=lambda: bool(ui.offer),
             exchange=lambda: bool(ui.exchange.code),
@@ -185,7 +189,7 @@ class Availability:
                 and d.focus["ref"].startswith("personal:")
                 and (
                     key == "writable"
-                    or d.focus["kind"] in ("question", "interest", "resource")
+                    or d.focus["kind"] in ("question", "interest", "resource", "task")
                 )
             )
         if key == "offer":

@@ -15,7 +15,7 @@ def test_practice_environment_is_isolated_and_cleaned(monkeypatch, tmp_path, fai
     calls = []
 
     def launch(cmd, *, env, check):
-        assert cmd[1:] == ["-m", "brain.desktop"] and check
+        assert cmd[1:] == ["-m", "brain.desktop", "--workspace"] and check
         assert (
             env["AI_TEACHER_LEGACY_VAULTS"] == "{}"
             and env["AI_TEACHER_PRACTICE"] == "1"

@@ -4,6 +4,8 @@ import json
 import os
 from threading import Event, Lock
 
+from .usage import Usage
+
 DEFAULT_MAX_REQUESTS = 100
 MAX_INPUT_BYTES = 32 * 1024
 MAX_EVIDENCE_CHARS = 6000
@@ -115,6 +117,7 @@ class ProviderBudget:
             # Keep launching the client for local actions, even with bad limits.
             self._limit = self._context = 0
             self._error = exc.code
+        self.usage = Usage(self._limit)
 
     @property
     def known_charge_cents(self):

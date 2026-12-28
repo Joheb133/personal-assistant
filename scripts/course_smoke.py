@@ -12,9 +12,9 @@ from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
 
-from brain.course_host import ORIGIN, ROOT
 from brain.handoff import return_study_answer
 from brain.memory import MemoryService
+from brain.study_bridge import ORIGIN, ROOT
 
 
 def run(folder, youtube=False, plan=False):
@@ -512,6 +512,8 @@ if __name__ == "__main__":
         import re
 
         if not re.fullmatch(r"[a-zA-Z0-9_-]{11}", os.getenv("STUDY_VIDEO_ID", "")):
-            parser.error("--youtube requires a valid STUDY_VIDEO_ID environment variable")
+            parser.error(
+                "--youtube requires a valid STUDY_VIDEO_ID environment variable"
+            )
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
         run(Path(temp), args.youtube, args.plan)

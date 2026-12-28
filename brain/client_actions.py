@@ -70,8 +70,8 @@ def contextual_turn(source, dispatcher, original, stopped, *, suggestions=True):
                     ordinary = True
                     yield plain
         if structured and len(buffer) > 16384:
-            buffer = PREFIX
-            break
+            # Breaking would signal a completed tutor answer to the client.
+            raise ValueError("The model's action preview was too long. Try again.")
     if stopped.is_set():
         return
     local, _ = split_requests(original)
