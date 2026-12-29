@@ -1,9 +1,9 @@
-# Why build Jarvis?
+# Why build Athena?
 
 
 The user wants one personal assistant that helps him learn, think, create and follow through. Teaching is its first specialty. The test of a useful assistant is what he can do after the conversation ends.
 
-**Jarvis should become more capable through general-purpose tools, knowledge and reasoning.** A new goal should rarely require a software update. If Jarvis can already retrieve a lesson and search project ideas, it should be able to suggest a way to practise that lesson by building something. It should know when evidence is missing, ask for a decision when necessary and leave the user in control of consequential actions.
+**Athena should become more capable through general-purpose tools, knowledge and reasoning.** A new goal should rarely require a software update. If Athena can already retrieve a lesson and search project ideas, it should be able to suggest a way to practise that lesson by building something. It should know when evidence is missing, ask for a decision when necessary and leave the user in control of consequential actions.
 
 ## The problem behind the project
 

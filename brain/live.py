@@ -1098,7 +1098,7 @@ class Client:
         )
         wake = choice(
             "Wake phrase · choose or type up to four words",
-            ["Luna", DEFAULT_WAKE],
+            ["Athena", DEFAULT_WAKE],
             self.listener.wake_phrase if self.practice else options["wake"],
         )
         wake.configure(state="normal")

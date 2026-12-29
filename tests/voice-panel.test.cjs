@@ -227,7 +227,7 @@ test("a held draft cannot cross movement, a later frame, privacy pause or a new 
     if (change === "seek") source.receive({ op: "seeking" });
     if (change === "move") source.receive({ op: "sample", epoch: 0, at: 12, playing: false, rate: 1 });
     if (change === "privacy") {
-      say("Privacy pause.");
+      say("Hey Athena, privacy pause.");
       assert.equal(host.log.at(-1).op, "stop");
       assert.equal(get("signal").textContent, "Capture off");
     }
@@ -573,14 +573,14 @@ test("public lookups require explicit review and tasks clear on seek", () => {
 test("a save crossing a new listen changes the wake label without disarming the new mic", () => {
   const view = panel(null, { wakePhrase: "Blue Moon" });
   const { host, get } = view;
-  get("wakePhrase").value = "Luna";
+  get("wakePhrase").value = "Athena";
   get("saveAudio").onclick();
   const save = host.log.at(-1);
   arm(view, "wake");
-  host.receive({ op: "audio_saved", commandId: save.commandId, listenerId: 0, wakePhrase: "Luna" });
+  host.receive({ op: "audio_saved", commandId: save.commandId, listenerId: 0, wakePhrase: "Athena" });
   host.receive({ op: "mic", key: "ready", commandId: host.log.at(-1).commandId, mode: "wake", text: "wake", utterance: 0 });
   assert.equal(get("listening").value, "wake");
-  assert.match(get("micState").textContent, /waiting for Luna/);
+  assert.match(get("micState").textContent, /waiting for Athena/);
 });
 
 test("the audio panel shares the selected voice and transcriber with the host", () => {
@@ -592,9 +592,9 @@ test("the audio panel shares the selected voice and transcriber with the host", 
     channel: "1",
     voice: "Heart (US)", voices: ["Heart (US)", "Emma (UK)"],
     recognizer: "Automatic", recognizers: ["Automatic", "Whisper"],
-    wake: "Luna",
+    wake: "Athena",
   });
-  assert.equal(get("wakePhrase").value, "Luna");
+  assert.equal(get("wakePhrase").value, "Athena");
   get("wakePhrase").value = "Blue Moon";
   assert.equal(get("speechVoice").items.length, 2);
   assert.equal(get("recognizer").value, "Automatic");
@@ -849,7 +849,10 @@ test("open microphone requires a choice, pauses on speech and stops on interrupt
   assert.equal(get("micState").textContent, "Microphone off");
 });
 test("explicit microphone stops abandon pending approvals before disarming", () => {
-  for (const text of ["Microphone off", "Stop listening.", "Jarvis, microphone off!", "Please, stop listening."]) {
+  for (const text of [
+    "Microphone off", "Stop listening.", "Jarvis, microphone off!",
+    "Hey Athena, stop listening.", "Athena, microphone off!", "Please, stop listening.",
+  ]) {
     for (const input of ["typed", "spoken", "review"]) {
       const { host, source, get } = panel(null, { coordination: true });
       get("reviewSpeech").checked = input === "review";
@@ -913,15 +916,15 @@ function startCard({ host, get }, action) {
 test("guide answers stream without source evidence or a saved discussion label", () => {
   const view = panel("main", { coordination: true });
   const { host, get } = view;
-  const { id } = submit(view, "How does Luna handle a long silence?");
+  const { id } = submit(view, "How does Athena handle a long silence?");
   host.receive({ op: "ordinary", id, local: true });
   assert.equal(host.log.at(-1).op, "ask");
   assert.equal(host.log.at(-1).useFrame, undefined);
-  host.receive({ op: "context", id, text: "Luna guide" });
+  host.receive({ op: "context", id, text: "Athena guide" });
   host.receive({ op: "token", id, text: "You can review" });
   assert.equal(get("answer").textContent, "You can review");
   host.receive({ op: "answer", id, guide: true, preference: true, text: "You can review a draft." });
-  assert.equal(get("status").textContent, "Luna guide · session only");
+  assert.equal(get("status").textContent, "Athena guide · session only");
   assert.equal(get("answer").textContent, "You can review a draft.");
 });
 

@@ -4,6 +4,8 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from .identity import without_address
+
 # Match complete user clauses. Never parse captions, notes, images or model output.
 _CHOICES = (
     (
@@ -69,7 +71,7 @@ _SPLIT = re.compile(
 
 def _choice(text):
     text = text.lower().replace("’", "'").strip(" .!?,")
-    text = re.sub(r"^(?:jarvis[ ,]+|please )", "", text)
+    text = without_address(text).removeprefix("please ")
     text = re.sub(rf"^{_SCOPE} | (?:{_SCOPE}|please)$", "", text)
     for name, value, pattern in _CHOICES:
         if re.fullmatch(pattern, text):
@@ -79,7 +81,7 @@ def _choice(text):
 
 def saved_preference(text):
     """Keep durable conversation defaults out of the free-form note route."""
-    key = text.lower().replace("’", "'").strip(" .!?")
+    key = without_address(text.lower().replace("’", "'").strip(" .!?"))
     save = re.fullmatch(
         r"(?:please )?(?:remember(?: that)?|by default|always)[, ]+(.+)", key
     )
@@ -175,16 +177,15 @@ class Conversation:
 
     def plan(self, text, *, mode=None, image=False, revisited=False, adaptive=False):
         text = text.strip()
-        key = text.lower().replace("’", "'").strip(" .!?")
+        key = without_address(text.lower().replace("’", "'").strip(" .!?"))
         if not image:
-            simple = re.sub(r"^(?:hey )?jarvis[, ]+", "", key)
-            if simple in {"hi", "hey", "hello", "good morning", "good evening"}:
+            if key in {"hi", "hey", "hello", "good morning", "good evening"}:
                 return Plan(request="", reply="Hey, I'm here.", instant=True)
-            if simple in {"thanks", "thank you", "thanks jarvis", "thank you jarvis"}:
+            if re.fullmatch(r"(?:thanks|thank you)(?:,? (?:athena|jarvis))?", key):
                 return Plan(request="", reply="You're welcome.", instant=True)
-            if simple in {"are you there", "can you hear me", "are you listening"}:
+            if key in {"are you there", "can you hear me", "are you listening"}:
                 return Plan(request="", reply="Yes, I'm here.", instant=True)
-            if simple in {
+            if key in {
                 "what time is it",
                 "what's the time",
                 "what is the time",
@@ -192,7 +193,7 @@ class Conversation:
             }:
                 clock = datetime.now().strftime("%I:%M %p").lstrip("0")
                 return Plan(request="", reply=f"It's {clock}.", instant=True)
-            if simple in {
+            if key in {
                 "what day is it",
                 "what's today's date",
                 "what is today's date",
@@ -218,7 +219,7 @@ class Conversation:
             return Plan(request="", reply=self.label())
 
         # Durable writes need a clear, standalone request, never just a mood.
-        if setting := saved_preference(key):
+        if setting := saved_preference(text):
             self.persist(dict([setting]))
             self.session.pop(setting[0], None)
             return Plan(
@@ -385,12 +386,12 @@ class Conversation:
                 or mode in ("study", "teach")
                 or pending
                 or re.search(
-                    r"^(?:(?:hey )?jarvis[, ]+)?(?:(?:can|could|would) you |please )?(?:just )?"
+                    r"^(?:(?:can|could|would) you |please )?(?:just )?"
                     r"(?:explain|teach me|help me understand|walk me through|break (?:it|this|that) down|"
                     r"i (?:don't|don’t) understand|how (?:do|does|did|can|is|are|would)|why (?:do|does|did|is|are)|"
                     r"what(?:['’]s| is| are| does| makes)|go deeper|more detail|tell me (?:more|about)|"
                     r"give (?:me )?(?:a|an) (?:(?:worked|concrete|simple|specific|short) )?example)\b",
-                    request,
+                    without_address(request),
                     re.IGNORECASE,
                 )
             )

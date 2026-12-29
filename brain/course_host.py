@@ -1022,14 +1022,14 @@ class Host:
                 self.next_context = ""
                 a.touch()
                 if isinstance(answer, guide_lookup.Lookup):
-                    self.speaker.begin_reply("Luna guide")
+                    self.speaker.begin_reply("Athena guide")
                     self.send_reply(
-                        {"op": "context", "text": "Luna guide · no lesson material"}
+                        {"op": "context", "text": "Athena guide · no lesson material"}
                     )
                     self.send_reply(
                         {
                             "op": "status",
-                            "text": "Checking Luna’s guide · up to two model requests",
+                            "text": "Checking Athena’s guide · up to two model requests",
                         }
                     )
                     self.inference = Thread(

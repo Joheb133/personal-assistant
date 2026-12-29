@@ -179,7 +179,14 @@ def test_cue_is_cancelled_before_it_starts_and_an_echo_cannot_release_a_hold(lis
 
 
 @pytest.mark.parametrize(
-    "stop", ["Stop listening.", "Privacy pause.", "Microphone off."]
+    "stop",
+    [
+        "Stop listening.",
+        "Privacy pause.",
+        "Microphone off.",
+        "Hey Athena, stop listening.",
+        "Athena, privacy pause.",
+    ],
 )
 def test_stops_override_a_hold_without_submitting_speech(listener, stop):
     events = capture(listener, clip("A") + clip("B"), ["Save this as a", stop])

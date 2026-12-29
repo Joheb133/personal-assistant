@@ -4,6 +4,8 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from .identity import without_address
+
 # A second clause following a topic rules out local replay. Keep this separate
 # from the request separators that can split a discussion into actions.
 _DESKTOP_FOLLOWUP = re.compile(
@@ -17,7 +19,7 @@ _DESKTOP_FOLLOWUP = re.compile(
 def playback_command(text, *, desktop=False):
     phrase = text.casefold().strip(" .?!").replace("’", "'")
     phrase = re.sub(
-        r"^(?:jarvis[, ]+)?(?:(?:can|could|would) you )?(?:please )?", "", phrase
+        r"^(?:(?:can|could|would) you )?(?:please )?", "", without_address(phrase)
     )
     phrase = re.sub(r",? please$", "", phrase)
     if desktop and phrase in {"pause", "resume", "restart", "repeat"}:

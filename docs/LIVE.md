@@ -2,7 +2,9 @@
 
 The Windows client uses the same vault, SQLite configuration and legacy aliases as the MCP server. T3 remains a separate client. Neither client supplies credentials to the other.
 
-## Luna study room
+<a id="luna-study-room"></a>
+
+## Athena study room
 
 On Windows, run `npm --prefix desktop ci` once from this checkout with Node.js 22.12 or later and npm. The install downloads Electron and local font and icon assets. The existing Python environment is still required. [Start Assistant.cmd](../Start%20Assistant.cmd) opens the study room with your usual provider and vault. [Try Assistant.cmd](../Try%20Assistant.cmd) uses temporary notes and excludes signed-in providers. If Electron is absent, either command opens the original Tk interface. [Start Classic.cmd](../Start%20Classic.cmd) always uses Tk.
 
@@ -14,13 +16,15 @@ On Windows, run `npm --prefix desktop ci` once from this checkout with Node.js 2
 
 Run `npm --prefix desktop test` after installation for the [Windows smoke test](../desktop/smoke.cjs). It uses a temporary profile, vault and database. It checks startup, local save and lesson preview, clearing, layout, and synthetic plan counters. It makes no provider request. For local screenshots run `node desktop/smoke.cjs --pictures`. The images stay in the ignored `.local` folder.
 
-## Ask Luna about the app
+<a id="ask-luna-about-the-app"></a>
 
-In Discuss, type or say “How do you work?”, “How do I start a lesson?” or “How do you decide what to remember?” Try “Which model are you using?” to check the session selection. “What tools can you use?” checks availability again in the current client.
+## Ask Athena about the app
 
-For a question like “Does Luna start speaking before the reply is finished?”, Luna can use **up to two model requests**. First the configured discussion model sees the question and a short index. It selects up to three sections of the [bundled guide](../brain/guide.md). Then it answers from the question, selected passages and relevant model or voice settings. Only the answer is read aloud. In a plan session these requests go to ChatGPT and appear under `guide` in usage. The lookup excludes previous turns, personal notes, frames and course material.
+Athena is the assistant. The model name below the question box, such as **GPT-6 Luna** (`gpt-6-luna`), identifies the discussion model. In Discuss, type or say “How do you work?”, “How do I start a lesson?” or “How do you decide what to remember?” Try “Which model are you using?” to check the session selection. “What tools can you use?” checks availability again in the current client.
 
-If an app question goes to ordinary chat, start it with “About Luna,”. For a local lookup, try “Search your docs for TTS”. This and direct readouts like “What are your settings?” use no model calls. The local reader also works when there is no configured model or fewer than two requests remain. It matches words and can miss the intended topic. The guide covers selected topics and can't inspect source code or confirm a configured model is online.
+For a question like “Does Athena start speaking before the reply is finished?”, Athena can use **up to two model requests**. First the configured discussion model sees the question and a short index. It selects up to three sections of the [bundled guide](../brain/guide.md). Then it answers from the question, selected passages and relevant model or voice settings. Only the answer is read aloud. In a plan session these requests go to ChatGPT and appear under `guide` in usage. The lookup excludes previous turns, personal notes, frames and course material.
+
+If an app question goes to ordinary chat, start it with “About Athena,”. For a local lookup, try “Search your docs for TTS”. This and direct readouts like “What are your settings?” use no model calls. The local reader also works when there is no configured model or fewer than two requests remain. It matches words and can miss the intended topic. The guide covers selected topics and can't inspect source code or confirm a configured model is online.
 
 ## ChatGPT plan
 
@@ -229,9 +233,9 @@ Two short rewinds near the same point can prompt a different example on the next
 
 ## Voice modes
 
-Open **Settings → Wake phrase** in the study room. Choose **Use Luna**, or type one to four words and select **Save**. Use English letters and spaces, at least three letters and up to 32 characters. **Restore Hey Jarvis** returns to the original detector. Classic and Study Along offer the same field in **Audio settings**. Saving switches off this microphone. Reopen any other running client to pick up the shared setting. A practice session keeps its phrase only until you close it.
+Open **Settings → Wake phrase** in the study room. Choose **Use Athena**, or type one to four words and select **Save**. Use English letters and spaces, at least three letters and up to 32 characters. **Restore Hey Jarvis** returns to the original detector. Classic and Study Along offer the same field in **Audio settings**. Saving switches off this microphone. Reopen any other running client to pick up the shared setting. A practice session keeps its phrase only until you close it.
 
-Select **Luna** under **Voice** and click the microphone. Say “Luna” or “Hey Luna” by itself. Wait for “Yes?” and ask your question. The optional “Hey” works for any single name. Say a multiword phrase exactly as saved. To check the active setting, ask “What's my wake phrase?”
+Your saved phrase stays the same, including any previous choice of “Luna”. With the Athena preset, select **Athena** under **Voice** and click the microphone. Say “Athena” or “Hey Athena” by itself. Wait for “Yes?” and ask your question. The optional “Hey” works for any single name. Say a multiword phrase exactly as saved. To check the active setting, ask “What's my wake phrase?”
 
 For a conversation, select the mode ending in **+ follow-ups**. You can interrupt a spoken answer and ask follow-ups without repeating the wake phrase. The microphone listens for nearby speech during this window. It returns to wake-only listening after 30 seconds of quiet following the question or spoken reply. Resuming a video also ends the window. **Review speech** still disarms the microphone for each edit.
 
@@ -276,7 +280,7 @@ Speech stays with the original screen selection or sampled lesson position. Chan
 - **Pause speech** stops playback while the answer can keep arriving. **Resume / next** starts at the first unfinished phrase. **Restart** starts the current answer again. **Repeat last** replays one sentence and leaves your position intact.
 - Say “Resume speech”, “Restart the answer”, “Repeat the last two sentences” or “Repeat the part about caching”. The last example finds a sentence using matching words. Use the buttons to avoid microphone recognition entirely. In Study Along, plain “resume” controls the video.
 - Replay uses only the current answer. While you listen, Kokoro can prepare the first clip of the next step in memory. It synthesises other clips on demand, even if **Read aloud** was off. Starting to speak suspends the main reply. Pressing **Interrupt** or asking a replacement question cancels generation. **Pause all**, seeking in Study Along and ending a session clear the replay buffer.
-- If an output stream fails, Jarvis retries the incomplete phrase three times over about three seconds. If it stays offline, reconnect the device and say “Resume speech” or use **Advanced → Resume / next** on desktop. **Read aloud** stays enabled. Windows buffering can repeat a few words. If Bluetooth silently routes audio elsewhere, the app cannot tell what you actually heard. Use **Restart** or **Repeat last**. Pick a named output in **Audio settings** if you want to avoid following the system default.
+- If an output stream fails, Athena retries the incomplete phrase three times over about three seconds. If it stays offline, reconnect the device and say “Resume speech” or use **Advanced → Resume / next** on desktop. **Read aloud** stays enabled. Windows buffering can repeat a few words. If Bluetooth silently routes audio elsewhere, the app cannot tell what you actually heard. Use **Restart** or **Repeat last**. Pick a named output in **Audio settings** if you want to avoid following the system default.
 - **Feedback** defaults to **Off**. **Tone** plays two soft notes if no phrase is ready after 1.2 seconds. It resets when the app or panel closes. The wake acknowledgement still plays after the selected phrase.
 - In **Audio settings → Pause before sending**, **Natural** normally waits for 0.9 seconds of detected quiet. When a tentative transcript is ready, it can shorten that to 0.52 seconds for a recognised control or presence check, or 0.7 seconds for some complete questions. **Relaxed** waits for 1.6 seconds and **Quick** uses a fixed 0.42 seconds. Natural and Relaxed allow another 0.7 seconds for unfinished phrases ending with words like “because” or “and”. Save, then re-enable your mic. For unlimited editing time, use **Review speech**.
 

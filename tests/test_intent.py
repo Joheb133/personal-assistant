@@ -4,6 +4,7 @@ from unittest.mock import patch
 import pytest
 
 from brain.conversation import Conversation
+from brain.intents import intent
 from brain.live_session import LocalChat
 from brain.memory import MemoryService
 
@@ -132,7 +133,9 @@ def test_explicit_defaults_and_reset_in_disposable_vault(tmp_path):
             ).reply
         )
         c.plan("Always keep it short")
-        c.plan("Remember that I don't want you to ask me any questions.")
+        addressed = "Athena, remember that I don't want you to ask me any questions."
+        assert intent(addressed) is None
+        c.plan(addressed)
         assert lib.preferences() == {
             **before,
             "conversation": {"depth": "brief", "questions": False},
@@ -144,7 +147,7 @@ def test_explicit_defaults_and_reset_in_disposable_vault(tmp_path):
         assert not new.plan("Explain trees").quiet
         new.plan("Reset conversation settings")
         assert new.plan("Explain trees").quiet
-        new.plan("Forget my conversation preferences")
+        new.plan("Hey Athena, forget my conversation preferences")
         assert lib.preferences() == before
     finally:
         lib.close()

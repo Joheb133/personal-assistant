@@ -30,15 +30,15 @@ TOPICS = {
     "settings": r"settings|configured|configuration|preferences",
     "limits": r"limits|limitations|permissions|access|control|can't|cannot|computer|files?|screen",
     "guide": r"self[ -]?aware|aware of|about (?:yourself|itself)|documentation|built[ -]in guide",
-    "overview": r"overview|yourself|itself|learn to use you|(?:who|what) (?:are you|is luna)$|how (?:do you|does (?:luna|this app|the app)) work(?: exactly)?$",
+    "overview": r"overview|yourself|itself|learn to use you|what is your name$|(?:who|what) (?:are you|is athena)$|how (?:do you|does (?:athena|this app|the app)) work(?: exactly)?$",
 }
 Topic = Literal[*TOPICS, "unknown"]
 
 
 # Don't claim a lesson question merely because it mentions a model or memory.
 _GUIDE = re.compile(
-    r"(?:(?:search|check|look in) (?:your|the|luna's) (?:docs|documentation|guide)(?: for)?|"
-    r"app help(?: with| on)?|help (?:with|on) (?:luna|the app))\b[ :,-]*"
+    r"(?:(?:search|check|look in) (?:your|the|athena's|luna's) (?:docs|documentation|guide)(?: for)?|"
+    r"app help(?: with| on)?|help (?:with|on) (?:athena|the app))\b[ :,-]*"
 )
 _CONTROL = re.compile(
     r"how (?:do|can) i learn to use you|"
@@ -101,7 +101,8 @@ def local_only(phrase):
     """Direct lookups and live readouts don't need a provider."""
     return bool(_GUIDE.match(phrase)) or bool(
         re.fullmatch(
-            r"(?:(?:what|which) (?:model|llm|provider) (?:are you using|do you use)|"
+            r"(?:(?:who|what) (?:are you|is athena)|are you athena|what(?: is|'s) your name|"
+            r"(?:what|which) (?:model|llm|provider) (?:are you using|do you use)|"
             r"(?:what is|what's|what are|show me) (?:my|your|the) (?:current |active |selected )?"
             r"(?:settings|model|provider|usage|quota|memory settings|voice settings|(?:wake|detection) (?:word|phrase))|"
             r"is (?:my|the) (?:mic|microphone|voice|read aloud) (?:on|off)|"
@@ -124,6 +125,8 @@ def topic_for(phrase):
     phrase = re.sub(r"^what's ", "what is ", phrase)
     if explicit:
         query = phrase[explicit.end() :]
+        if not query and phrase.startswith(("app help", "help ")):
+            return "overview"
         topic = _lookup(query)
         if topic == "unknown" and len(query) >= 3:
             # Also find a unique literal control or phrase in the shipped text.
@@ -134,7 +137,8 @@ def topic_for(phrase):
                 return found[0]
         return topic
     if re.fullmatch(
-        r"(?:explain|describe|tell me about) (?:how you work|yourself)", phrase
+        r"(?:explain|describe|tell me about) (?:how you work|yourself|athena)|are you athena",
+        phrase,
     ):
         return "overview"
     if re.fullmatch(
@@ -147,7 +151,7 @@ def topic_for(phrase):
         return _lookup(phrase)
     # A product reference can identify the scope even when none of the
     # offline topics match. "When do you use the chain rule?" cannot.
-    if re.match(r"about luna[, ]+", phrase):
+    if re.match(r"about athena[, ]+", phrase):
         return _lookup(phrase)
     if not re.match(
         r"(?:how|what|when|where|why|which|do|does|are|is|who|can i|could i|"
@@ -156,7 +160,7 @@ def topic_for(phrase):
     ):
         return None
     if (
-        re.search(r"\b(?:luna|this app|study along)\b", phrase)
+        re.search(r"\b(?:athena|this app|study along)\b", phrase)
         or phrase == "how does the app work"
     ):
         return _lookup(phrase)

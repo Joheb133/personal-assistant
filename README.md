@@ -1,8 +1,8 @@
-# Personal assistant
+# Athena · Personal assistant
 
 Windows prototype. Install the dependencies described below before running the launchers. Keep vaults, recordings and credentials outside this public checkout. Use synthetic data for issues and pull requests.
 
-Open [Start Assistant.cmd](Start%20Assistant.cmd) and ask **“What can you do right now?”** Type and press Enter, or choose a listening mode under **Voice**. To call the assistant “Luna”, open **Settings → Wake phrase → Use Luna**. Try “List capabilities” for a longer list with examples. The assistant keeps your Markdown vault and learning history on this computer.
+Open [Start Assistant.cmd](Start%20Assistant.cmd) and ask Athena **“What can you do right now?”** Type and press Enter, or choose a listening mode under **Voice**. To wake Athena by name, choose **Settings → Wake phrase → Use Athena**. Turn on the matching listening mode, click the microphone and say “Athena” or “Hey Athena” on its own. Wait for “Yes?” before asking. Saved phrases stay as they are. Try “List capabilities” for a longer list with examples. The assistant keeps your Markdown vault and learning history on this computer.
 
 **Check it automatically.** [Test Assistant.cmd](Test%20Assistant.cmd) runs a short offline check with disposable users. The [testing guide](docs/SIMULATION.md) covers longer conversations, simulated months of vault changes and [voice trials](docs/VOICE-TRIALS.md). No account, microphone or personal notes are needed for the default check.
 
@@ -21,7 +21,7 @@ Start with the [current handoff](docs/STATUS.md#handoff-for-the-next-session) an
 | What is the assistant meant to make easier? | [Vision](docs/VISION.md) |
 | Where is the project going? | [Roadmap](docs/ROADMAP.md) and [proposed v4 architecture](docs/ARCHITECTURE.md) |
 | What can we reuse and what still needs a trial? | [Architecture research](docs/research/README.md) |
-| Can Luna solve a new goal by combining tools? | [Phase 4 pilot results and offline reproduction](docs/research/pilot.md) |
+| Can GPT-6 Luna solve a new goal by combining tools? | [Phase 4 pilot results and offline reproduction](docs/research/pilot.md) |
 | How does the user prefer to learn, interact and work? | [Preferences](docs/PREFERENCES.md) |
 | Why was this approach chosen? | [Engineering decisions](docs/DECISIONS.md) |
 | What must the system do and how is it evaluated? | [Specification](docs/SPEC.md) |
@@ -37,7 +37,7 @@ Open [Assistant Models.cmd](Assistant%20Models.cmd) and choose **Continue with C
 
 The ChatGPT option uses your plan allowance or credits. Discussion sends the submitted question, recent turns and relevant source context to OpenAI. Frames require explicit selection for each turn. Enabled memory excerpts and the sources of a requested experiment draft also go to the model. Audio, indexing, the vault and idle work stay on your machine. See [provider controls and tests](docs/LIVE.md#chatgpt-plan).
 
-## Keep talking while Jarvis works
+## Keep talking while Athena works
 
 - During an answer, say “While you're thinking about that, what does attention mean?” Ask the side question, then say “Go on” to return to the original explanation.
 - Try “Think about how to practise backpropagation in the background.” Keep talking, then ask “What did you find?” **Advanced → Results** on desktop and the background card in Study Along show the answer silently.
@@ -48,7 +48,7 @@ The ChatGPT option uses your plan allowance or credits. Discussion sends the sub
 
 Open **Start Assistant.cmd** or an invited Study Along session. Use headphones, turn on **Read aloud** and choose the mode ending in **+ follow-ups**. In the study room click the microphone to start. Say your [wake phrase](docs/LIVE.md#voice-modes) (“Hey Jarvis” by default), wait for “Yes?” and ask your question. You can interrupt or follow up without repeating the wake phrase during the conversation window. On desktop, **Interrupt** cancels the current turn. Say “Stop listening” or press **Ctrl+Shift+M** in the main window to turn off the microphone. In Study Along, use **Interrupt**.
 
-Try “How does compound interest work?” Jarvis starts with the explanation. If it pauses before a separate example, say “Go on” for the next part or “Read the rest” to finish. The full answer stays on screen. “I’m tired, no questions tonight” skips check-ins. “Conversation mode” keeps discussion continuous. [Conversation settings and examples](docs/LIVE.md#conversation-settings)
+Try “How does compound interest work?” Athena starts with the explanation. If it pauses before a separate example, say “Go on” for the next part or “Read the rest” to finish. The full answer stays on screen. “I’m tired, no questions tonight” skips check-ins. “Conversation mode” keeps discussion continuous. [Conversation settings and examples](docs/LIVE.md#conversation-settings)
 
 Need a moment to think? Choose **Audio settings → Pause before sending → Relaxed**. If your headphones drop out, reconnect and say “Resume speech”. “Repeat the last two sentences” and “Repeat the part about keys” replay the latest answer locally. [Speech controls and timing](docs/LIVE.md#speech-controls)
 
@@ -79,7 +79,7 @@ After updating, reload Study Along in the browser's extensions manager, refresh 
 
 ## Start on this PC
 
-Double-click **[Start Assistant.cmd](Start%20Assistant.cmd)** for the [Luna study room](docs/LIVE.md#luna-study-room). Type a question or choose a listening mode and click the microphone. **My lessons** opens your subjects. **Usage** shows ChatGPT request counters for this desktop session. On a new checkout, install the optional Electron window once with `npm --prefix desktop ci`. Without it the launcher opens the classic controls. **[Start Classic.cmd](Start%20Classic.cmd)** always opens the original interface.
+Double-click **[Start Assistant.cmd](Start%20Assistant.cmd)** for the [Athena study room](docs/LIVE.md#athena-study-room). Type a question or choose a listening mode and click the microphone. **My lessons** opens your subjects. **Usage** shows ChatGPT request counters for this desktop session. On a new checkout, install the optional Electron window once with `npm --prefix desktop ci`. Without it the launcher opens the classic controls. **[Start Classic.cmd](Start%20Classic.cmd)** always opens the original interface.
 
 The launcher starts the Windows client and idle worker. Local mode also starts loopback-only Ollama. A new installation defaults to local mode. Microphone and window capture start off.
 

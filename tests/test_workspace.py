@@ -105,8 +105,8 @@ def test_room_opens_with_saved_phrase_and_classic_can_change_it(room, monkeypatc
 
 def test_room_wake_setting_is_shared_only_outside_practice(room):
     client, events = room
-    client.dispatch("wakePhrase", {"phrase": "Luna"})
-    assert "Luna" in client.mode["values"][1]
+    client.dispatch("wakePhrase", {"phrase": "Athena"})
+    assert "Athena" in client.mode["values"][1]
     assert voice.configured_wake() == "Hey Jarvis"
     client.practice = False
     client.mode.current(3)

@@ -182,7 +182,7 @@ function practiceCommand(submitted, phrase, isVoice, origin) {
     $("skipPractice").onclick();
     return true;
   }
-  const answer = submitted.match(/^(?:jarvis[,\s]+)?my (?:answer|reasoning) is\b(?:[.!?…]+(?=\s|$))?[:,\s]*([\s\S]*)$/i);
+  const answer = withoutAddress(submitted).match(/^my (?:answer|reasoning) is\b(?:[.!?…]+(?=\s|$))?[:,\s]*([\s\S]*)$/i);
   if (!answer || (!guided && !origin?.exercise)) return false;
   if (guided?.stage !== "exercise" || guided.pending || (isVoice && origin?.exercise !== guided.key)) {
     show("Wait for the current exercise, then give your answer.");
@@ -644,11 +644,14 @@ function clearHeard() {
   $("heard").textContent = $("heardAt").textContent = $("heardText").value = "";
   for (const key of ["ask", "mic", "listening"]) $(key).disabled = false;
 }
+function withoutAddress(text) {
+  return text.replace(/^(?:hey[, ]+)?(?:athena|jarvis)[, ]+/i, "");
+}
 function stopsListening(text) {
-  return /^(?:(?:hey )?jarvis[, ]+)?(?:please[, ]+)?(?:(?:can|could|would|will) you (?:please )?)?(?:stop listening|microphone off)(?:,? please)?[.!?]*$/i.test(text);
+  return /^(?:please[, ]+)?(?:(?:can|could|would|will) you (?:please )?)?(?:stop listening|microphone off)(?:,? please)?[.!?]*$/i.test(withoutAddress(text));
 }
 function privacyPause(text) {
-  return /^(?:(?:hey )?jarvis[, ]+)?(?:please[, ]+)?(?:(?:can|could|would|will) you (?:please )?)?(?:pause all|privacy pause|clear (?:the|this|our) session)(?:,? please)?[.!?]*$/i.test(text);
+  return /^(?:please[, ]+)?(?:(?:can|could|would|will) you (?:please )?)?(?:pause all|privacy pause|clear (?:the|this|our) session)(?:,? please)?[.!?]*$/i.test(withoutAddress(text));
 }
 function tooLong(text) {
   // Match Python code points, including supplementary-plane characters.
@@ -850,10 +853,10 @@ function ask(spoken, origin = null, preview = null) {
   }
   if ($("listening").value === "off")
     $("micState").textContent = "Microphone off";
-  const phrase = submitted
+  const phrase = withoutAddress(submitted)
     .toLowerCase()
     .replaceAll("’", "'")
-    .replace(/^(jarvis[, ]+|please )/, "")
+    .replace(/^please /, "")
     .replace(/[.!?]+$/, "");
   if (speechControl(phrase)) {
     if (!isVoice) $("question").value = "";
@@ -1434,7 +1437,7 @@ $("follow").onclick = () => {
       if (!submission && $("question").value.trim() === question) $("question").value = "";
       show(
         msg.guide
-          ? "Luna guide · session only"
+          ? "Athena guide · session only"
           : msg.preference
           ? (msg.instant ? "Answered locally" : "Conversation settings")
           : msg.draft
