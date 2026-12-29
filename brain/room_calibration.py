@@ -52,7 +52,7 @@ def _words(name, pcm, hints, cancelled, active):
         samples = np.frombuffer(pcm, dtype="<i2").astype("float32") / 32768
         return model.recognize(samples).strip() if active() else ""
     if name == BASE:
-        model = course_audio.Transcriber()
+        model = course_audio.Transcriber(can_transcribe=active)
         model.hotwords = hints
         return model.words(pcm) if active() else ""
     model = speech_models.load_turbo(stop=cancelled)

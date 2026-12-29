@@ -32,9 +32,10 @@ def install():
 
 
 class Transcriber:
-    def __init__(self):
+    def __init__(self, *, can_transcribe=None):
         self.model = None
         self.hotwords = None
+        self.can_transcribe = can_transcribe
 
     def decode(self, pcm, start, end):
         """Map 16 kHz mono samples to media time. Playback speed can differ from wall time."""
@@ -83,6 +84,9 @@ class Transcriber:
                 cpu_threads=4,
                 local_files_only=True,
             )
+        # A private comparison can be cancelled during the first model load.
+        if self.can_transcribe is not None and not self.can_transcribe():
+            return ()
         segments, _ = self.model.transcribe(
             samples,
             language="en",

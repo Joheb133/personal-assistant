@@ -14,6 +14,7 @@ import pytest
 from brain import athena_wake, course_audio, speech_models, voice, workspace
 from brain import room_calibration as calibration
 from brain.coordinator import Job
+from brain.course_audio import Transcriber
 from brain.memory import MemoryService
 
 START = {
@@ -57,7 +58,7 @@ def trial(tmp_path, monkeypatch):
     monkeypatch.setattr(speech_models, "load_parakeet", lambda: parakeet)
     base = Mock()
     base.words.return_value = "Athena!"
-    monkeypatch.setattr(course_audio, "Transcriber", lambda: base)
+    monkeypatch.setattr(course_audio, "Transcriber", Mock(return_value=base))
     turbo = Mock()
     turbo.words.return_value = "Yes, delete the private note."
     monkeypatch.setattr(speech_models, "load_turbo", lambda *, stop: turbo)
@@ -676,6 +677,56 @@ def test_revocation_during_load_keeps_clip_out_of_model(
     infer.assert_not_called()
     if stage == "turbo":
         trial.turbo.close.assert_called_once()
+
+
+@pytest.mark.parametrize("outcome", ["cancel", "disconnect", "normal"])
+def test_base_checks_permission_after_lazy_whisper_load(
+    trial, monkeypatch, tmp_path, outcome
+):
+    # Keep the actual wrapper. It loads Whisper inside words(), after the
+    # comparison has handed it the clip and checked the connection.
+    monkeypatch.setattr(course_audio, "Transcriber", Transcriber)
+    monkeypatch.setattr(course_audio, "WEIGHTS", tmp_path)
+    for filename in course_audio.FILES:
+        (tmp_path / filename).touch()
+    available = Event()
+    available.set()
+    model = Mock()
+    model.transcribe.return_value = (
+        [SimpleNamespace(text="hello", no_speech_prob=0)],
+        None,
+    )
+
+    def load(*args, **kwargs):
+        if outcome == "cancel":
+            trial.room.calibration.current.cancel()
+        elif outcome == "disconnect":
+            available.clear()
+        return model
+
+    factory = Mock(side_effect=load)
+    monkeypatch.setitem(
+        sys.modules, "faster_whisper", SimpleNamespace(WhisperModel=factory)
+    )
+    trial.room.calibration.dispatch(
+        trial.room, START | {"wake": None}, output_available=available.is_set
+    )
+    assert trial.opened.wait(2)
+    callback = trial.sd.RawInputStream.call_args.kwargs["callback"]
+    for _ in range(15):
+        callback(BLOCK, 320, None, None)
+    trial.room.dispatch("calibrate", {"op": "stop", "request": 1})
+    packets = trial.results()
+    factory.assert_called_once()
+    if outcome == "normal":
+        model.transcribe.assert_called_once()
+        assert len(model.transcribe.call_args.args[0]) == 4800
+        assert packets[3]["row"]["text"] == "hello"
+        assert packets[-1]["stage"] == "done"
+    else:
+        model.transcribe.assert_not_called()
+        trial.turbo.words.assert_not_called()
+        assert packets[-1]["stage"] == "cancelled"
 
 
 def test_blur_during_recovery_suppresses_result(trial):
