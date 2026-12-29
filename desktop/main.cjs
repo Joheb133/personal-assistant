@@ -12,6 +12,8 @@ const routes = new Map([
   ["index.html", "text/html"],
   ["room.css", "text/css"],
   ["room.js", "text/javascript"],
+  ["history.js", "text/javascript"],
+  ["history.css", "text/css"],
   ["night.svg", "image/svg+xml"],
   ["mark.svg", "image/svg+xml"],
   ["base.css", "text/css"],

@@ -11,7 +11,7 @@ from threading import Thread
 from uuid import uuid4
 
 from .capabilities import PlayerChoice
-from .lesson import SUBJECTS, Lesson
+from .lesson import SUBJECTS
 from .live import Client
 from .spoken_draft import QUESTION_CHARS, RECOVERY_CHARS
 from .voice import save_wake, wake_name
@@ -69,7 +69,6 @@ class Workspace(Client):
         self.previous_state = None
         self.last_usage = -1
         self.subjects = {}
-        self.preview = None
         super().__init__(*args)
         self.root.protocol("WM_DELETE_WINDOW", self.return_to_room)
         self.inbox = Queue(maxsize=64)
@@ -170,6 +169,10 @@ class Workspace(Client):
             "related": self.add_memories.get(),
             "private": self.actions.private,
             "memoryPaused": self.memory_paused,
+            "lessonMode": self.lesson_mode,
+            "lessonReminder": bool(
+                self.lesson_exchange and self.lesson_exchange.reminder()
+            ),
             "speech": self.playback_status.get(),
             "work": self.work_status.get(),
             "playing": self.speaker.speaking.is_set(),
@@ -190,7 +193,8 @@ class Workspace(Client):
 
     def forget_preview(self):
         self.subjects.clear()
-        self.preview = None
+        if self.lesson_panel:
+            self.lesson_panel.close()
 
     def library(self, data):
         self.forget_preview()
@@ -198,44 +202,60 @@ class Workspace(Client):
         if kind not in SUBJECTS:
             raise ValueError("Select tasks, interests or notes.")
         items = []
-        for result in self.service.lesson_tasks(_text(data, "query", 200), kind=kind):
+        results = self.service.lesson_tasks(_text(data, "query", 200), kind=kind)
+        titles = [row["title"] for row in results]
+        for result in results:
             key = uuid4().hex
             self.subjects[key] = result["ref"]
-            items.append(
-                {"id": key, "title": result["title"], "date": result["captured_at"]}
-            )
+            item = {"id": key, "title": result["title"], "date": result["captured_at"]}
+            if result["until_at"]:
+                item["until"] = result["until_at"]
+            if titles.count(result["title"]) > 1:
+                item["suffix"] = result["ref"][-6:]
+            items.append(item)
         publish("library", items=items, kind=kind, request=data.get("request"))
 
     def select_subject(self, data):
-        self.preview = None
         ref = self.subjects.get(data.get("id"))
-        if not ref:
+        if not ref and data.get("options") is not True:
+            if self.lesson_panel:
+                self.lesson_panel.close()
             raise ValueError("Refresh the lesson list and choose a subject.")
-        item = Lesson.from_note(self.service.read_memory(ref))
-        if item.kind == "note" and not item.checkpoint:
-            raise ValueError(
-                "Add a reviewed discussion in Manage lesson evidence first, or choose a task or interest."
-            )
-        key = uuid4().hex
-        self.preview = (key, item)
-        publish(
-            "preview",
-            id=key,
-            text=item.preview(),
-            questions=self.conversation.allow_prompts,
-            subject=data["id"],
-        )
-
-    def begin(self, data):
-        if not self.preview or self.preview[0] != data.get("id"):
-            raise ValueError("Review this lesson again first.")
-        share = _flag(data, "share")
-        questions = _flag(data, "questions")
         if self.sync_memory():
             raise ValueError("Your saved context changed. Review the subject again.")
-        _, item = self.preview
-        self.forget_preview()
-        self.start_lesson(item, share, questions)
+        self.lessons()
+        panel = self.lesson_panel
+        request = data.get("request")
+        panel.on_close = lambda: publish("lessonClosed", request=request)
+        try:
+            publish("preview", request=request, **panel.open(ref))
+        except (KeyError, ValueError, OSError, sqlite3.Error):
+            panel.close()
+            raise
+
+    def evidence(self, data):
+        if not self.lesson_panel:
+            raise ValueError("Review this lesson again first.")
+        try:
+            result = self.lesson_panel.handle(data)
+        except (KeyError, ValueError, OSError, sqlite3.Error) as exc:
+            message = (
+                str(exc)
+                if isinstance(exc, ValueError)
+                else "Reopen the subject and try again."
+            )
+            publish("lessonError", id=data.get("id"), text=message)
+            return
+        if result:
+            publish("preview", previous=data.get("id"), **result)
+
+    def begin(self, data):
+        if not self.lesson_panel:
+            raise ValueError("Review this lesson again first.")
+        self.lesson_panel.begin(
+            data.get("id"), _flag(data, "share"), _flag(data, "questions")
+        )
+        self.subjects.clear()
 
     def open_classic(self, tool=""):
         if tool == "usage" and self.plan_usage:
@@ -251,9 +271,7 @@ class Workspace(Client):
         self.root.deiconify()
         self.root.lift()
         publish("classic", visible=True)
-        if tool == "lessons":
-            self.lessons()
-        elif tool == "audio":
+        if tool == "audio":
             self.audio_settings()
         elif tool == "advanced":
             self.show_advanced()
@@ -393,6 +411,7 @@ class Workspace(Client):
                 "dismissSide": self.dismiss_side,
                 "library": partial(self.library, data),
                 "preview": partial(self.select_subject, data),
+                "evidence": partial(self.evidence, data),
                 "forgetPreview": self.forget_preview,
                 "begin": partial(self.begin, data),
                 "classic": partial(self.open_classic, data.get("tool")),
