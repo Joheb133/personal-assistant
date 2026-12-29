@@ -138,6 +138,8 @@ Explicit local searches and live status controls remain available without infere
 
 **29 December 2026.** The installed openWakeWord model recognises “Hey Jarvis”. Renaming a label cannot change what it detects. Keep that detector for the default. For editable phrases, compare a short, complete utterance with the saved phrase using the microphone's local recogniser. This lets a learner change the phrase immediately without collecting training examples. The comparison costs more CPU and adds a pause before the cue. Revisit dedicated wake models if headset trials show frequent misses, false starts or excessive idle load.
 
+**Athena comparison · 29 December 2026.** Keep exact local recognition for live custom phrases. A [synthetic trial](research/athena-wake.md) recovered some missed calls with a whole-utterance acoustic classifier. It also exposed false wakes on similar names. Allow an explicit offline comparison only. Reconsider live use after independent speech and room trials show a useful gain without added false activations.
+
 ## 18. Use Electron for the Windows interface
 
 **29 December 2026.** [Decision 15](#15-share-the-windows-teaching-session-across-two-views) kept a second interface for settings, lesson history and approvals. Switching windows complicated focus checks and clearing pending work. Even controller tests depended on a window system. Keep one [Electron room](LIVE.md#athena-study-room) for those controls and run Python without widgets. This preserves the existing service and consent boundaries. The separate model shortcut opens the same picker with a settings-only host so an unavailable provider cannot prevent changing the default.

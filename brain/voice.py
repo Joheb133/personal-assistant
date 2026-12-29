@@ -94,9 +94,14 @@ def synthesizer():
     return Kokoro.from_session(session, str(ROOT / "voices-v1.0.bin"))
 
 
-def wake_detector(phrase=DEFAULT_WAKE):
+def wake_detector(phrase=DEFAULT_WAKE, *, experimental=False):
     if wake_name(phrase) != DEFAULT_WAKE:
-        return PhraseGate(phrase)
+        gate = PhraseGate(phrase)
+        if experimental and gate.phrase in ("athena", "hey athena"):
+            from . import athena_wake
+
+            gate.verifier = athena_wake.load(ROOT)
+        return gate
 
     from openwakeword import Model
 
@@ -1035,6 +1040,7 @@ class PhraseGate:
 
     def __init__(self, phrase):
         self.phrase = wake_name(phrase).casefold()
+        self.verifier = None
         self.reset()
 
     def reset(self):
@@ -1051,7 +1057,33 @@ class PhraseGate:
             " " not in self.phrase and heard == "hey " + self.phrase
         )
 
-    def push(self, block, decode):
+    def matches_clip(self, pcm, words):
+        """Check a complete local candidate, independently of listener timing."""
+        if len(pcm) % 2 or not 6400 <= len(pcm) < 180 * 640:
+            return False
+        if self.matches(words):
+            return True
+        if self.verifier is None:
+            return False
+        # Text can veto an acoustic hit. Never accept a spelling variant
+        # on its own, extra words or a missing explicitly configured "Hey".
+        heard = " ".join(re.findall(r"\w+", words.casefold()))
+        if not re.fullmatch(r"(?:hey )?a[a-z]{1,5}[ei]na", heard):
+            return False
+        # A similar vowel pattern alone also admits distinct names like Atina.
+        if "th" not in heard and "s" not in heard:
+            return False
+        hey = heard.startswith("hey ")
+        if self.phrase != "athena" and not (hey and self.phrase == "hey athena"):
+            return False
+        try:
+            return self.verifier(pcm, hey)
+        except Exception:  # noqa: BLE001 - optional local inference
+            self.verifier = None
+            return False
+
+    def push(self, block, check):
+        """Check submits an endpoint and returns a future with a boolean decision."""
         gate = self.endpoint
         event = gate.push(block)
         if self.pending is not None:
@@ -1060,12 +1092,12 @@ class PhraseGate:
             if gate.voiced or block.captured_at == _UNKNOWN_START:
                 self.deadline = _UNKNOWN_START
             if self.pending.done():
-                words = self.pending.result()
+                matched = self.pending.result()
                 self.pending = None
                 if (
                     self.deadline != _UNKNOWN_START
                     and block.captured_at <= self.deadline
-                    and self.matches(words)
+                    and matched is True
                 ):
                     at = self.started
                     self.reset()
@@ -1080,11 +1112,12 @@ class PhraseGate:
         # Never match the tail of a long utterance or a damaged recording.
         if (
             isinstance(event, bytes)
+            and len(event) < 180 * 640
             and not self.rejected
             and block.captured_at != _UNKNOWN_START
             and self.pending is None
         ):
-            self.pending = decode(event)
+            self.pending = check(event)
             self.deadline = block.captured_at + 3
         return None
 
@@ -1204,10 +1237,17 @@ class Listener:
                 "Voice unavailable. Check microphone permissions, default input and local models.",
             )
 
-    def _decode(self, result, pcm, stop):
+    def _decode(self, result, pcm, stop, wake_gate=None):
         try:
             with self.decode_lock:
-                result.set_result("" if stop.is_set() else self.engine.words(pcm))
+                words = "" if stop.is_set() else self.engine.words(pcm)
+                if wake_gate is None:
+                    result.set_result(words)
+                else:
+                    # Wake audio and its transcript stay in this worker.
+                    result.set_result(
+                        not stop.is_set() and wake_gate.matches_clip(pcm, words)
+                    )
         except Exception as exc:  # noqa: BLE001 - propagate to listener thread
             result.set_exception(exc)
 
@@ -1240,7 +1280,10 @@ class Listener:
 
         def decode(pcm):
             future = Future()
-            Thread(target=self._decode, args=(future, pcm, stop), daemon=True).start()
+            args = (future, pcm, stop)
+            if not armed:
+                args += (detector,)
+            Thread(target=self._decode, args=args, daemon=True).start()
             return future
 
         def publish(result):
