@@ -55,13 +55,24 @@ def read_commands(stream, inbox):
             action, data = packet["action"], packet["data"]
             # Revoke input immediately, even behind a busy controller or a
             # queued start. No user-supplied object is a capture permission.
-            if action == "calibrate" and data.get("op") == "start":
-                if trial:
-                    trial.cancel()
-                trial = data["_trial"] = Trial(data.get("request"))
-            elif trial and action == "calibrate":
-                if data.get("op") == "cancel" and data.get("request") == trial.request:
-                    trial.cancel()
+            if action == "calibrate":
+                request = data.get("request")
+                if type(request) is not int or request < 1:
+                    continue
+                op = data.get("op")
+                if op == "start":
+                    if trial:
+                        trial.cancel()
+                    trial = data["_trial"] = Trial(request)
+                else:
+                    # Preserve the clip on Stop. Never replay a control against
+                    # a later trial when the controller drains its inbox.
+                    if trial and request == trial.request:
+                        if op == "stop":
+                            trial.stop.set()
+                        elif op == "cancel":
+                            trial.cancel()
+                    continue
             elif trial:
                 trial.cancel()
             inbox.put((action, data))
