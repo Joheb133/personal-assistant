@@ -5,6 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
 const { _electron } = require("playwright-core");
+const { prepareAudioSmoke, audioSmoke } = require("./audio-smoke.cjs");
 
 async function smoke() {
   const root = path.dirname(__dirname);
@@ -23,6 +24,7 @@ async function smoke() {
   delete env.ELECTRON_RUN_AS_NODE;
   let app;
   try {
+    prepareAudioSmoke(env, temp);
     app = await _electron.launch({
       executablePath: require("electron"),
       cwd: root,
@@ -66,6 +68,7 @@ async function smoke() {
         ["undefined", "undefined", "function"],
       );
       await capture("start");
+      await audioSmoke(page, temp, capture);
       await click("#collapse");
       await get("#rail").waitFor({ state: "hidden" });
       await click("#collapse");

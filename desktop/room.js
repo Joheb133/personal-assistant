@@ -569,7 +569,9 @@ function connected(packet) {
   updateComposer();
   if (page === "lessons") library();
 }
+const updateAudio = installAudioSettings();
 window.room.onEvent((packet) => {
+  updateAudio(packet);
   switch (packet.event) {
     case "models":
       modelSettings.receive(packet);

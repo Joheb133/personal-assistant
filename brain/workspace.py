@@ -13,6 +13,7 @@ from uuid import uuid4
 from .lesson import SUBJECTS
 from .live import Client
 from .model_settings import ModelSettings
+from .room_audio import AUDIO_COMMANDS, audio_command
 from .spoken_draft import QUESTION_CHARS, RECOVERY_CHARS
 from .voice import save_wake, wake_name
 
@@ -321,6 +322,8 @@ class Workspace(Client):
                 raise ValueError("Finish or discard the spoken draft first.")
             self.editor.set(_text(data))
             self.listen()
+        elif action in AUDIO_COMMANDS:
+            publish("audio", **audio_command(self, action, data))
         elif action == "wakePhrase":
             phrase = wake_name(data.get("phrase"))
             if not self.practice:

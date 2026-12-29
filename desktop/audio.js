@@ -1,0 +1,218 @@
+"use strict";
+
+function installAudioSettings() {
+  const dialog = make("dialog");
+  dialog.id = "audioSettings";
+  dialog.setAttribute("aria-labelledby", "audioTitle");
+  // Only static markup here. Device labels and user text go into native fields.
+  dialog.innerHTML = `
+    <div class="row">
+      <h3 id="audioTitle">Audio settings</h3>
+      <button id="audioStop" class="quiet" hidden>Stop mic &amp; work</button>
+      <button id="audioClose" class="icon" aria-label="Close audio settings" autofocus></button>
+    </div>
+    <div class="audioViews" role="group" aria-label="Settings section">
+      <button id="audioDevices" aria-controls="audioFields">Devices &amp; voice</button>
+      <button id="audioConversation" aria-controls="audioSession">Conversation</button>
+    </div>
+    <div class="audioBody">
+      <fieldset id="audioFields" aria-label="Devices and voice">
+        <label>Microphone<select id="audioInput"></select></label>
+        <label>Input channel<select id="audioChannel">
+          <option value="Auto">Auto · louder channel</option>
+          <option>1</option><option>2</option>
+        </select></label>
+        <label>Speech output<select id="audioOutput"></select></label>
+        <label>Speaking voice<select id="audioVoice"></select></label>
+        <label>Transcription<select id="audioRecognizer" aria-describedby="audioRecognitionHelp"></select>
+          <small id="audioRecognitionHelp">Automatic tries Parakeet, then Whisper.</small>
+        </label>
+        <label>Pause before sending<select id="audioPause">
+          <option value="Quick">Quick · 0.42 s</option>
+          <option value="Natural">Natural · adaptive</option>
+          <option value="Relaxed">Relaxed · 1.6 s</option>
+        </select></label>
+        <div class="audioWide">
+          <label for="audioWake">Wake phrase</label>
+          <div class="wakeRow">
+            <input id="audioWake" type="text" maxlength="32" autocomplete="off"
+              placeholder="One to four words" aria-describedby="audioWakeHelp" />
+            <button id="audioAthena">Athena</button><button id="audioJarvis">Hey Jarvis</button>
+          </div>
+          <small id="audioWakeHelp">Use one to four words with English letters and spaces.
+            Say the phrase alone and wait for “Yes?”. Custom phrases use local transcription.</small>
+        </div>
+      </fieldset>
+      <fieldset id="audioSession" aria-label="Conversation settings" hidden>
+        <label for="audioTerms">Session spellings</label>
+        <input id="audioTerms" type="text" maxlength="512" placeholder="e.g. Kepler, Io, Europa"
+          autocomplete="off" aria-describedby="audioTermsHelp" />
+        <small id="audioTermsHelp">Separate up to eight terms with commas, 32 characters each.
+          Spellings use Whisper. Clear the field and apply to remove them, or press Esc to clear
+          the entire session.</small>
+        <label class="row">
+          <span>Feedback<small>With Read aloud on, play a tone after 1.2 seconds of waiting.</small></span>
+          <select id="audioCue"><option>Off</option><option>Tone</option></select>
+        </label>
+        <label class="row">
+          <span>Preload on speech<small id="audioWarmHelp"></small></span>
+          <input id="audioPreload" type="checkbox" class="switch" />
+        </label>
+      </fieldset>
+    </div>
+    <div class="audioFooter">
+      <small id="audioScope"></small>
+      <p role="status" id="audioResult"></p>
+      <div class="row">
+        <button id="audioRetry" class="subtle" hidden>Retry devices</button>
+        <button id="audioTest" class="subtle">Save and test output</button>
+        <button id="audioSave" class="primary">Save audio</button>
+        <button id="audioApply" class="primary" hidden>Apply conversation settings</button>
+      </div>
+    </div>`;
+  document.body.append(dialog);
+  $("audioClose").append(glyph("x"));
+  $("audioDevices").prepend(glyph("headphones"));
+  $("audioConversation").prepend(glyph("messages-square"));
+  $("audioTest").prepend(glyph("volume-2"));
+
+  const fields = {
+    input: $("audioInput"),
+    channel: $("audioChannel"),
+    output: $("audioOutput"),
+    voice: $("audioVoice"),
+    recognizer: $("audioRecognizer"),
+    pause: $("audioPause"),
+    wake: $("audioWake"),
+  };
+  let request, available, testing, deviceError;
+  function result(text, error = false) {
+    $("audioResult").textContent = text;
+    $("audioResult").classList.toggle("error", error);
+  }
+  function controls() {
+    const busy = !!request;
+    $("audioFields").disabled = $("audioTest").disabled = $("audioSave").disabled = busy || !available;
+    $("audioSession").disabled = $("audioApply").disabled = busy;
+    $("audioDevices").disabled = $("audioConversation").disabled = busy;
+    $("audioRetry").hidden = busy || available || $("audioFields").hidden;
+    $("audioTest").hidden = $("audioSave").hidden = $("audioFields").hidden || !!deviceError;
+  }
+  function section(conversation) {
+    $("audioDevices").setAttribute("aria-pressed", String(!conversation));
+    $("audioConversation").setAttribute("aria-pressed", String(conversation));
+    $("audioFields").hidden = conversation;
+    $("audioSession").hidden = $("audioApply").hidden = !conversation;
+    $("audioScope").textContent = conversation
+      ? "Feedback and preload reset when you close Athena. Applying clears pending approvals."
+      : (host.practice
+          ? "Device and voice settings are shared. Your practice wake phrase is temporary."
+          : "Shared with Study Along.") +
+        " Saving stops the mic and current work and discards any speech draft.";
+    dialog.querySelector(".audioBody").scrollTop = 0;
+    result(conversation ? "" : deviceError, !!deviceError && !conversation);
+    controls();
+  }
+  function send(action, data = {}) {
+    request = ++sequence;
+    testing = false;
+    controls();
+    result(action === "audioOptions" ? "Checking devices…" : "Applying settings…");
+    perform(action, { request, ...data });
+  }
+  function load() {
+    available = false;
+    deviceError = "";
+    section(false);
+    send("audioOptions");
+  }
+  function save(test) {
+    const values = Object.fromEntries(Object.entries(fields).map(([key, field]) => [key, field.value]));
+    send("audioSave", { ...values, test });
+  }
+  function mic(packet) {
+    $("audioStop").hidden = packet.mode === "off" && !packet.dictating;
+  }
+  for (const button of all("[data-audio]")) {
+    button.onclick = () => {
+      if (!ready) return;
+      menu(false);
+      mic(state);
+      dialog.showModal();
+      load();
+    };
+  }
+  $("audioStop").onclick = () => perform("microphone", { mode: "off" });
+  $("audioClose").onclick = () => dialog.close();
+  dialog.onclose = () => {
+    if (dialog.open) return;
+    request = null;
+    $("audioTerms").value = "";
+    for (const field of Object.values(fields)) field.value = "";
+    for (const key of ["input", "output", "voice", "recognizer"]) fields[key].replaceChildren();
+    acknowledgeVisible();
+  };
+  $("audioDevices").onclick = () => section(false);
+  $("audioConversation").onclick = () => section(true);
+  $("audioRetry").onclick = load;
+  $("audioAthena").onclick = () => (fields.wake.value = "Athena");
+  $("audioJarvis").onclick = () => (fields.wake.value = "Hey Jarvis");
+  $("audioSave").onclick = () => save(false);
+  $("audioTest").onclick = () => save(true);
+  $("audioApply").onclick = () =>
+    send("voiceSession", {
+      terms: $("audioTerms").value,
+      cue: $("audioCue").value,
+      preload: $("audioPreload").checked,
+    });
+
+  return (packet) => {
+    if (packet.event === "state") {
+      if (dialog.open) mic(packet);
+      if (testing && packet.speech && packet.speech !== state.speech) {
+        testing = false;
+        if (dialog.open) result(packet.speech, true);
+        else notice(packet.speech);
+      } else if (packet.busy || packet.mode !== "off") testing = false;
+    }
+    if (packet.event === "reset" || packet.event === "returned") {
+      testing = false;
+      dialog.close();
+    }
+    if (!dialog.open || packet.event !== "audio" || request !== packet.request) return;
+    request = null;
+    if (packet.session) {
+      $("audioTerms").value = packet.session.terms;
+      $("audioCue").value = packet.session.cue;
+      $("audioPreload").checked = packet.session.preload;
+      $("audioPreload").disabled = host.cloud;
+      $("audioWarmHelp").textContent = host.cloud
+        ? "Available with a local model only."
+        : "Prepare the local model after a spoken request. This can use an extra model request.";
+      deviceError = packet.error || "";
+      available = !!packet.choices;
+      if (available) {
+        const c = packet.choices;
+        const lists = {
+          input: c.input.options,
+          output: c.output.options,
+          voice: c.voices,
+          recognizer: c.recognizers,
+        };
+        for (const [key, names] of Object.entries(lists)) {
+          fields[key].replaceChildren(...names.map((name) => new Option(name, name)));
+        }
+        fields.input.value = c.input.selected;
+        fields.output.value = c.output.selected;
+        for (const key of ["voice", "recognizer", "channel", "pause", "wake"]) fields[key].value = c[key];
+      }
+    }
+    controls();
+    if (packet.wake) fields.wake.value = packet.wake;
+    if (packet.error) result(packet.error, true);
+    else if (packet.wake) {
+      testing = packet.test;
+      result("Saved · mic off." + (testing ? " Listen for a short spoken message." : ""));
+    } else result(packet.text || "");
+  };
+}

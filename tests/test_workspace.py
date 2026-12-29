@@ -186,6 +186,21 @@ def test_model_results_are_delivered_even_if_room_state_is_unchanged(room):
     assert events[-1] == ("models", {"message": "Updated"})
 
 
+def test_session_spellings_apply_atomically_and_clear_on_pause(room):
+    client, events = room
+    data = {"request": 1, "terms": " Io , Europa ", "cue": "Tone", "preload": True}
+    client.dispatch("voiceSession", data)
+    assert events[-1][0] == "audio" and events[-1][1]["request"] == 1
+    assert client.terms.get() == client.listener.engine.hotwords == "Io, Europa"
+    client.dispatch("voiceSession", {**data, "terms": "Bad\0term", "cue": "Off"})
+    assert "error" in events[-1][1] and client.waiting_cue.get() == "Tone"
+    assert client.terms.get() == client.listener.engine.hotwords == "Io, Europa"
+    client.pause()
+    assert not client.terms.get() and client.listener.engine.hotwords is None
+    client.listener.start.assert_called_once_with("off")
+    client.warmup.start.assert_not_called()
+
+
 def test_pause_revokes_previews_and_clears_drafts(room):
     client, events = room
     client.service.capture_memory("Why is the sky blue?", kind="interest")
