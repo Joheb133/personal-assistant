@@ -771,7 +771,17 @@ def test_lesson_templates_check_their_limits_without_reading_or_saving(
 def test_side_example_checks_the_quick_payload_and_current_playback(
     library, monkeypatch
 ):
-    ui, d, account = _desktop_with_limit(library, monkeypatch, True, 2048)
+    # Leave room for one recent word in the actual quick prompt, independent
+    # of the length of the assistant introduction.
+    example = next(spec.example for spec in CONTROLS if spec.name == "side")
+    kind, query = coordinator.command(example)
+    plan = coordinator.task_plan(kind, query, Conversation())
+    quick = PlanChat(Mock(), "fixture", "main", quick="quick").overview()
+    playback = coordinator.Coordinator(lambda _: None)
+    playback.recent = "tide"
+    prompt = coordinator.task_prompt(kind, plan, playback.context(None))
+    limit = len(quick.prepare_turn(prompt, (), None, plan))
+    ui, d, account = _desktop_with_limit(library, monkeypatch, True, limit)
     ui.chat.quick = "quick"
     account.selected_models.return_value = ("main", "quick")
     assert _options(d)["side"]["available"]
