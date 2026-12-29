@@ -3,6 +3,7 @@
 import re
 
 from .conversation import saved_preference
+from .guide import topic_for
 from .inventory import REVIEWABLE
 from .task_evidence import tomorrow_task
 
@@ -163,7 +164,9 @@ def isolated_control(text):
 
 
 def help_request(text):
-    phrase = control_phrase(text)
+    phrase = control_phrase(
+        re.sub(r"^(?:hey )?luna[, ]+", "", text.strip(), flags=re.IGNORECASE)
+    )
     if phrase in (
         "help",
         "what can you do",
@@ -182,8 +185,12 @@ def help_request(text):
         "show all capabilities",
         "what else can you do",
         "show me everything you can do",
+        "what tools do you have",
+        "what tools can you use",
     ):
         return "help", {"all": True}
+    if topic := topic_for(phrase):
+        return "help", {"all": True} if topic == "tools" else {"topic": topic}
 
 
 def memory_request(text):

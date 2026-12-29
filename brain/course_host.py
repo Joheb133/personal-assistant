@@ -16,7 +16,7 @@ from queue import Empty, Queue
 from threading import Event, Lock, Thread
 from uuid import uuid4
 
-from . import coordinator, detour, experiments, handoff, research
+from . import coordinator, detour, experiments, guide, handoff, research
 from .activity import Activity, seconds
 from .client_actions import new_dispatcher
 from .conversation import Conversation
@@ -941,7 +941,7 @@ class Host:
         if result.name == "read_aloud" and result.status == "done":
             self.read_aloud = self.actions.read_aloud
             self.send({"op": "read_aloud", "enabled": self.read_aloud})
-        return result.text
+        return guide.display(result, self, study=True)
 
     def lesson_plan(self, conversation, question, mode, image):
         nearby = (

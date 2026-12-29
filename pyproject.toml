@@ -26,5 +26,8 @@ browser-test = ["playwright>=1.51,<2"]
 [tool.setuptools]
 packages = ["brain"]
 
+[tool.setuptools.package-data]
+brain = ["guide.md"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

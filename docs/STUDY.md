@@ -18,6 +18,8 @@ Use the extension and [local host](#setup-and-removal) from the same checkout. I
 
 ## Talking while watching
 
+Ask “How do you work?” for the [built-in guide](LIVE.md#ask-luna-about-the-app). “What are your settings?” checks this invitation's model selection, voice and lesson mode. A guide answer uses no lesson excerpt, frame or model request. It stays out of saved questions and practice records.
+
 Ask “What can you do right now?” for examples in the selected mode. “List capabilities” includes the controls available here and a first step for anything missing. Both work locally without requesting a frame or passage. “Bookmark this part” saves a label even on an article heading without a section ID. **Jump** lists video positions and headings with a section ID. A closed microphone still lets you type.
 
 Answer a confirmation while its preview is visible. A new question, a separate task or a cancellation replaces that preview. If it has changed, ask again before confirming. A one-use frame choice ends with that submission, including a local answer, cancellation or error. Select a frame again if the next question needs one.

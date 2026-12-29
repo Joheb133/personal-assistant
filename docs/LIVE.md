@@ -14,6 +14,12 @@ On Windows, run `npm --prefix desktop ci` once from this checkout with Node.js 2
 
 Run `npm --prefix desktop test` after installation for the [Windows smoke test](../desktop/smoke.cjs). It uses a temporary profile, vault and database. It checks startup, local save and lesson preview, clearing, layout, and synthetic plan counters. It makes no provider request. For local screenshots run `node desktop/smoke.cjs --pictures`. The images stay in the ignored `.local` folder.
 
+## Ask Luna about the app
+
+In Discuss, type or say “How do you work?”, “How do I start a lesson?” or “How do you decide what to remember?” Try “Which model are you using?” to check the session selection. “What tools can you use?” checks availability again in the current client.
+
+For a direct lookup, try “Search your docs for lesson evidence”. Luna searches a [short guide bundled with the app](../brain/guide.md) and can add current settings or reported usage. These answers work without a model request. The guide covers selected topics. It can't inspect source code or confirm that a configured model is online. If a question goes to ordinary chat, try the explicit lookup with one topic.
+
 ## ChatGPT plan
 
 [Assistant Models.cmd](../Assistant%20Models.cmd) and the desktop **Advanced → Assistant Models** button open a shared Windows account picker. Choose **Continue with ChatGPT**, approve the plan grant in your default browser, choose a model, then **Test and use**. A short test consumes plan usage. Restart the client and start a fresh Study Along session. Both show the selected model. [Manage usage](https://chatgpt.com/settings/usage) lets you check limits and control access. See [OpenAI's sign-in guide](https://developers.openai.com/siwc/token-sharing-open-source) for eligibility and registration.

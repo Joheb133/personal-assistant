@@ -241,6 +241,35 @@ def test_launcher_can_open_with_or_without_electron_or_ollama(
     assert "--model" not in flags
 
 
+def test_room_guide_reads_current_settings_without_starting_discussion(room):
+    client, events = room
+
+    def ask(question):
+        events.clear()
+        client.dispatch("send", {"id": 42, "text": question, "mode": "Discuss"})
+        deadline = time.monotonic() + 4
+        while client.running_turn:
+            client.root.update()
+            time.sleep(0.01)
+            assert time.monotonic() < deadline, client.status.get()
+        return "".join(item["text"] for kind, item in events if kind == "answer")
+
+    assert "local guide" in ask("How do you work?")
+    assert "My lessons" in ask("How do I start a lesson?")
+    assert "fake" in ask("Which model are you using?")
+    assert "don't automatically" in ask("How do you decide what to remember?")
+    assert "Review speech is off" in ask("What are your settings?")
+    client.dispatch("review", {"on": True})
+    client.dispatch("notes", {"on": True})
+    text = ask("What are your settings?")
+    assert "Review speech is on" in text and "related notes is on" in text
+    assert "can't verify" in ask("Search your docs for teleportation")
+    assert not client.session.history
+    client.chat._stream.assert_not_called()
+    assert ask("How does human memory work?") == "An eclipse."
+    client.chat._stream.assert_called_once()
+
+
 def test_discussion_stream_uses_the_existing_session_and_can_be_cleared(room):
     client, events = room
     client.dispatch(

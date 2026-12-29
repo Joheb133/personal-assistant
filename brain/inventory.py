@@ -9,6 +9,7 @@ from collections.abc import Callable
 from typing import Literal
 
 from . import memory_snapshot
+from .guide import Topic
 from .handoff import return_study_answer
 from .memory import MemoryService
 from .operations import (
@@ -44,7 +45,9 @@ ACTIONS = (
         "this client",
         "show local help",
         "current session checks",
+        fields="topic",
         all=(bool, False),
+        topic=(Topic | None, None),
     ),
     action(
         "capture_memory",

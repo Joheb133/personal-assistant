@@ -874,6 +874,28 @@ def test_study_help_precedes_evidence_and_needs_no_provider(lesson, words):
     generate.assert_not_called()
 
 
+def test_study_guide_uses_panel_state_without_evidence_or_detour(lesson):
+    host, send, sent, generate = lesson
+    host.models = []
+    with (
+        patch.object(host.activity, "prompt", side_effect=AssertionError),
+        patch.object(host, "ensure_runtime", side_effect=AssertionError),
+    ):
+        for question, expected in [
+            ("How do I start a lesson?", "Follow along"),
+            ("How do you decide what to remember?", "Study Along keeps"),
+            ("Which model are you using?", "configured for local text"),
+            ("What are your settings?", "Lesson mode is teach"),
+            ("Search your docs for time travel", "can't verify"),
+        ]:
+            _panel_ask(send, sent, question, local=True, mode="teach")
+            assert sent[-1]["op"] == "answer" and sent[-1]["instant"]
+            assert sent[-1]["preference"] and expected in sent[-1]["text"]
+    assert not host.activity.state["questions"]
+    assert not host.activity.state.get("detour") and not host.last_user
+    generate.assert_not_called()
+
+
 def test_study_help_sizes_examples_in_selected_mode_without_starting_a_detour(
     monkeypatch, request
 ):
