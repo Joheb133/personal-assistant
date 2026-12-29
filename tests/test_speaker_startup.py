@@ -1,7 +1,7 @@
 """Exercise both speech workers with synthetic clips and no audio devices."""
 
 from queue import Queue
-from threading import Event
+from threading import Event, Thread
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -125,28 +125,58 @@ def test_delayed_failure_releases_both_queues_and_preserves_resume(room):
     assert speaker.reply.cursor == 3 and room.errors.empty()
 
 
-def test_failed_cancelled_startup_does_not_discard_new_owner(room):
+@pytest.mark.parametrize("failure", ["launch", "factory"])
+def test_failed_cancelled_startup_does_not_discard_new_owner(
+    room, monkeypatch, failure
+):
     speaker = room.speaker
     entered, release = Event(), Event()
 
-    def factory():
+    def fail():
         entered.set()
         release.wait(3)
-        raise OSError
+        raise RuntimeError
 
-    speaker.factory.side_effect = factory
+    if failure == "launch":
+        worker = Mock()
+        worker.start.side_effect = fail
+        monkeypatch.setattr("brain.voice.Thread", Mock(return_value=worker))
+    else:
+        speaker.factory.side_effect = fail
+    request = Thread(target=speaker.feed, args=("Cancelled.", True))
+    request.start()
     try:
-        speaker.feed("Cancelled.", True)
         assert entered.wait(2)
         speaker.cancel()
+        monkeypatch.setattr("brain.voice.Thread", Thread)
         speaker.factory.side_effect = None
         speaker.feed("Current.", True)
         assert "playback" in blocked(room)
     finally:
         release.set()
+        request.join(2)
+    assert not request.is_alive()
     assert_idle(room)
     speaker.output.assert_called_once_with("Current.", 24000, speaker.stop)
     assert not speaker.stop.is_set() and room.errors.empty()
+
+
+def test_render_launch_failure_skips_waiting_tone_and_preserves_reply(
+    room, monkeypatch
+):
+    speaker = room.speaker
+    with monkeypatch.context() as patch:
+        worker = Mock()
+        worker.start.side_effect = RuntimeError
+        patch.setattr("brain.voice.Thread", Mock(return_value=worker))
+        speaker.begin_reply("Topic", waiting_cue=True)
+        speaker.feed("Saved reply.", True)
+        worker.start.assert_called_once()
+    assert "Kokoro unavailable" in room.errors.get_nowait()
+    assert_idle(room)
+    speaker.replay("resume")
+    assert_idle(room)
+    speaker.output.assert_called_once_with("Saved reply.", 24000, speaker.stop)
 
 
 def test_waiting_tone_cannot_arrive_after_failure_cleanup(room, monkeypatch):

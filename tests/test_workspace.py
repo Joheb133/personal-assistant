@@ -610,6 +610,42 @@ def test_comparison_only_reaches_original_pipe(tmp_path, mode):
     assert stages == expected
 
 
+def test_render_launch_failure_keeps_room_responsive_and_allows_retry(
+    room, monkeypatch
+):
+    client, _ = room
+    speaker = client.speaker
+    model = Mock()
+    model.create.side_effect = lambda text, *a, **kw: (text, 24000)
+    speaker.factory = Mock(return_value=model)
+    failed = speaker.stop
+    with monkeypatch.context() as patch:
+        thread = Mock()
+        thread.return_value.start.side_effect = RuntimeError("private detail")
+        patch.setattr(voice, "Thread", thread)
+        client.inbox.put(("speak", {"on": True}))
+        client.inbox.put(("review", {"on": True}))
+        client.receive()
+    assert client.review.get() and client.inbox.empty()
+    assert client.voice_events.get_nowait() == (
+        failed,
+        "sound_error",
+        "Kokoro unavailable. Check local voice setup.",
+    )
+    assert failed.is_set() and not speaker.started and not speaker.playback_pending()
+    speaker.factory.assert_not_called()
+    client.inbox.put(("speak", {"on": True}))
+    client.receive()
+    speaker.feed("Fresh reply.", True)
+    for stage in (speaker.text, speaker.audio):
+        with stage.all_tasks_done:
+            assert stage.all_tasks_done.wait_for(
+                lambda q=stage: not q.unfinished_tasks, 2
+            )
+    assert failed.is_set() and not speaker.stop.is_set()
+    speaker.output.assert_called_once_with("Fresh reply.", 24000, speaker.stop)
+
+
 @pytest.mark.parametrize("gap", ["synthesis", "playback"])
 def test_calibration_refuses_in_flight_speech_and_leaves_playback_alone(
     room, monkeypatch, gap

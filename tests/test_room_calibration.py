@@ -108,6 +108,120 @@ def trial(tmp_path, monkeypatch):
         service.close()
 
 
+@pytest.fixture
+def lesson(trial):
+    # Start at a paced break with no queued audio. Drive the idle pass explicitly.
+    speaker = trial.room.speaker
+    speaker.begin_reply("Recursion", plan=SimpleNamespace(paced=True))
+    reply = speaker.reply = speaker.recording
+    reply.append("A function calls itself.")
+    reply.append("Each call solves a smaller problem.", paragraph=True)
+    reply.cursor = 1
+    speaker.recording = None
+    speaker.output = Mock()
+    model = Mock()
+    model.create.return_value = ("next clip", 24000)
+    speaker.factory = lambda: model
+    return speaker, model
+
+
+def assert_lesson_resumes(speaker):
+    reply = speaker.reply
+    assert reply.held and reply.cursor == 1
+    speaker.output.assert_not_called()
+    speaker.replay("resume")
+    for stage in (speaker.text, speaker.audio):
+        with stage.all_tasks_done:
+            assert stage.all_tasks_done.wait_for(
+                lambda q=stage: not q.unfinished_tasks, 2
+            )
+    speaker.output.assert_called_once_with("next clip", 24000, speaker.stop)
+    assert not reply.held and reply.cursor == 2
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_held_clip_refuses_comparison_until_synthesis_exits(trial, lesson, fail):
+    speaker, model = lesson
+    entered, finish = Event(), Event()
+
+    def prepare(*args, **kwargs):
+        entered.set()
+        assert finish.wait(3)
+        if fail:
+            raise RuntimeError
+        return "next clip", 24000
+
+    model.create.side_effect = prepare
+    worker = Thread(target=speaker._prepare_next, args=(model,))
+    worker.start()
+    try:
+        assert entered.wait(1)
+        trial.room.dispatch("calibrate", START)
+        assert trial.room.calibration.current is None
+        assert "playback" in trial.events[-1][1]["error"]
+        trial.sd.RawInputStream.assert_not_called()
+    finally:
+        finish.set()
+        worker.join(2)
+    assert not worker.is_alive()
+    trial.start(request=2)
+    trial.room.dispatch("calibrate", {"op": "cancel", "request": 2})
+    assert trial.results()[-1]["stage"] == "cancelled"
+    model.create.side_effect = None
+    assert_lesson_resumes(speaker)
+    assert model.create.call_count == (2 if fail else 1)
+
+
+@pytest.mark.parametrize("failure", ["capture", "launch"])
+def test_failed_comparison_releases_held_clip(trial, lesson, failure, monkeypatch):
+    speaker, model = lesson
+    if failure == "launch":
+        thread = Mock()
+        thread.return_value.start.side_effect = RuntimeError("secret")
+        monkeypatch.setattr(calibration, "Thread", thread)
+    else:
+        trial.stream.start.side_effect = RuntimeError("secret")
+    trial.room.dispatch("calibrate", START)
+    packets = trial.results()
+    assert any(p.get("error") for p in packets) and "secret" not in repr(packets)
+    speaker._prepare_next(model)
+    model.create.assert_called_once()
+    assert_lesson_resumes(speaker)
+
+
+@pytest.mark.parametrize("end", ["done", "cancelled"])
+def test_comparison_defers_held_clip_until_worker_exits(trial, lesson, end):
+    speaker, model = lesson
+    entered, finish = Event(), Event()
+
+    def recognize(_):
+        entered.set()
+        assert finish.wait(3)
+        return "Athena"
+
+    trial.parakeet.recognize.side_effect = recognize
+    callback = trial.start()
+    try:
+        speaker._prepare_next(model)
+        model.create.assert_not_called()
+        for _ in range(15):
+            callback(BLOCK, 320, None, None)
+        trial.room.dispatch("calibrate", {"op": "stop", "request": 1})
+        assert entered.wait(1)
+        if end == "cancelled":
+            trial.room.dispatch("calibrate", {"op": "cancel", "request": 1})
+        speaker._prepare_next(model)
+        model.create.assert_not_called()
+        assert speaker.reply.prepared is None
+    finally:
+        finish.set()
+    assert trial.results()[-1]["stage"] == end
+    speaker._prepare_next(model)
+    model.create.assert_called_once()
+    assert_lesson_resumes(speaker)
+    model.create.assert_called_once()
+
+
 def test_identical_audio_spelling_hints_and_no_submission(trial, tmp_path, capsys):
     t = trial
     before = set(tmp_path.rglob("*"))
