@@ -140,8 +140,72 @@ def spoken_text(piece):
     return " ".join(piece.lstrip(" #*").split())
 
 
-def _phrase(text, final, *, opening=False):
+_OPENING = re.compile(
+    # Plain prose only. Look past the comma for a consequence or addition.
+    # "But", "unless", "according to", "and only if" and "so long as" stay attached.
+    r"(?P<head>(?:the|a|an|this|these|it|we|you|they|each|both|your|our)"
+    r"(?: [a-z]+){2,11})[,;] +"
+    r"(?=(?P<tail>[a-z ]{14}))"
+    r"(?:(?:so|and) (?:the|a|an|we|you|it|they|this|each|both|your|our) "
+    r"|which (?:means|makes|lets|gives|keeps) )[a-z]",
+    re.IGNORECASE | re.ASCII,
+)
+
+
+def _opening_clause(text):
+    """Prefer a missed opportunity over speaking a list or dependent clause."""
+    match = _OPENING.match(text, endpos=100)
+    if not match:
+        return None
+    head = match["head"].lower()
+    n = match.end("head") + 1
+    # Leave enough speech for the next clip to render. Use the same
+    # lookahead even if the provider sends an entire paragraph in one go.
+    if n < 20 or re.search(r"\b(?:only|except|unless|not)", match["tail"].lower()):
+        return None
+    if re.search(
+        r"\b(?:if|when|unless|although|whether|because|while|where|who|which)\b", head
+    ):
+        return None
+    if re.search(
+        r" (?:a|an|the|of|to|for|in|on|at|with|than|that|and|or|not|is|are|can|will)$",
+        head,
+    ):
+        return None
+    if not re.search(
+        r" (?:is|are|was|were|has|have|can|will|takes?|means?|makes?|keeps?|"
+        r"saves?|stores?|uses?|needs?|gives?|moves?|contains?|travels?|pulls?) "
+        r"| (?:doubles|halves|changes|increases|decreases|rises|falls|grows|shrinks|stops|works)$",
+        head,
+    ):
+        return None
+    return n
+
+
+def _sentence_end(text, start, final):
+    stops = re.compile(r"[.!?](?:[\"’”)]*)(?=\s|$)|\n")
+    for match in stops.finditer(text, start, 171):
+        end = match.end()
+        if end > 170:
+            break
+        prefix = text[:end]
+        if re.search(r"(?i)\b(?:mr|mrs|ms|dr|prof|etc|vs|[a-z])\.$", prefix):
+            continue
+        if prefix.rfind("[") > prefix.rfind("]") or prefix.count("`") % 2:
+            continue
+        # A delta can stop inside a decimal, hostname or URL query.
+        if not final and end == len(text) and re.search(r"\d\.$|https?://\S+$", text):
+            break
+        return end
+    return None
+
+
+def _phrase(text, final, *, opening=False, following=False):
     """Split streamed answers and short asides at the same speech boundaries."""
+    if opening:
+        text = text.lstrip(" \t")
+    if opening and (n := _opening_clause(text)):
+        return spoken_text(text[:n]), text[n:].lstrip(" \t")
     # Keep a short lead-in and its explanation in the same synthesis call.
     # Otherwise "Yes. The Romans..." gets two unrelated intonations.
     prefix = (
@@ -153,13 +217,20 @@ def _phrase(text, final, *, opening=False):
         if opening
         else None
     )
-    match = re.compile(r"[.!?](?:[\"’”)]*)(?=\s|$)|\n").search(
-        text, prefix.end() if prefix else 0
-    )
-    if match and match.end() <= 170:
-        if not final and match.end() == len(text) and re.search(r"\d\.$", text):
-            return None  # The next token may be the fractional part of a number.
-        n = match.end()
+    end = _sentence_end(text, prefix.end() if prefix else 0, final)
+    # Don't wait up to 170 characters after a short opening. On a long
+    # continuation take one natural break, leaving later sentences alone.
+    if following and len(text) > 54 and (end is None or end > 54):
+        # Choose the first such break with room on both sides. Don't cut
+        # into markup or numbers, or change the choice on a large delta.
+        boundary = re.match(
+            r"[a-zA-Z ]{30,60}?(?= (?:at|in|on|with|from|for|and) )(?=[a-zA-Z ]{14})",
+            text,
+        )
+        if boundary:
+            end = boundary.end()
+    if end:
+        n = end
     elif len(text) > 170:
         n = text.rfind(" ", 60, 170)
         if n < 0:
@@ -460,10 +531,12 @@ class Speaker:
                 self.paragraph = True
                 self.pending = self.pending.lstrip()
                 continue
+            pieces = self.recording.pieces if self.recording else ()
             fragment = _phrase(
                 self.pending,
                 final,
-                opening=bool(self.recording and not self.recording.pieces),
+                opening=self.recording is not None and not pieces,
+                following=len(pieces) == 1 and pieces[0].endswith((",", ";")),
             )
             if fragment is None:
                 break
