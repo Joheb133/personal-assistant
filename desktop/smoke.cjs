@@ -245,6 +245,8 @@ async function smoke() {
       await get("#micName").waitFor({ state: "hidden" });
       assert.equal(await get("#micName").textContent(), "");
       assert.equal(await get("#micName").getAttribute("title"), "");
+      await click("#tools");
+      await require("./composer-smoke.cjs")(app, page, simulate, base);
       await assertHidden(app);
       assert.deepEqual(errors, []);
       console.log("Study room passed with a disposable local vault.");

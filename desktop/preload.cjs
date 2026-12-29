@@ -9,6 +9,7 @@ const commands = new Set([
   "interrupt",
   "microphone",
   "dictate",
+  "discardDictation",
   "audioOptions",
   "audioSave",
   "voiceSession",

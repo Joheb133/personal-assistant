@@ -121,7 +121,7 @@ The desktop and Study Along can each keep one main discussion, one side question
 
 Side questions can use recent discussion, the current question and progress through the last reply. The assistant distinguishes generated text from completed playback. It cannot know whether you heard a phrase. An aside uses no new frame, lesson passage or note search. The latest side exchange and a requested background result can inform a follow-up. Neither is filed as another course question. Study Along still records the original question and its completed answer.
 
-For an ordinary chat proposal, focus Athena and scroll to the prompt. Reply with **Send**, Enter or voice. A spoken decision, including a player choice, applies only to the prompt visible when you started speaking. If you switch away or cover the preview, return to it before speaking or typing a fresh decision. Earlier drafts cannot approve it. Clear any earlier dictation before dictating a confirmation.
+For an ordinary chat proposal, focus Athena and scroll to the prompt. Reply with **Send**, Enter or voice. A decision, including a player choice, applies only to the prompt visible when you started speaking or typing. If you switch away or cover the preview, return to it and give a fresh reply. Clear the old draft or select all and type a replacement. Editing punctuation or adding dictation keeps the original draft. In a sequence, **No** or **Skip** moves to the next proposal. **Cancel all** ends the sequence.
 
 For a Wikipedia search or window review, check the full preview and scroll to the end to enable approval. Losing focus, editing the topic or replacing the preview invalidates the earlier review. Check the current preview before giving a fresh decision.
 

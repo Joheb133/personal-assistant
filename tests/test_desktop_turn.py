@@ -365,6 +365,84 @@ def test_fresh_reply_after_refocus_can_delete_only_the_reviewed_note(stored_ui, 
     assert not ui.current_review() and not ui.chat.sent
 
 
+@pytest.mark.parametrize(
+    "words", ["No", "No, thank you.", "Skip this.", "Yes, please."]
+)
+def test_stale_typed_reply_cannot_advance_a_multi_action_review(ui, words):
+    first = legacy_preview(ui)
+    ui.acknowledge(ui.pending_display)
+    old = ui.review_version
+    ui.dispatch("toolsBlur", {})
+    ui.acknowledge(ui.pending_display)
+    packet = {"mode": "Discuss", "text": words, "reviewId": old}
+    with pytest.raises(ValueError, match="fresh reply"):
+        ui.dispatch("send", packet)
+    assert ui.actions.pending is first and ui.speaker.speed == 1
+    ui.dispatch("send", {**packet, "reviewId": ui.review_version})
+    wait(ui, lambda: ui.status.get() == "Ready")
+    assert ui.actions.pending and ui.actions.pending is not first
+    assert ui.speaker.speed == (0.9 if words.startswith("Yes") else 1)
+    assert not ui.chat.sent
+
+
+def test_replacing_a_mixed_draft_retires_only_the_displayed_dictation(
+    stored_ui, monkeypatch
+):
+    ui = stored_ui
+    ref = deletion_preview(ui)
+    old = ui.review_version
+    ui.dispatch("toolsBlur", {})
+    ui.acknowledge(ui.pending_display)
+    monkeypatch.setattr(ui.listener, "start", lambda mode: None)
+    ui.dispatch("dictate", {"text": "Yes"})
+    tag = ui.listener.stop = Event()
+    ui.listener.emit(tag, "onset", "")
+    ui.listener.emit(tag, "voice", "please")
+    ui.tick()
+    assert ui.dictated == "Yes please"
+    with pytest.raises(ValueError, match="fresh reply"):
+        ui.dispatch("send", {"mode": "Discuss", "text": ui.dictated, "reviewId": old})
+    assert ui.service.read_memory(ref)
+    version = next(data["id"] for event, data in ui.events if event == "dictated")
+    for stale in (version - 1, True, None):
+        ui.dispatch("discardDictation", {"id": stale})
+        assert ui.dictated and ui.dictated_origin and ui.dictated_review
+    ui.dispatch("discardDictation", {"id": version})
+    assert not ui.dictated and not ui.dictated_review and not ui.dictated_origin
+    ui.dispatch(
+        "send", {"mode": "Discuss", "text": "Yes", "reviewId": ui.review_version}
+    )
+    wait(ui, lambda: ui.running_turn is None)
+    with pytest.raises(KeyError):
+        ui.service.read_memory(ref)
+    assert not ui.chat.sent
+
+
+@pytest.mark.parametrize(
+    "words",
+    ["Cancel all.", "Stop listening.", "Privacy pause.", "No, explain the keel."],
+)
+def test_old_typed_receipt_does_not_block_stops_or_discussion(ui, words):
+    legacy_preview(ui)
+    ui.acknowledge(ui.pending_display)
+    old = ui.review_version
+    session = ui.session.id
+    ui.mode.current(2)
+    tag = ui.listener.stop = Event()
+    ui.dispatch("toolsBlur", {})
+    ui.acknowledge(ui.pending_display)
+    ui.dispatch("send", {"mode": "Discuss", "text": words, "reviewId": old})
+    wait(ui, lambda: ui.running_turn is None)
+    assert not ui.current_review() and ui.speaker.speed == 1
+    if words == "No, explain the keel.":
+        assert len(ui.chat.sent) == 1 and ui.chat.sent[0][0] == words
+    else:
+        assert not ui.chat.sent
+        if words != "Cancel all.":
+            assert tag.is_set() and ui.mode.current() == 0
+        assert (session != ui.session.id) == (words == "Privacy pause.")
+
+
 @pytest.mark.parametrize("route", ["reviewed", "dictated", "continued"])
 def test_speech_edit_cannot_recover_approval_after_refocus(
     stored_ui, monkeypatch, route

@@ -626,7 +626,7 @@ def test_one_shot_dictation_appends_without_submitting_and_pause_cancels(room):
     tag = client.listener.stop = Event()
     client.voice_event(tag, "onset", "")
     client.voice_event(tag, "voice", "with more words.")
-    assert events[-1] == ("dictated", {"text": "with more words."})
+    assert events[-1] == ("dictated", {"text": "with more words.", "id": 1})
     assert not client.dictating and client.editor.get() == "My draft with more words."
     assert not client.session.history
     client.dispatch("dictate", {"text": client.editor.get()})

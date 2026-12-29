@@ -82,6 +82,7 @@ class Workspace(Client):
     def __init__(self, *args):
         self.attached = False
         self.draft_version = 0
+        self.dictation_version = 0
         self.previous_state = None
         self.last_usage = -1
         self.model_settings = ModelSettings()
@@ -108,6 +109,9 @@ class Workspace(Client):
 
     def emit(self, event, **fields):
         if self.attached:
+            if event == "dictated":
+                self.dictation_version += 1
+                fields["id"] = self.dictation_version
             publish(event, **fields)
 
     def review_voice(self, text, origin, review, status):
@@ -278,7 +282,7 @@ class Workspace(Client):
         version = data.get("reviewId")
         if (
             mode == "Discuss"
-            and self.needs_approval(text)
+            and self.needs_review_receipt(text)
             and (type(version) is not int or version != self.acknowledged_version())
         ):
             raise ValueError("Check the current preview and enter a fresh reply.")
@@ -338,6 +342,23 @@ class Workspace(Client):
                 raise ValueError("Finish or discard the spoken draft first.")
             self.editor.set(_text(data))
             self.listen()
+        elif action == "discardDictation":
+            # Clearing the composer retires only the dictation it displayed.
+            # A delayed edit cannot detach newer speech from its onset.
+            if (
+                self.dictated
+                and not self.dictating
+                and type(data.get("id")) is int
+                and data["id"] == self.dictation_version
+            ):
+                self.dictated, self.dictated_review, self.dictated_origin = (
+                    "",
+                    None,
+                    None,
+                )
+                self.editor.set("")
+                if not self.recording_origin:
+                    self.context.voice_start = None
         elif action in AUDIO_COMMANDS:
             publish("audio", **audio_command(self, action, data))
         elif action == "wakePhrase":

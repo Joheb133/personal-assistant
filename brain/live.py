@@ -625,7 +625,7 @@ class Client:
         self.status.set("The review changed. Ask again for a new prompt.")
         return True
 
-    def needs_approval(self, text):
+    def needs_review_receipt(self, text):
         current = self.current_review()
         if current is None or control_phrase(text) in (
             *MIC_STOPS,
@@ -633,11 +633,13 @@ class Client:
             *BACKGROUND_STOPS,
         ):
             return False
+        # Dispatcher.prepare advances a sequence on both "no" and "skip".
+        # Only an outright cancellation can retire it without a receipt.
+        if reply := review_reply(text):
+            return reply != "cancel"
         if isinstance(current, PlayerChoice):
             return current.match(text) is not None
-        return review_reply(text) in ("approve", "skip") or text.casefold().strip(
-            ".!? "
-        ) in (*SCREEN_APPROVALS, *SEARCH_APPROVALS)
+        return text.casefold().strip(".!? ") in (*SCREEN_APPROVALS, *SEARCH_APPROVALS)
 
     def submit_heard(self):
         text = self.heard.get().strip()
@@ -1321,7 +1323,7 @@ class Client:
             and native is None
             and not self.native
             and (self.actions.pending or self.actions.players)
-            and self.needs_approval(text)
+            and self.needs_review_receipt(text)
             and self.acknowledged_version() is None
         ):
             self.status.set("Check the current preview and enter a fresh reply.")

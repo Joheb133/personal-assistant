@@ -18,6 +18,7 @@ let page = "home",
 let timer,
   pending,
   typedReview,
+  dictationId,
   sequence = 0,
   lastDraft,
   usage,
@@ -87,6 +88,7 @@ function reset() {
   category = "task";
   pending = null;
   typedReview = null;
+  dictationId = null;
   lastDraft = null;
   notice("");
   selectMode("Discuss");
@@ -200,6 +202,7 @@ function shuffle() {
       if (host && !host.model) $("kind").value = "task";
       selectMode(host && !host.model ? "Save" : "Discuss");
       const field = $("question");
+      typedReview = null;
       field.setRangeText(prompt, field.selectionStart, field.selectionEnd, "end");
       fit();
     };
@@ -644,7 +647,8 @@ window.room.onEvent((packet) => {
       break;
     case "dictated": {
       const field = $("question");
-      typedReview = state.reviewId;
+      if (!field.value.trim()) typedReview = state.reviewId;
+      dictationId = packet.id;
       field.value = [field.value.trim(), packet.text].filter(Boolean).join(" ");
       visit("home");
       field.focus();
@@ -655,6 +659,8 @@ window.room.onEvent((packet) => {
       if (pending && pending.id === packet.id) {
         if (pending.text === $("question").value && pending.mode === mode) {
           $("question").value = "";
+          typedReview = null;
+          dictationId = null;
           if (page === "home") selectMode("Discuss");
         }
         pending = null;
@@ -751,11 +757,32 @@ $("tools").onclick = () => {
 $("actions").onclick = () => menu($("actionList").hidden);
 $("new").onclick = newSession;
 $("send").onclick = submit;
-$("question").oninput = () => {
-  typedReview = state.reviewId;
+// Capture the receipt at the start of a reply. Only clearing the field or
+// explicitly replacing all its words starts another reply. Undo can restore
+// text from an older display, so it never supplies a fresh receipt.
+const question = $("question");
+let newReply = false;
+question.onbeforeinput = ({ inputType }) => {
+  const { value, selectionStart, selectionEnd } = question;
+  newReply =
+    !value.trim() ||
+    ((inputType === "insertText" || inputType === "insertFromPaste") &&
+      !value.slice(0, selectionStart).trim() &&
+      !value.slice(selectionEnd).trim());
+};
+question.oninput = ({ inputType }) => {
+  const empty = !question.value.trim();
+  const history = inputType === "historyUndo" || inputType === "historyRedo";
+  if (empty || history) typedReview = null;
+  else if (newReply) typedReview = state.reviewId;
+  if (dictationId && (empty || (newReply && !history))) {
+    perform("discardDictation", { id: dictationId });
+    dictationId = null;
+  }
+  newReply = false;
   fit();
 };
-$("question").onkeydown = (event) => {
+question.onkeydown = (event) => {
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
     event.preventDefault();
     submit();
