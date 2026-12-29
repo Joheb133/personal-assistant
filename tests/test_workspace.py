@@ -2,8 +2,12 @@
 
 import io
 import json
+import os
+import subprocess
+import sys
 import time
 from queue import Queue
+from threading import Event
 from unittest.mock import Mock
 
 import pytest
@@ -18,9 +22,7 @@ from brain.usage import Usage
 
 
 @pytest.fixture
-def room(tmp_path, desktop, monkeypatch, request):
-    import tkinter as tk
-
+def room(tmp_path, monkeypatch, request):
     monkeypatch.setenv("AI_TEACHER_EMBEDDINGS", "off")
     monkeypatch.setenv("AI_TEACHER_PRACTICE", "1")
     monkeypatch.setattr(voice, "ROOT", tmp_path)
@@ -32,12 +34,10 @@ def room(tmp_path, desktop, monkeypatch, request):
     monkeypatch.setattr(
         workspace, "publish", lambda event, **data: events.append((event, data))
     )
-    window = tk.Toplevel(desktop)
-    window.withdraw()
     service = MemoryService(tmp_path / "vault", tmp_path / "index.db", {})
     chat = LocalChat("fake")
     monkeypatch.setattr(chat, "_stream", Mock(return_value=iter(["An eclipse."])))
-    client = workspace.Workspace(window, service, chat, [])
+    client = workspace.Workspace(service, chat, [])
     client.preload.set(False)
     monkeypatch.setattr(client.speaker, "output", Mock())
     monkeypatch.setattr(client.warmup, "start", Mock())
@@ -56,6 +56,7 @@ def room(tmp_path, desktop, monkeypatch, request):
         b"[]\n",
         b'{"action":"pause"}\n',
         b'{"data":[]}\n',
+        b'{"action":[], "data":{}}\n',
         b'{"action":"pause","data":{}}',
         b"x" * 400001 + b"\n",
     ],
@@ -70,43 +71,20 @@ def test_bad_command_closes_the_channel(invalid):
 
 
 @pytest.mark.parametrize("room", ["Blue Moon"], indirect=True)
-def test_room_opens_with_saved_phrase_and_classic_can_change_it(room, monkeypatch):
-    import tkinter as tk
-    from tkinter import ttk
-
-    import sounddevice as sd
-
+def test_room_opens_with_saved_phrase_and_persists_edits(room):
     client, events = room
     assert events[1][1]["wakePhrase"] == "Blue Moon"
     assert client.mode.current() == 0
-    monkeypatch.setattr(sd, "query_hostapis", list)
-    monkeypatch.setattr(sd, "query_devices", list)
-    monkeypatch.setattr(sd, "check_input_settings", Mock())
-    monkeypatch.setattr(sd, "check_output_settings", Mock())
-    client.audio_settings()
-    dialog = next(
-        w
-        for w in client.root.winfo_children()
-        if isinstance(w, tk.Toplevel) and w.title() == "Audio settings"
-    )
-    controls = dialog.winfo_children()[0].winfo_children()
-    field = next(
-        w for w in controls if isinstance(w, ttk.Combobox) and w.get() == "Blue Moon"
-    )
-    field.set("Luna")
-    next(
-        w for w in controls if isinstance(w, ttk.Button) and w["text"] == "Save"
-    ).invoke()
-    assert voice.configured_wake() == client.listener.wake_phrase == "Luna"
-    assert (
-        client.mode.current() == 0 and client.mode["values"][3] == "Luna + follow-ups"
-    )
+    client.dispatch("wakePhrase", {"phrase": "Athena"})
+    client.push_state()
+    assert voice.configured_wake() == client.listener.wake_phrase == "Athena"
+    assert events[-1][1]["wakePhrase"] == "Athena" and client.mode.current() == 0
 
 
 def test_room_wake_setting_is_shared_only_outside_practice(room):
     client, events = room
     client.dispatch("wakePhrase", {"phrase": "Luna"})
-    assert "Luna" in client.mode["values"][1]
+    assert client.listener.wake_phrase == "Luna"
     assert voice.configured_wake() == "Hey Jarvis"
     client.practice = False
     client.mode.current(3)
@@ -125,7 +103,7 @@ def test_room_wake_setting_is_shared_only_outside_practice(room):
 def test_room_rejects_bad_commands_and_never_opens_the_microphone_on_load(room):
     client, events = room
     assert events[0][1]["practice"] and events[1][1]["mode"] == "off"
-    assert client.root.state() == "withdrawn"
+    client.listener.start.assert_not_called()
     for action, data in [
         ("microphone", {"mode": "always"}),
         ("review", {"on": "yes"}),
@@ -217,19 +195,57 @@ def test_only_the_current_rendered_prompt_can_enable_a_spoken_answer(room, monke
     assert client.displayed_review == (None, None, 0)
 
 
-def test_native_tools_return_to_same_session_without_hidden_capture(room, monkeypatch):
+def test_room_stays_attached_during_capture_and_reviews_then_clears_on_eof(room):
+    from brain.live_session import Window
+
     client, events = room
-    monkeypatch.setattr(client.root, "deiconify", Mock())
-    monkeypatch.setattr(client.root, "lift", Mock())
-    session = client.session
-    client.open_classic()
-    assert events[-1] == ("classic", {"visible": True})
-    client.dispatch("microphone", {"mode": "chat"})
-    client.listener.start.assert_not_called()
-    client.return_to_room()
-    assert events[-1] == ("classic", {"visible": False})
-    assert client.session is session and client.mic_mode == "off"
+    client.session.select(Window(7, 42, "fixture.exe", "Private title"))
+    client.session.store_frame(
+        client.session.window, client.session.clock(), b"private"
+    )
+    client.refresh_frames()
+    client.actions.pending = object()
+    client.display_review()
+    client.shortcuts.set(True)
+    client.inbox.put(("review", {"on": True}))
+    client.receive()
+    client.push_state()
+    assert events[-1][1]["review"] and events[-1][1]["displayKind"] == "answer"
+    assert client.attached and client.session.window and client.frame_ids
+    client.inbox.put(None)
+    client.serve()
+    assert client.closed and not client.attached
     assert not client.shortcuts.get() and not client.session.window
+    assert not client.frame_ids and not client.current_review()
+    assert client.capture_stopped.is_set() and client.speaker.closed.is_set()
+    client.dispatch("microphone", {"mode": "chat"})
+    assert all(call.args == ("off",) for call in client.listener.start.call_args_list)
+
+
+def test_failed_output_pipe_cancels_pending_work_and_closes(room, monkeypatch):
+    client, _ = room
+    client.running_turn = turn = client.session.begin()
+    monkeypatch.setattr(workspace, "publish", Mock(side_effect=BrokenPipeError))
+    client.serve()
+    assert turn.stopped.is_set() and client.closed and not client.attached
+    assert client.speaker.closed.is_set() and client.listener.stop.is_set()
+    client.close()
+
+
+def test_room_usage_link_is_fixed_and_requires_a_plan(room, monkeypatch):
+    from brain.plan_auth import USAGE
+
+    client, _ = room
+    open_url = Mock(return_value=True)
+    monkeypatch.setattr("webbrowser.open", open_url)
+    client.dispatch("usage", {})
+    open_url.assert_not_called()
+    client.plan_usage = Usage(20)
+    client.dispatch("usage", {"url": "https://unexpected.invalid"})
+    open_url.assert_called_once_with(USAGE)
+    open_url.return_value = False
+    with pytest.raises(ValueError, match="browser"):
+        client.dispatch("usage", {})
 
 
 def test_usage_publishes_changes_and_is_independent_of_pause(room):
@@ -257,20 +273,15 @@ def test_usage_publishes_changes_and_is_independent_of_pause(room):
 @pytest.mark.parametrize(
     "installed,cloud", [(True, True), (True, False), (False, True), (False, False)]
 )
-def test_launcher_can_open_with_or_without_electron_or_ollama(
+def test_launcher_requires_electron_even_without_ollama(
     tmp_path, monkeypatch, installed, cloud
 ):
-    import json
-    import sys
-
     from brain import desktop, plan_chat
 
     monkeypatch.setattr(desktop, "PORTABLE", tmp_path / "empty")
     monkeypatch.setattr(desktop, "WORKSPACE", tmp_path)
     monkeypatch.setattr(plan_chat, "selected", lambda: cloud)
-    monkeypatch.setattr(
-        sys, "argv", ["brain.desktop", "--workspace", "--exclude", "demo.exe"]
-    )
+    monkeypatch.setattr(sys, "argv", ["brain.desktop", "--exclude", "demo.exe"])
     monkeypatch.setenv("ELECTRON_RUN_AS_NODE", "1")
     monkeypatch.setenv("AI_TEACHER_LOCAL_MODEL", "unexpected")
     launch = Mock()
@@ -279,21 +290,24 @@ def test_launcher_can_open_with_or_without_electron_or_ollama(
     if installed:
         shell.parent.mkdir(parents=True)
         shell.touch()
+    else:
+        monkeypatch.setattr(plan_chat, "selected", pytest.fail)
+        monkeypatch.setattr(desktop.subprocess, "Popen", pytest.fail)
+        with pytest.raises(SystemExit, match="npm ci --prefix desktop"):
+            desktop.main()
+        launch.assert_not_called()
+        return
     desktop.main()
     env = launch.call_args.kwargs["env"]
     command = launch.call_args.args[0]
     assert env["AI_TEACHER_OUTLINES_ONLY"] == "1"
     assert "AI_TEACHER_LOCAL_MODEL" not in env
-    if installed:
-        assert command == [str(shell), str(tmp_path)]
-        assert (
-            "ELECTRON_RUN_AS_NODE" not in env
-            and env["AI_TEACHER_UI_PYTHON"] == sys.executable
-        )
-        flags = json.loads(env["AI_TEACHER_UI_ARGS"])
-    else:
-        assert command[:3] == [sys.executable, "-m", "brain.live"]
-        flags = command[3:]
+    assert command == [str(shell), str(tmp_path)]
+    assert (
+        "ELECTRON_RUN_AS_NODE" not in env
+        and env["AI_TEACHER_UI_PYTHON"] == sys.executable
+    )
+    flags = json.loads(env["AI_TEACHER_UI_ARGS"])
     assert "demo.exe" in flags and "KeePass.exe" in flags and "1Password.exe" in flags
     assert ("--plan" in flags) is cloud
     assert "--model" not in flags
@@ -309,7 +323,7 @@ def test_room_guide_reads_current_settings_without_starting_discussion(room):
         client.dispatch("send", {"id": 42, "text": question, "mode": "Discuss"})
         deadline = time.monotonic() + 4
         while client.running_turn:
-            client.root.update()
+            client.tick()
             time.sleep(0.01)
             assert time.monotonic() < deadline, client.status.get()
         return "".join(item["text"] for kind, item in events if kind == "answer")
@@ -345,7 +359,7 @@ def test_spoken_question_uses_model_selected_evidence_and_no_lesson_material(roo
     client.send(spoken=question)
     deadline = time.monotonic() + 4
     while client.running_turn:
-        client.root.update()
+        client.tick()
         time.sleep(0.01)
         assert time.monotonic() < deadline
     select, answer = client.chat._stream.call_args_list
@@ -374,7 +388,7 @@ def test_discussion_stream_uses_the_existing_session_and_can_be_cleared(room):
     assert events[-1][1]["busy"]
     deadline = time.monotonic() + 4
     while client.running_turn:
-        client.root.update()
+        client.tick()
         time.sleep(0.01)
         assert time.monotonic() < deadline, client.status.get()
     client.push_state()
@@ -388,3 +402,161 @@ def test_discussion_stream_uses_the_existing_session_and_can_be_cleared(room):
     assert len(client.session.history) == 2
     client.pause()
     assert not client.session.history
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop")
+def test_host_process_runs_without_gui_and_exits_on_eof(tmp_path):
+    env = dict(
+        os.environ,
+        AI_TEACHER_VAULT_PATH=str(tmp_path / "vault"),
+        AI_TEACHER_DB_PATH=str(tmp_path / "test.db"),
+        AI_TEACHER_PRACTICE="1",
+        AI_TEACHER_LOCAL_ONLY="1",
+        AI_TEACHER_EMBEDDINGS="off",
+        AI_TEACHER_LEGACY_VAULTS="{}",
+    )
+    # Block the GUI toolkit even on Python distributions where it is installed.
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; sys.modules['tkinter']=None; from brain.live import main; main()",
+            "--workspace",
+        ],
+        input=b'{"action":"pause","data":{}}\n',
+        env=env,
+        capture_output=True,
+        timeout=10,
+        check=True,
+    )
+    packets = [json.loads(line) for line in result.stdout.splitlines()]
+    assert packets[0]["event"] == "ready" and packets[0]["practice"]
+    assert packets[1]["mode"] == "off"
+    assert any(p["event"] == "reset" for p in packets)
+    assert not result.stderr
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop")
+def test_startup_error_still_stops_the_worker(tmp_path, monkeypatch):
+    from brain import desktop, plan_chat
+
+    monkeypatch.setattr(desktop, "electron_path", lambda: "electron.exe")
+    monkeypatch.setattr(desktop, "PORTABLE", tmp_path)
+    monkeypatch.setattr(plan_chat, "selected", lambda: None)
+    worker = Mock()
+    monkeypatch.setattr(desktop.subprocess, "Popen", Mock(return_value=worker))
+    monkeypatch.setattr(
+        desktop.subprocess, "run", Mock(side_effect=OSError("cannot start"))
+    )
+    monkeypatch.setattr(sys, "argv", ["brain.desktop", "--worker", "--workspace"])
+    with pytest.raises(SystemExit, match="npm ci --prefix desktop"):
+        desktop.main()
+    worker.stdin.close.assert_called_once()
+    worker.wait.assert_called_once_with(timeout=70)
+
+
+def test_one_shot_dictation_appends_without_submitting_and_pause_cancels(room):
+    client, events = room
+    client.dispatch("dictate", {"text": "My draft"})
+    client.push_state()
+    assert events[-1][1]["dictating"]
+    client.listener.start.assert_called_with("once")
+    with pytest.raises(ValueError):
+        client.dispatch("send", {"mode": "Discuss", "text": "Still recording"})
+    tag = client.listener.stop = Event()
+    client.voice_event(tag, "onset", "")
+    client.voice_event(tag, "voice", "with more words.")
+    assert events[-1] == ("dictated", {"text": "with more words."})
+    assert not client.dictating and client.editor.get() == "My draft with more words."
+    assert not client.session.history
+    client.dispatch("dictate", {"text": client.editor.get()})
+    client.listener.start.side_effect = lambda _: client.listener.cancel()
+    client.pause()
+    client.voice_event(tag, "voice", "Late transcript")
+    assert not client.editor.get() and not client.dictating
+    client.chat._stream.assert_not_called()
+
+
+def test_stream_and_draft_recovery_are_independent_of_other_statuses(room):
+    client, events = room
+    client.editor.set("A separate draft")
+    client.start_message("A question")
+    client.write("One ")
+    client.write("reply.")
+    assert events[-3:] == [
+        ("question", {"text": "A question"}),
+        ("answer", {"text": "One ", "clear": False}),
+        ("answer", {"text": "reply.", "clear": False}),
+    ]
+    client.start_message("Another question")
+    client.write("A long answer. " * 150)
+    client.cancel_request()
+    assert client.status.get() == "Interrupted"
+    origin = _SpeechOrigin(time.monotonic(), client.speech_source(), True)
+    client.review_voice("Review me", origin, None, "Check it")
+    client.messages.put((client.session.turn, "Discuss", ValueError("Offline")))
+    client.tick()
+    client.push_state()
+    assert (
+        events[-1][1]["status"] == "Offline" and events[-1][1]["draft"] == "Review me"
+    )
+    client.discard_review()
+    client.context.pending = object()
+    client.send(spoken="cancel")
+    assert client.context.pending is None
+    assert client.status.get() == "Review cancelled."
+    assert client.editor.get() == "A separate draft"
+    client.mic_label.set("Mic on · follow-ups (30s)")
+    client.playback_status.set("Replay paused · say go on to continue")
+    client.work_status.set("Background task in progress")
+    client.task("side", "Can you hear me?")
+    client.push_state()
+    state = events[-1][1]
+    assert "Yes, I'm here." in state["side"]
+    assert "follow-ups" in state["mic"]
+    assert "Replay paused" in state["speech"] and "Background task" in state["work"]
+    client.pause()
+    assert events[-1][0] == "reset" and not client.editor.get()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop")
+def test_live_cli_opens_electron_instead_of_starting_a_hidden_session(monkeypatch):
+    from brain import desktop, live
+
+    launch = Mock()
+    monkeypatch.setattr(desktop, "launch_room", launch)
+    flags = ["--model", "example", "--exclude", "demo.exe"]
+    monkeypatch.setattr(sys, "argv", ["brain.live", *flags])
+    live.main()
+    assert launch.call_args.args[0] == flags
+
+
+def test_model_check_remains_available_without_electron(tmp_path, monkeypatch, capsys):
+    from contextlib import nullcontext
+
+    from brain import desktop
+
+    monkeypatch.setattr(desktop, "WORKSPACE", tmp_path)
+    monkeypatch.setattr(
+        desktop, "local_runtime", lambda: nullcontext((1234, ["example"]))
+    )
+    monkeypatch.setattr(sys, "argv", ["brain.desktop", "--check"])
+    desktop.main()
+    assert json.loads(capsys.readouterr().out) == ["example"]
+
+
+def test_manual_save_kind_does_not_expand_lesson_subjects(room):
+    client, _ = room
+    client.dispatch(
+        "send", {"mode": "Save", "text": "A small puzzle", "kind": "project"}
+    )
+    deadline = time.monotonic() + 4
+    while client.running_turn:
+        client.tick()
+        assert time.monotonic() < deadline
+        time.sleep(0.005)
+    item = client.service.read_memory(client.reply.removeprefix("Saved "))
+    assert item["kind"] == "project"
+    with pytest.raises(ValueError):
+        client.dispatch("library", {"kind": "project", "query": ""})
+    client.chat._stream.assert_not_called()

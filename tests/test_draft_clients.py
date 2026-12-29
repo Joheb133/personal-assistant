@@ -34,16 +34,13 @@ def library(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def ui(library, desktop, monkeypatch):
-    import tkinter as tk
+def ui(library, monkeypatch):
 
-    window = tk.Toplevel(desktop)
-    window.withdraw()
     chat = LocalChat("fake")
     monkeypatch.setattr(
         chat, "_stream", Mock(return_value=iter(["The image changes."]))
     )
-    client = Client(window, library, chat, [])
+    client = Client(library, chat, [])
     client.preload.set(False)
     monkeypatch.setattr(client.speaker, "output", Mock())
     monkeypatch.setattr(client.speaker, "aside", Mock())
@@ -94,7 +91,7 @@ def wait(ui, check):
     deadline = time.monotonic() + 4
     while not check():
         assert time.monotonic() < deadline, ui.status.get()
-        ui.root.update()
+        ui.tick()
         time.sleep(0.005)
 
 
@@ -131,7 +128,7 @@ def test_desktop_long_speech_reaches_the_provider_and_review_once(ui, route):
     ui.mode.current(0 if route == "dictate" else 2)
     ui.review.set(route == "review")
     if route != "dictate":
-        ui.editor.insert("end", "Separate typed draft")
+        ui.editor.set("Separate typed draft")
     started, events = capture(
         ui, [(OPENING, 3000, 0), (ENDING, 66, 100)], once=route == "dictate"
     )
@@ -141,7 +138,7 @@ def test_desktop_long_speech_reaches_the_provider_and_review_once(ui, route):
         ui.chat._stream.assert_not_called()
         ui.submit_heard()
     elif route == "dictate":
-        assert ui.editor.get("1.0", "end").strip() == QUESTION
+        assert ui.editor.get().strip() == QUESTION
         ui.chat._stream.assert_not_called()
         ui.submit_text()
     wait(ui, lambda: ui.status.get() == "Ready")
@@ -150,7 +147,7 @@ def test_desktop_long_speech_reaches_the_provider_and_review_once(ui, route):
     assert ui.chat._stream.call_args.args[0] == QUESTION
     assert ui.actions.pending[2]["body"] == "Compare the two hand presses."
     if route != "dictate":
-        assert ui.editor.get("1.0", "end").strip() == "Separate typed draft"
+        assert ui.editor.get().strip() == "Separate typed draft"
 
 
 def test_desktop_hold_never_writes_or_spends_and_resuming_stops_the_cue(ui):
@@ -207,8 +204,7 @@ def test_desktop_parked_draft_is_local_and_never_renews_a_grant(ui, action):
     elif action == "source":
         ui.session.select(Window(7, 4, "fixture.exe", "Changed"))
     else:
-        ui.heard.delete(0, "end")
-        ui.heard.insert(0, "Yes.")
+        ui.heard.set("Yes.")
         ui.actions.pending = (time.monotonic() + 60, "speech_speed", {"speed": 0.9}, ())
     ui.submit_heard()
     assert not ui.heard.get() and ui.speaker.speed == 1
@@ -343,7 +339,7 @@ def test_a_displayed_approval_can_expire_during_hold(target, ui, study, monkeypa
     pending = client.actions.pending
     if target == "desktop":
         ui.display_review()
-        ui.root.update_idletasks()
+        ui.acknowledge(ui.pending_display)
     else:
         send("sample", epoch=0, seq=2, at=27, rate=1.5, playing=False)
         host.review_id = "preview"

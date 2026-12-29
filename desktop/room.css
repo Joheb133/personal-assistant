@@ -269,6 +269,7 @@ details p {
 .stats,
 .guide,
 .info,
+#taskPreview,
 #material {
   margin: 14px 0 25px;
   background: var(--card);
@@ -456,6 +457,7 @@ dialog::backdrop {
 dialog h3 {
   font-size: 18px;
 }
+#taskPreview,
 #material {
   max-height: 40vh;
   overflow: auto;

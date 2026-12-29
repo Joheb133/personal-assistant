@@ -32,7 +32,7 @@ async function smoke() {
     });
     const errors = [];
     app.process().stderr.on("data", (data) => {
-      if (/Traceback|Exception in Tkinter/.test(data)) errors.push(String(data));
+      if (/Traceback|Fatal Python error/.test(data)) errors.push(String(data));
     });
     const page = await app.firstWindow({ timeout: 12000 });
     page.setDefaultTimeout(7500);
@@ -178,6 +178,42 @@ async function smoke() {
         ),
       );
       await capture("small");
+      // Exercise read-only renderer paths without activating a microphone or a write.
+      await get("#question").fill("Typed");
+      await simulate({ event: "dictated", text: "and dictated" });
+      await page.waitForFunction(() => document.getElementById("question").value === "Typed and dictated");
+      await simulate({ event: "question", text: "Show the local answer" });
+      await simulate({ event: "answer", text: "Local trial only", native: true });
+      await wait(".nativeReply");
+      await simulate({ event: "retireNative" });
+      await get(".nativeReply").waitFor({ state: "detached" });
+      const base = { event: "state", status: "Ready", mode: "off", mic: "Microphone off", level: 0 };
+      await simulate({
+        ...base,
+        display: 101,
+        displayKind: "native",
+        taskReview: { id: 101, text: "Review <b>this</b> task" },
+      });
+      await wait("#taskReview[open]");
+      assert.equal(await get("#taskPreview b").count(), 0);
+      assert.equal(await get('#taskReview [data-decision="yes"]').isDisabled(), true);
+      await simulate({
+        ...base,
+        reconciliation: "Earlier turns · one unconfirmed",
+        side: "An independent reply",
+        work: "Background task in progress",
+        draft: "Review this speech",
+        draftId: 40,
+      });
+      await get("#taskReview").waitFor({ state: "hidden" });
+      assert.equal(await get("#taskPreview").textContent(), "");
+      for (const selector of ["#reconciliation", "#work", "#side", "#draft", "#submitDraft"]) {
+        await wait(selector);
+        const box = await get(selector).boundingBox();
+        assert(box.x >= 0 && box.y >= 0 && box.x + box.width <= 890 && box.y + box.height <= 640, selector);
+      }
+      await simulate(base);
+      await simulate({ event: "reset" });
       await click("#tools");
       await wait("#session");
       assert.deepEqual(errors, []);

@@ -179,20 +179,13 @@ def show_result(ui, completed):
         and result.status == "done"
     ):
         ui.offer_id = state.offer
-        if state.offer:
-            ui.feedback_bar.grid()
-        else:
-            ui.feedback_bar.grid_remove()
         ui.weekly_id = state.weekly
         if state.weekly:
             card = result.data.get("weekly") or {}
             ui.weekly_title.set("Revisit · " + card.get("title", "")[:40])
-            ui.weekly_bar.grid()
-        else:
-            ui.weekly_bar.grid_remove()
     if result.name == "capture_memory" and result.status == "done" and completed.manual:
-        if ui.editor.get("1.0", "end").strip() == ui.action_text:
-            ui.editor.delete("1.0", "end")
+        if ui.editor.get().strip() == ui.action_text:
+            ui.editor.set("")
             ui.draft = None
         return "Saved " + result.data["ref"]
     return display_help(result, ui)

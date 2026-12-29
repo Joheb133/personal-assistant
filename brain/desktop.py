@@ -61,7 +61,7 @@ def local_runtime(*, sandbox=None, deadline=None):
     executable = PORTABLE / "ollama.exe"
     if not executable.is_file():
         raise FileNotFoundError(
-            "Portable Ollama not installed. Use python -m brain.live for memory and speech."
+            "Portable Ollama not installed. Start Assistant can still use local tools."
         )
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -118,12 +118,36 @@ def local_runtime(*, sandbox=None, deadline=None):
                 server.terminate()
 
 
+def electron_path():
+    shell = WORKSPACE / "node_modules" / "electron" / "dist" / "electron.exe"
+    if not shell.is_file():
+        raise SystemExit(
+            "Athena needs Electron. Install Node.js, run npm ci --prefix desktop "
+            "from the project folder, then reopen Start Assistant."
+        )
+    return shell
+
+
+def launch_room(flags, env):
+    shell = electron_path()
+    env["AI_TEACHER_UI_ARGS"] = json.dumps(flags)
+    env["AI_TEACHER_UI_PYTHON"] = sys.executable
+    env.pop("ELECTRON_RUN_AS_NODE", None)
+    try:
+        subprocess.run([str(shell), str(WORKSPACE)], env=env, check=True)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise SystemExit(
+            "Athena could not start Electron. Run npm ci --prefix desktop from "
+            "the project folder and retry. " + str(exc)
+        ) from exc
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--workspace",
         action="store_true",
-        help="Use the local Electron study room when installed",
+        help=argparse.SUPPRESS,
     )
     parser.add_argument("--model", help="Choose an installed local model")
     parser.add_argument(
@@ -140,12 +164,13 @@ def main():
         "--exclude", action="append", default=["KeePass.exe", "1Password.exe"]
     )
     args = parser.parse_args()
+    if not args.check:
+        electron_path()
     from .plan_chat import selected
 
     flags = [arg for app in args.exclude for arg in ("--exclude", app)]
     env = os.environ.copy()
-    child = None
-    with ExitStack() as resources:
+    with ExitStack() as cleanup, ExitStack() as resources:
         if not (args.model or args.check) and selected():
             flags.append("--plan")
             env.pop("AI_TEACHER_LOCAL_MODEL", None)
@@ -189,22 +214,11 @@ def main():
                 env=env,
                 creationflags=subprocess.CREATE_NO_WINDOW,
             )
-        try:
-            shell = WORKSPACE / "node_modules" / "electron" / "dist" / "electron.exe"
-            command = [sys.executable, "-m", "brain.live", *flags]
-            if args.workspace and shell.is_file():
-                env["AI_TEACHER_UI_ARGS"] = json.dumps(flags)
-                env["AI_TEACHER_UI_PYTHON"] = sys.executable
-                env.pop("ELECTRON_RUN_AS_NODE", None)
-                command = [str(shell), str(WORKSPACE)]
-            subprocess.run(command, env=env, check=True)
-        finally:
-            if child is not None:
-                child.stdin.close()
-                # The worker exits between jobs. Closing the local runtime
-                # also unblocks any model call still in progress.
-    if child is not None:
-        child.wait(timeout=70)
+            # Signal EOF first. Closing the model server unblocks outstanding
+            # requests before we wait for the worker, even on a launch failure.
+            cleanup.callback(child.wait, timeout=70)
+            resources.callback(child.stdin.close)
+        launch_room(flags, env)
 
 
 if __name__ == "__main__":

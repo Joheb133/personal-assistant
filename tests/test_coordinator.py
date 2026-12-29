@@ -429,15 +429,12 @@ def test_host_keeps_primary_saves_only_main_and_discards_work_on_seek(tmp_path):
         service.close()
 
 
-def test_desktop_side_question_and_primary_playback(desktop):
-    tk = pytest.importorskip("tkinter")
+def test_desktop_side_question_and_primary_playback():
     from brain.live import Client
     from brain.voice import Speaker
 
-    root = tk.Toplevel(desktop)
-    root.withdraw()
     chat = ControlledChat()
-    ui = Client(root, None, chat, [])
+    ui = Client(None, chat, [])
     played = Queue()
     synth = Mock()
     synth.create.side_effect = lambda text, *args, **kw: (text, 24000)
@@ -451,7 +448,7 @@ def test_desktop_side_question_and_primary_playback(desktop):
     def pump(until):
         deadline = monotonic() + 3
         while not until():
-            root.update()
+            ui.tick()
             sleep(0.005)
             assert monotonic() < deadline, ui.status.get()
 
@@ -486,9 +483,7 @@ def test_desktop_side_question_and_primary_playback(desktop):
         ui.close()
 
 
-def test_reviewed_lookup_and_new_topics_while_thinking(monkeypatch, desktop):
-    tk = pytest.importorskip("tkinter")
-    from tkinter import ttk
+def test_reviewed_lookup_and_new_topics_while_thinking(monkeypatch):
 
     from brain.live import Client
 
@@ -499,24 +494,18 @@ def test_reviewed_lookup_and_new_topics_while_thinking(monkeypatch, desktop):
         ]
     )
     monkeypatch.setattr(research, "collect", collect)
-    root = tk.Toplevel(desktop)
-    root.withdraw()
     chat = ControlledChat()
-    ui = Client(root, None, chat, [])
+    ui = Client(None, chat, [])
     try:
         ui.send("Discuss", spoken="Research something private in the background.")
         collect.assert_not_called()
-        frame = ui.lookup_window.winfo_children()[0]
-        controls = frame.winfo_children()
-        entry = next(c for c in controls if isinstance(c, ttk.Entry))
-        assert entry.get() == "something private"
-        entry.delete(0, "end")
-        entry.insert(0, "Topic")
-        next(
-            c
-            for c in controls
-            if isinstance(c, ttk.Button) and c.cget("text") == "Search Wikipedia"
-        ).invoke()
+        assert ui.lookup_window == "something private"
+        previous = ui.pending_display
+        ui.edit_lookup("Topic")
+        ui.acknowledge(previous)
+        assert not ui.displayed_review[2]
+        ui.acknowledge(ui.pending_display)
+        ui.submit_lookup()
         assert chat.open.wait(2)
         job = ui.coordinator.work
         collect.assert_called_once_with("Topic", job.stop)
@@ -527,11 +516,40 @@ def test_reviewed_lookup_and_new_topics_while_thinking(monkeypatch, desktop):
         result = ui.results.get(timeout=2)
         ui.task_result(result)
         ui.show_work()
-        box = ui.work_window.winfo_children()[0]
-        assert box.tag_ranges("article0")
+        assert ui.work_window is job
+        assert job.sources == tuple(collect.return_value)
+        assert job.sources[0].url in job.display()
         ui.pause()
         ui.task_result(result)
         assert not ui.coordinator.work and ui.work_status.get() == ""
     finally:
         chat.release.set()
+        ui.close()
+
+
+@pytest.mark.parametrize(
+    "stale", ["not shown", "edited", "expired", "provider", "offline"]
+)
+def test_lookup_requires_current_rendered_topic(monkeypatch, stale):
+    from brain.live import Client
+
+    monkeypatch.setattr(research, "available", lambda: True)
+    ui = Client(None, ControlledChat(), [])
+    try:
+        ui.review_lookup("Topic")
+        if stale != "not shown":
+            ui.acknowledge(ui.pending_display)
+        if stale == "edited":
+            ui.edit_lookup("Something private")
+        elif stale == "expired":
+            ui.lookup_expires -= 61
+        elif stale == "provider":
+            ui.chat = ControlledChat()
+        elif stale == "offline":
+            monkeypatch.setattr(research, "available", lambda: False)
+        monkeypatch.setattr(ui, "task", pytest.fail)
+        ui.submit_lookup()
+        assert ui.lookup_window is None and not ui.current_review()
+        assert "Nothing sent" in ui.status.get()
+    finally:
         ui.close()

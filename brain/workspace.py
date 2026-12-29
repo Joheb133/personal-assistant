@@ -1,4 +1,4 @@
-"""Local study room view for the Windows client. Only the Tk thread owns the session."""
+"""Private Electron IPC. Only the controller thread owns the desktop session."""
 
 import json
 import os
@@ -10,13 +10,28 @@ from queue import Empty, Queue
 from threading import Thread
 from uuid import uuid4
 
-from .capabilities import PlayerChoice
 from .lesson import SUBJECTS, Lesson
 from .live import Client
 from .spoken_draft import QUESTION_CHARS, RECOVERY_CHARS
 from .voice import save_wake, wake_name
 
 MODES = ("off", "wake", "chat", "conversation")
+SAVE_KINDS = (
+    "note",
+    "idea",
+    "project",
+    "interest",
+    "resource",
+    "problem",
+    "quote",
+    "media",
+    "discussion",
+    "question",
+    "goal",
+    "task",
+    "decision",
+    "preference",
+)
 
 
 def read_commands(stream, inbox):
@@ -26,9 +41,13 @@ def read_commands(stream, inbox):
             if len(line) > 400_000 or not line.endswith(b"\n"):
                 return
             packet = json.loads(line)
-            if not isinstance(packet, dict) or not isinstance(packet.get("data"), dict):
+            if (
+                not isinstance(packet, dict)
+                or not isinstance(packet.get("action"), str)
+                or not isinstance(packet.get("data"), dict)
+            ):
                 return
-            inbox.put((packet.get("action"), packet["data"]))
+            inbox.put((packet["action"], packet["data"]))
     except (OSError, ValueError):
         pass
     finally:
@@ -55,23 +74,16 @@ def _flag(data, key="on"):
 
 
 class Workspace(Client):
-    """Reuse the desktop controller, including its live voice and approval lifecycle.
-
-    Its native window stays withdrawn until a learner opens a specialist tool.
-    There is one session, one microphone owner and one set of provider counters.
-    """
+    """One session, microphone owner and set of provider counters per room."""
 
     def __init__(self, *args):
         self.attached = False
-        self.classic = False
-        self.pending_display = None
-        self.review_version = self.draft_version = 0
+        self.draft_version = 0
         self.previous_state = None
         self.last_usage = -1
         self.subjects = {}
         self.preview = None
         super().__init__(*args)
-        self.root.protocol("WM_DELETE_WINDOW", self.return_to_room)
         self.inbox = Queue(maxsize=64)
         self.attached = True
         chat = self.text_chat or self.chat
@@ -89,82 +101,54 @@ class Workspace(Client):
         # Avoid holding a buffered stdin lock during interpreter shutdown.
         reader = os.fdopen(os.dup(sys.stdin.fileno()), "rb")
         Thread(target=read_commands, args=(reader, self.inbox), daemon=True).start()
-        self.root.after(20, self.receive)
 
-    def start_message(self, text):
-        super().start_message(text)
+    def emit(self, event, **fields):
         if self.attached:
-            publish("question", text=text)
-
-    def write(self, text, clear=False):
-        super().write(text, clear)
-        if self.attached:
-            publish("answer", text=text, clear=clear)
+            publish(event, **fields)
 
     def review_voice(self, text, origin, review, status):
         super().review_voice(text, origin, review, status)
         self.draft_version += 1
 
-    def display_review(self):
-        if (
-            not self.classic
-            and self.attached
-            and (self.context.dialog or self.lookup_window or self.native_dialog)
-        ):
-            self.open_classic()
-        if self.classic:
-            return super().display_review()
-        review = self.current_review()
-        if review is self.displayed_review[1]:
-            return
-        self.clear_displayed_review()
-        if review is None:
-            return
-        token = review if isinstance(review, PlayerChoice) else object()
-        self.review_version += 1
-        self.displayed_review = (token, review, None)
-        self.pending_display = self.review_version
-
-    def clear_displayed_review(self):
-        self.pending_display = None
-        super().clear_displayed_review()
-
-    def acknowledge(self, version):
-        token, review, when = self.displayed_review
-        if (
-            type(version) is int
-            and version == self.pending_display
-            and when is None
-            and review is not None
-            and review is self.current_review()
-        ):
-            self.displayed_review = (token, review, time.monotonic())
-            self.pending_display = None
-
     def pause(self):
         self.forget_preview()
+        self.previous_state = None
         super().pause()
         if self.attached:
             publish("reset")
 
     def close(self):
         self.attached = False
+        self.previous_state = None
         super().close()
 
     def push_state(self):
-        if self.classic:
-            return
+        review = self.native_dialog
+        task = None
+        if review:
+            p = review.preview
+            task = {
+                "id": self.review_version,
+                "text": (
+                    f"Save one task to {p.object_id} · revision {p.revision}\n"
+                    f"Share status with {p.recipient}\nDue {p.due}\n\n"
+                    f"Title\n{p.title!r}\n\nTask\n{p.body!r}"
+                ),
+            }
+
         draft = self.heard.get() if self.heard_origin else ""
         status = self.status.get()
         state = {
             "status": status,
-            "busy": self.running_turn is not None
-            and self.running_turn is self.session.turn,
-            "dictating": self.append_draft is not None,
+            "busy": (
+                self.running_turn is not None and self.running_turn is self.session.turn
+            )
+            or bool(self.native and not self.native.delivered),
+            "dictating": self.dictating,
             "mic": self.mic_label.get(),
             "mode": self.mic_mode,
             "wakePhrase": self.listener.wake_phrase,
-            "level": round(float(self.meter["value"])),
+            "level": self.level,
             "read": self.speak.get(),
             "review": self.review.get(),
             "related": self.add_memories.get(),
@@ -174,10 +158,23 @@ class Workspace(Client):
             "work": self.work_status.get(),
             "playing": self.speaker.speaking.is_set(),
             "canReplay": bool(self.speaker.reply and self.speaker.reply.pieces),
-            "side": self.side_text.get("1.0", "end-1c"),
+            "side": self.side_text,
             "draft": draft,
             "draftId": self.draft_version,
             "display": self.pending_display,
+            "displayKind": (
+                None
+                if not self.pending_display
+                else "native"
+                if review
+                else "lookup"
+                if self.lookup_window is not None
+                else "context"
+                if self.context.dialog
+                else "answer"
+            ),
+            "taskReview": task,
+            "reconciliation": self.reconciliation,
             "offer": bool(self.offer_id),
             "weekly": self.weekly_title.get() if self.weekly_id else "",
         }
@@ -237,68 +234,30 @@ class Workspace(Client):
         self.forget_preview()
         self.start_lesson(item, share, questions)
 
-    def open_classic(self, tool=""):
-        if tool == "usage" and self.plan_usage:
-            import webbrowser
-
-            from .plan_auth import USAGE
-
-            webbrowser.open(USAGE)
-            return
-        self.forget_preview()
-        self.classic = True
-        self.root.title("Luna · Classic controls · Close to return to the study room")
-        self.root.deiconify()
-        self.root.lift()
-        publish("classic", visible=True)
-        if tool == "lessons":
-            self.lessons()
-        elif tool == "audio":
-            self.audio_settings()
-        elif tool == "advanced":
-            self.show_advanced()
-        elif tool == "work":
-            self.show_work()
-
-    def return_to_room(self):
-        # No invisible window observation, one-shot attachments or hidden approvals.
-        self.stop_and_cancel()
-        self.stop_screen()
-        self.shortcuts.set(False)
-        self.context.toggle_shortcuts()
-        self.close_task_windows()
-        self.advanced.withdraw()
-        if self.lesson_panel:
-            self.lesson_panel.close()
-        self.root.withdraw()
-        self.classic = False
-        self.previous_state = None
-        publish("classic", visible=False)
-
     def send_text(self, data):
         text = _text(data)
         mode = data.get("mode")
         if mode not in ("Discuss", "Find", "Save") or not text:
             raise ValueError("Choose an action and enter some text.")
-        if self.heard_origin:
-            raise ValueError("Review or discard the spoken draft first.")
+        if self.heard_origin or self.dictating:
+            raise ValueError("Finish or discard the spoken draft first.")
         if mode == "Save":
             kind = data.get("kind")
-            if kind not in SUBJECTS:
-                raise ValueError("Choose a note, task or interest.")
+            if kind not in SAVE_KINDS:
+                raise ValueError("Choose a valid type of memory.")
             self.kind.set(kind)
-        self.editor.delete("1.0", "end")
-        self.editor.insert("1.0", text)
+        self.editor.set(text)
         if mode == "Discuss":
             self.submit_text()
         else:
             previous = self.running_turn
             self.send(mode)
-            if self.running_turn is previous:
+            if self.running_turn is None or self.running_turn is previous:
                 raise ValueError(self.status.get())
             self.start_message(text)
+            self.dictated, self.dictated_review, self.dictated_origin = "", None, None
             if mode == "Find":
-                self.editor.delete("1.0", "end")
+                self.editor.set("")
         publish("submitted", id=data.get("id"))
 
     def handle_draft(self, data):
@@ -315,15 +274,14 @@ class Workspace(Client):
         value = _text(data, limit=RECOVERY_CHARS)
         if not value:
             raise ValueError("Enter your words or discard this draft.")
-        self.heard.delete(0, "end")
-        self.heard.insert(0, value)
+        self.heard.set(value)
         if data.get("choice") == "append":
             self.append_heard()
         elif data.get("choice") == "send":
             self.submit_heard()
 
     def dispatch(self, action, data):
-        if self.classic:
+        if self.closed:
             return
         if action == "microphone":
             mode = data.get("mode")
@@ -334,6 +292,11 @@ class Workspace(Client):
             elif not self.heard_origin:
                 self.mode.current(MODES.index(mode))
                 self.change_mode(True)
+        elif action == "dictate":
+            if self.heard_origin or self.dictating:
+                raise ValueError("Finish or discard the spoken draft first.")
+            self.editor.set(_text(data))
+            self.listen()
         elif action == "wakePhrase":
             phrase = wake_name(data.get("phrase"))
             if not self.practice:
@@ -354,6 +317,15 @@ class Workspace(Client):
             )
         elif action == "shown":
             self.acknowledge(data.get("id"))
+        elif action == "taskDecision":
+            self.choose_native(data.get("id"), data.get("choice"))
+        elif action == "usage" and self.plan_usage:
+            import webbrowser
+
+            from .plan_auth import USAGE
+
+            if not webbrowser.open(USAGE):
+                raise ValueError("Could not open the usage page in your browser.")
         elif action == "playback" and data.get("command") in (
             "pause",
             "resume",
@@ -362,10 +334,6 @@ class Workspace(Client):
             "last 1",
         ):
             self.playback(data["command"])
-        elif action == "models" and not self.practice:
-            from .model_settings import launch
-
-            launch()
         elif (
             action == "feedback"
             and self.offer_id
@@ -395,41 +363,41 @@ class Workspace(Client):
                 "preview": partial(self.select_subject, data),
                 "forgetPreview": self.forget_preview,
                 "begin": partial(self.begin, data),
-                "classic": partial(self.open_classic, data.get("tool")),
             }.get(action)
             if handler:
                 handler()
 
-    def receive(self):
+    def receive(self, timeout=0):
+        """Bound each batch so sustained input cannot starve expiry or cancellation."""
+        for index in range(12):
+            try:
+                packet = self.inbox.get(timeout=timeout if index == 0 else 0)
+            except Empty:
+                break
+            if packet is None:
+                self.close()
+                return
+            try:
+                self.dispatch(*packet)
+            except (KeyError, TypeError, ValueError, OSError, sqlite3.Error) as exc:
+                message = (
+                    str(exc)
+                    if isinstance(exc, ValueError)
+                    else "Couldn't complete that action. Try again."
+                )
+                publish("error", text=message)
+
+    def serve(self):
+        """Wait for commands between controller ticks and stop on either pipe closing."""
         try:
-            for _ in range(12):
-                try:
-                    packet = self.inbox.get_nowait()
-                except Empty:
-                    break
-                if packet is None:
-                    self.close()
-                    return
-                try:
-                    self.dispatch(*packet)
-                except (KeyError, TypeError, ValueError, OSError, sqlite3.Error) as exc:
-                    message = (
-                        str(exc)
-                        if isinstance(exc, ValueError)
-                        else "Couldn't complete that action. Try again."
-                    )
-                    publish("error", text=message)
-            # Keep the existing capture indicators and consent controls visible.
-            if not self.classic and (
-                self.context.dialog
-                or self.lookup_window
-                or self.native_dialog
-                or self.session.window
-                or self.frame_ids
-            ):
-                self.open_classic()
-            self.push_state()
-        except (BrokenPipeError, OSError):
+            while not self.closed:
+                self.tick()
+                self.push_state()
+                delay = 0.05
+                if self.next_sample:
+                    delay = min(delay, max(0, self.next_sample[0] - time.monotonic()))
+                self.receive(delay)
+        except BrokenPipeError:
+            pass
+        finally:
             self.close()
-            return
-        self.root.after(50, self.receive)

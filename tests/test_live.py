@@ -183,19 +183,16 @@ def test_ollama_local_only_interrupt(monkeypatch):
 
 
 @pytest.mark.skipif(os.name != "nt", reason="optional Windows desktop")
-def test_review_and_preload_require_deliberate_voice(desktop, monkeypatch):
-    import tkinter as tk
+def test_review_and_preload_require_deliberate_voice(monkeypatch):
 
     from brain.live import Client
 
-    root = tk.Toplevel(desktop)
-    root.withdraw()
     try:
-        client = Client(root, None, None, [])
-        client.terms.insert(0, "Searle, chain rule")
+        client = Client(None, None, [])
+        client.terms.set("Searle, chain rule")
         client.set_terms()
         assert client.listener.engine.hotwords == "Searle, chain rule"
-        client.editor.insert("end", "Separate draft")
+        client.editor.set("Separate draft")
         client.review.set(True)
         client.preload.set(True)
         starts, calls = [], []
@@ -220,29 +217,25 @@ def test_review_and_preload_require_deliberate_voice(desktop, monkeypatch):
         client.voice_event(tag, "voice", "Who is Sir?")
         assert len(starts) == 1
         assert not calls and tag.is_set() and client.heard.get() == "Who is Sir?"
-        client.heard.delete(0, "end")
-        client.heard.insert(0, "Who is Searle?")
+        client.heard.set("Who is Searle?")
         client.submit_heard()
         client.submit_heard()
         assert calls == [("Discuss", "Who is Searle?", True)]
-        assert client.editor.get("1.0", "end").strip() == "Separate draft"
+        assert client.editor.get().strip() == "Separate draft"
         client.pause()
         assert client.listener.engine.hotwords is None and not client.heard.get()
     finally:
-        root.destroy()
+        client.close()
 
 
 @pytest.mark.skipif(os.name != "nt", reason="optional Windows desktop")
-def test_hands_free_discussion_preserves_draft_and_times_out(desktop):
-    import tkinter as tk
+def test_hands_free_discussion_preserves_draft_and_times_out():
 
     from brain.live import Client
 
-    root = tk.Toplevel(desktop)
-    root.withdraw()
     try:
-        client = Client(root, None, None, [])
-        client.editor.insert("end", "An unrelated draft")
+        client = Client(None, None, [])
+        client.editor.set("An unrelated draft")
         client.mode.current(2)
         tag = Event()
         client.listener.stop = tag
@@ -250,35 +243,35 @@ def test_hands_free_discussion_preserves_draft_and_times_out(desktop):
         client.voice_event(tag, "onset", "")
         client.voice_event(tag, "voice", "Explain this step.")
         assert client.action_text == "Explain this step."
-        assert client.editor.get("1.0", "end").strip() == "An unrelated draft"
+        assert client.editor.get().strip() == "An unrelated draft"
         client.mic_activity -= 901
         client.tick()
         assert tag.is_set() and client.mode.current() == 0
         client.voice_event(tag, "voice", "Late question.")
         assert client.action_text == "Explain this step."
     finally:
-        root.destroy()
+        client.close()
 
 
 @pytest.mark.skipif(os.name != "nt", reason="optional Windows desktop")
-def test_desktop_interruption(desktop):
-    import tkinter as tk
+def test_desktop_interruption():
 
     from brain.live import Client
 
     events = []
 
     class Speaker:
+        def close(self):
+            pass
+
         def feed(self, text, final):
             events.append((text, final))
 
         def cancel(self):
             events.append("cancel")
 
-    root = tk.Toplevel(desktop)
-    root.withdraw()
     try:
-        client = Client(root, None, None, [])
+        client = Client(None, None, [])
         client.speaker = Speaker()
         client.speak.set(True)
         turn = client.session.begin()
@@ -291,20 +284,17 @@ def test_desktop_interruption(desktop):
         client.pause()
         assert not client.session.turn
     finally:
-        root.destroy()
+        client.close()
 
 
 @pytest.mark.skipif(os.name != "nt", reason="optional Windows desktop")
-def test_desktop_lesson_can_continue_without_new_turn(desktop, monkeypatch):
-    import tkinter as tk
+def test_desktop_lesson_can_continue_without_new_turn(monkeypatch):
     from types import SimpleNamespace
 
     from brain.live import Client
 
-    root = tk.Toplevel(desktop)
-    root.withdraw()
     chat = LocalChat("fake")
-    client = Client(root, None, chat, [])
+    client = Client(None, chat, [])
     output = []
     requests = []
     answer = "Your money earns interest.\n\nThe interest earns more interest.\n\nThat adds up."
@@ -317,7 +307,7 @@ def test_desktop_lesson_can_continue_without_new_turn(desktop, monkeypatch):
         deadline = time.monotonic() + 4
         while not done():
             assert time.monotonic() < deadline
-            root.update()
+            client.tick()
             time.sleep(0.01)
 
     monkeypatch.setattr(chat, "_stream", generate)
@@ -342,19 +332,15 @@ def test_desktop_lesson_can_continue_without_new_turn(desktop, monkeypatch):
         assert output[-1] == "That adds up."
         assert len(requests) == 1
     finally:
-        client.speaker.close()
-        root.destroy()
+        client.close()
 
 
 @pytest.mark.skipif(os.name != "nt", reason="optional Windows desktop")
-def test_spoken_calibration_preserves_topic_and_resets_on_pause(desktop, monkeypatch):
-    import tkinter as tk
+def test_spoken_calibration_preserves_topic_and_resets_on_pause(monkeypatch):
 
     from brain.live import Client
     from brain.live_session import LocalChat
 
-    root = tk.Toplevel(desktop)
-    root.withdraw()
     try:
         model = LocalChat("fake")
         calls, audio = [], []
@@ -364,7 +350,7 @@ def test_spoken_calibration_preserves_topic_and_resets_on_pause(desktop, monkeyp
             yield "It saves work. Want to go deeper?"
 
         monkeypatch.setattr(model, "_stream", stream)
-        client = Client(root, None, model, [])
+        client = Client(None, model, [])
         client.speak.set(True)
         monkeypatch.setattr(
             client.speaker, "feed", lambda part, final: audio.append((part, final))
@@ -375,7 +361,7 @@ def test_spoken_calibration_preserves_topic_and_resets_on_pause(desktop, monkeyp
             client.send("Discuss", spoken=text)
             deadline = time.monotonic() + 3
             while not audio or not audio[-1][1]:
-                root.update()
+                client.tick()
                 time.sleep(0.01)
                 assert time.monotonic() < deadline
             return "".join(part for part, _ in audio)
@@ -391,12 +377,11 @@ def test_spoken_calibration_preserves_topic_and_resets_on_pause(desktop, monkeyp
         client.pause()
         assert "quick" in say("What is a KV cache?")
     finally:
-        root.destroy()
+        client.close()
 
 
 @pytest.mark.skipif(os.name != "nt", reason="optional Windows desktop")
-def test_synthetic_window_discussion(monkeypatch, tmp_path, desktop):
-    import tkinter as tk
+def test_synthetic_window_discussion(monkeypatch, tmp_path):
 
     from brain import live
 
@@ -413,25 +398,22 @@ def test_synthetic_window_discussion(monkeypatch, tmp_path, desktop):
             assert plan.request == question
             yield "Three sides."
 
-    root = tk.Toplevel(desktop)
-    root.withdraw()
-
     def wait_for(done):
         deadline = time.monotonic() + 3
         while not done():
-            root.update()
+            client.tick()
             time.sleep(0.01)
             assert time.monotonic() < deadline
 
     try:
         service = MemoryService(tmp_path / "vault", tmp_path / "test.db")
-        client = live.Client(root, service, Model(), [])
+        client = live.Client(service, Model(), [])
         client.list_windows()
         client.picker.current(0)
         client.snapshot(True)
         wait_for(lambda: client.frame_ids)
         client.frame.current(1)
-        client.editor.insert("end", "What is this?")
+        client.editor.set("What is this?")
         client.send("Discuss")
         wait_for(lambda: client.reply == "Three sides.")
         client.kind.set("idea")
@@ -462,17 +444,14 @@ def test_synthetic_window_discussion(monkeypatch, tmp_path, desktop):
         assert not client.session.frames and not client.session.history
         assert not client.next_sample
     finally:
-        root.destroy()
+        client.close()
 
 
 @pytest.mark.skipif(os.name != "nt", reason="optional Windows desktop")
-def test_conversation_controls_without_buttons(desktop, tmp_path, monkeypatch):
-    import tkinter as tk
+def test_conversation_controls_without_buttons(tmp_path, monkeypatch):
 
     from brain.live import Client
 
-    root = tk.Toplevel(desktop)
-    root.withdraw()
     monkeypatch.setenv("AI_TEACHER_EMBEDDINGS", "off")
     service = MemoryService(tmp_path / "vault", tmp_path / "store.db", {})
     chat = LocalChat("fixture")
@@ -497,22 +476,29 @@ def test_conversation_controls_without_buttons(desktop, tmp_path, monkeypatch):
             yield "Let's explore that."
 
     monkeypatch.setattr(chat, "_stream", generate)
-    client = Client(root, service, chat, [])
+    client = Client(service, chat, [])
+    transcript = []
+
+    def record(event, text, clear=False):
+        if clear:
+            transcript.clear()
+        transcript.append(text)
+
+    monkeypatch.setattr(client, "emit", record)
 
     def ask(text, typed=False):
         if typed:
-            client.editor.delete("1.0", "end")
-            client.editor.insert("end", text)
+            client.editor.set(text)
         client.send(spoken=None if typed else text)
         deadline = time.monotonic() + 3
         while client.status.get() != "Ready":
             assert time.monotonic() < deadline, client.status.get()
-            root.update()
+            client.tick()
             time.sleep(0.005)
         return client.reply
 
     try:
-        assert client.advanced.state() == "withdrawn"
+        assert not client.session.window and not client.shortcuts.get()
         assert "Save that" in ask("What can you do right now?")
         assert "Saved" in ask("Remember this video idea: Travel home", typed=True)
         assert "Travel home" in ask("Find my notes about home")
@@ -561,12 +547,7 @@ def test_conversation_controls_without_buttons(desktop, tmp_path, monkeypatch):
         )
         assert "Save this" in ask("I'd like to build a bike")
         assert client.actions.pending
-        stop = next(
-            w
-            for w in client.activity_bar.winfo_children()
-            if w.cget("text") == "Stop mic & work"
-        )
-        stop.invoke()
+        client.stop_and_cancel()
         assert client.status.get() == "Stopped"
         assert not client.actions.pending
         assert "Saved" not in ask("Yes")
@@ -581,124 +562,10 @@ def test_conversation_controls_without_buttons(desktop, tmp_path, monkeypatch):
             assert not client.actions.pending
             assert "Saved" not in ask("Yes", typed=True)
             assert service.reindex_memories()["documents"] == 3
-        transcript = client.output.get("1.0", "end")
-        assert "Travel home" in transcript and "moon" in transcript
+        assert "Travel home" in "".join(transcript) and "moon" in "".join(transcript)
         client.pause()
-        assert "Travel home" not in client.output.get("1.0", "end")
+        assert "Travel home" not in "".join(transcript)
         assert client.speaker.speed == 1 and not client.actions.focus
     finally:
         client.close()
         service.close()
-
-
-@pytest.mark.skipif(os.name != "nt", reason="optional Windows desktop")
-@pytest.mark.parametrize("scale", [96 / 72, 144 / 72])
-def test_conversation_layout_and_recovery(desktop, monkeypatch, scale):
-    import tkinter as tk
-
-    from brain.live import Client
-
-    previous = desktop.tk.call("tk", "scaling")
-    desktop.tk.call("tk", "scaling", scale)
-    root = tk.Toplevel(desktop)
-    try:
-        root.geometry("+10000+10000")
-        client = Client(root, None, None, [])
-        root.update()
-        assert client.output.winfo_height() > client.editor.winfo_height()
-        client.editor.insert("1.0", "Separate draft")
-        client.start_message("A question")
-        client.write("One ")
-        client.write("reply.")
-        assert "You\tA question\nAssistant\tOne reply." in client.output.get(
-            "1.0", "end"
-        )
-        client.start_message("Another question")
-        client.write("A long answer. " * 150)
-        client.cancel_request()
-        assert client.status.get() == "Interrupted"
-        root.update()
-        client.review_bar.grid()
-        client.heard.insert(0, "Review me")
-        client.messages.put((client.session.turn, "Discuss", ValueError("Offline")))
-        client.tick()
-        root.geometry("780x400")
-        root.update()
-        assert client.status.get() == "Offline"
-        assert client.output.dlineinfo("end-1c")
-        assert client.output["state"] == "disabled"
-        right = root.winfo_rootx() + root.winfo_width()
-        bottom = root.winfo_rooty() + root.winfo_height()
-        for widget in (client.editor, client.mode, *client.review_bar.winfo_children()):
-            assert widget.winfo_ismapped()
-            assert widget.winfo_rootx() + widget.winfo_width() <= right
-            assert widget.winfo_rooty() + widget.winfo_height() <= bottom
-        client.output.yview_moveto(0)
-        root.update()
-        root.geometry("900x600")
-        root.update()
-        assert client.output.dlineinfo("1.0")
-        client.discard_review()
-        client.context.pending = object()
-        client.send(spoken="cancel")
-        assert client.context.pending is None
-        assert client.status.get() == "Review cancelled."
-        sent = []
-        monkeypatch.setattr(
-            client, "send", lambda: sent.append(client.editor.get("1.0", "end-1c"))
-        )
-        client.submit_text()
-        assert sent == ["Separate draft"]
-        client.pause()
-        assert "A question" not in client.output.get("1.0", "end")
-    finally:
-        root.destroy()
-        desktop.tk.call("tk", "scaling", previous)
-
-
-@pytest.mark.skipif(os.name != "nt", reason="optional Windows desktop")
-@pytest.mark.parametrize("scale", [96 / 72, 144 / 72])
-def test_busy_window_keeps_controls_and_transcript_readable(desktop, scale):
-    import tkinter as tk
-    from tkinter import font
-
-    from brain.live import Client
-
-    previous = desktop.tk.call("tk", "scaling")
-    desktop.tk.call("tk", "scaling", scale)
-    root = tk.Toplevel(desktop)
-    try:
-        root.geometry("+10000+10000")
-        client = Client(root, None, None, [])
-        client.start_message("A question")
-        client.write("A long answer. " * 120)
-        root.update()
-        for size in ("900x600", "780x400"):
-            root.geometry(size)
-            root.update()
-            for row in (0, 1, 5):
-                bar = root.grid_slaves(row=row)[0]
-                for widget in bar.winfo_children():
-                    if widget.winfo_manager():
-                        assert widget.winfo_ismapped()
-                        assert widget.winfo_width() >= widget.winfo_reqwidth(), widget
-        client.mic_label.set("Mic on · follow-ups (30s)")
-        client.mic_name.set("Synthetic test microphone")
-        client.playback_status.set("Replay paused · say go on to continue")
-        client.work_status.set("Background task in progress")
-        client.task("side", "Can you hear me?")
-        root.update()
-        answer = client.side_text.search("Yes, I'm here.", "1.0", exact=True)
-        assert answer and client.side_text.dlineinfo(answer)
-        assert client.side_text.dlineinfo(answer)[3] >= font.Font(
-            root=root, font=client.side_text["font"]
-        ).metrics("linespace")
-        line = font.Font(root=root, font=client.output["font"]).metrics("linespace")
-        assert client.output.winfo_height() - 2 * int(client.output["pady"]) >= 3 * line
-        assert client.output.dlineinfo("end-1c")[3] >= line
-        for widget in client.side_bar.winfo_children():
-            assert widget.winfo_ismapped()
-            assert widget.winfo_width() >= widget.winfo_reqwidth()
-    finally:
-        root.destroy()
-        desktop.tk.call("tk", "scaling", previous)

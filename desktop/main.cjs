@@ -52,8 +52,7 @@ async function asset(request) {
 let window,
   host,
   closing = false,
-  started = false,
-  classic = false;
+  started = false;
 function publish(packet) {
   if (!closing && window && !window.isDestroyed()) window.webContents.send("room:event", packet);
 }
@@ -62,7 +61,6 @@ function command(packet) {
 }
 function disconnected() {
   if (closing) return;
-  if (classic) window.show();
   publish({ event: "offline" });
 }
 function startHost() {
@@ -91,15 +89,7 @@ function startHost() {
     } catch {
       return;
     }
-    if (packet.event === "classic") {
-      classic = packet.visible;
-      if (classic) window.hide();
-      else {
-        window.show();
-        window.focus();
-        publish({ event: "returned" });
-      }
-    } else publish(packet);
+    publish(packet);
   });
 }
 function finish() {
@@ -155,7 +145,6 @@ app
     ipcMain.on("room:action", (event, packet) => {
       if (
         closing ||
-        classic ||
         event.sender !== contents ||
         !event.senderFrame ||
         event.senderFrame !== contents.mainFrame ||
@@ -168,7 +157,11 @@ app
         return;
       }
       if (packet.action === "ready") return startHost();
-      if (packet.action === "shown" && (!window.isVisible() || !window.isFocused())) return;
+      if (
+        (packet.action === "shown" || packet.action === "taskDecision") &&
+        (!window.isVisible() || window.isMinimized() || !window.isFocused())
+      )
+        return;
       command(packet);
     });
     window.once("ready-to-show", () => window.show());
@@ -176,6 +169,8 @@ app
     await window.loadURL(home);
   })
   .catch(() => {
+    console.error("Could not load Athena. Run npm ci --prefix desktop in the project folder and retry.");
+    process.exitCode = 1;
     if (window) window.destroy();
     finish();
   });
