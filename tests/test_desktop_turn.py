@@ -1544,6 +1544,58 @@ def test_skip_never_displays_or_queues_a_speculative_receipt(ui, worker, indepen
     assert not ui.chat.sent and not ui.session.history
 
 
+@pytest.mark.parametrize(
+    "target", ["https://[2001:db8::1]/tool", 'https://example.invalid/tool "title )"']
+)
+def test_linked_protocol_never_reaches_display_speech_or_replay(ui, worker, target):
+    _, heard = worker
+    fixture = Fixture(
+        Reply(f'[search]({target})({{"query":"boat"}})'), permissions=(allow(SEARCH),)
+    )
+    ui.send(spoken=PROMPT, native=fixture.prepare)
+    assert not finished(ui)
+    ui.playback("restart")
+    assert "query" not in transcript(ui) and not heard and not ui.speaker.reply
+    assert not fixture.invoked and not fixture.records and len(fixture.sent) == 1
+    assert not ui.chat.sent and not ui.session.history
+
+
+def test_ordinary_link_stays_visible_but_url_stays_out_of_replay(ui, worker):
+    _, heard = worker
+    text = "A [search](https://[2001:db8::1]/a[b]) can help."
+    fixture = Fixture(Reply(text))
+    ui.send(spoken=PROMPT, native=fixture.prepare)
+    assert finished(ui) == text and text in transcript(ui)
+    wait(ui, lambda: heard)
+    ui.playback("restart")
+    wait(ui, lambda: len(heard) == 2)
+    assert heard == ["A search can help."] * 2
+    assert not fixture.invoked and len(fixture.sent) == 1
+
+
+@pytest.mark.parametrize("subject", ["It", "[It](https://example.invalid/task)"])
+@pytest.mark.parametrize("answer", ["", "A keel offers added stability."])
+def test_skipped_save_cannot_leave_a_new_receipt_in_replay(ui, worker, subject, answer):
+    _, heard = worker
+    text = f"It's\n{subject}'s on your list.\non your list. {answer}".strip()
+    fixture = Fixture(batch(SAVE, text=text), permissions=(allow(SAVE),))
+    ui.send(spoken="Describe the keel and save a task.", native=fixture.prepare)
+    wait(ui, lambda: ui.native_dialog)
+    choose(ui, "Skip")
+    assert finished(ui) == answer
+    assert "your list" not in transcript(ui) and "declined" in ui.status.get()
+    if answer:
+        wait(ui, lambda: heard)
+    ui.playback("restart")
+    if answer:
+        wait(ui, lambda: len(heard) == 2)
+        assert heard == [answer, answer] and ui.speaker.reply.pieces == [answer]
+    else:
+        assert not heard and not ui.speaker.reply
+    assert not fixture.invoked and not fixture.records and len(fixture.sent) == 1
+    assert not ui.chat.sent and not ui.session.history
+
+
 def test_verified_write_cannot_authorise_provider_status_or_protocol(ui, worker):
     _, heard = worker
     fixture = Fixture(

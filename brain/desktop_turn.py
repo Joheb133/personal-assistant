@@ -4,6 +4,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import date
+from itertools import chain
 from threading import Event, Thread
 from time import monotonic
 
@@ -76,19 +77,69 @@ _EFFECT = re.compile(
 )
 
 
-def _link_label(match):
-    """Keep the label and everything after the matching close, including arguments."""
-    label, tail = match.groups()
-    depth = 1
-    # Escapes and angle-bracketed destinations can contain literal parentheses.
-    for token in re.finditer(r"\\.|<[^<>]*>|[()]", tail):
-        if token[0] == "(":
-            depth += 1
-        elif token[0] == ")":
-            depth -= 1
-            if not depth:
-                return label + tail[token.end() :]
-    return match[0]
+_LINK = re.compile(r"\[([^\[\]]*)\]\((\s*+)")
+_ANGLE = re.compile(r"<(?:\\.|[^\\<>\r\n])*+>")
+_CLOSE = re.compile(
+    r"""(?:\s++(?:"(?:\\.|[^"\\])*+"|'(?:\\.|[^'\\])*+'|\((?:\\.|[^()\\])*+\)))?\s*+\)"""
+)
+
+
+def _destination_ends(text):
+    """Index the first space or unmatched close after each bare destination."""
+    # Work backwards so even thousands of unfinished links share one scan.
+    # A balanced group jumps straight to the suffix after its closing bracket.
+    size = len(text)
+    ends = [size] * (size + 2)
+    for i in reversed(range(size)):
+        char = text[i]
+        if char == ")" or char.isspace():
+            ends[i] = i
+        elif char == "\\":
+            ends[i] = ends[i + 2]
+        elif char == "(":
+            close = ends[i + 1]
+            if close < size and text[close] == ")":
+                ends[i] = ends[close + 1]
+        else:
+            ends[i] = ends[i + 1]
+    return ends
+
+
+def _links(text):
+    """Locate complete inline links without consuming adjacent arguments."""
+    if "](" not in text:
+        return
+    ends = _destination_ends(text)
+    pos = 0
+    while link := _LINK.search(text, pos):
+        dest = link.end()
+        # A title can also follow an empty destination.
+        close = _CLOSE.match(text, link.start(2)) if link[2] else None
+        if not close:
+            angle = _ANGLE.match(text, dest)
+            close = _CLOSE.match(text, angle.end() if angle else ends[dest])
+        if close:
+            yield link.start(), close.end(), link[1]
+        pos = close.end() if close else dest
+
+
+def _link_labels(text):
+    pieces = []
+    attached = []
+    start = 0
+    for left, right, label in _links(text):
+        if left and (text[left - 1].isalnum() or text[left - 1] == "_"):
+            attached.append(len(pieces) + 1)
+        pieces.extend((text[start:left], label))
+        start = right
+    pieces.append(text[start:])
+    yield "".join(pieces)
+    # Also check a label as a separate word. A malformed prefix can run
+    # directly into "[search]" and hide its word boundary after formatting.
+    if attached:
+        for index in attached:
+            pieces[index] = " " + pieces[index]
+        yield "".join(pieces)
 
 
 def _discussion_forms(text):
@@ -96,20 +147,14 @@ def _discussion_forms(text):
     yield text
     # Speech deliberately hides URLs through whitespace, even past a link's
     # closing parenthesis. Check visible text independently of that redaction.
-    # Stop at the next '[' so malformed links cannot hide later ones or force rescans.
-    visible = re.sub(r"\[([^\[\]]+)\]\(([^\[]*)", _link_label, text)
-    visible = visible.replace("**", "").replace("`", "")
-    visible = " ".join(visible.lstrip(" #*").split())
-    if visible != text:
-        yield visible
+    for visible in _link_labels(text):
+        visible = visible.replace("**", "").replace("`", "")
+        visible = " ".join(visible.lstrip(" #*").split())
+        if visible != text:
+            yield visible
     spoken = spoken_text(text.strip())
     if spoken != text and spoken != visible:
         yield spoken
-
-
-def _reject_protocol(text):
-    if any(_PROTOCOL.search(form) for form in _discussion_forms(text)):
-        raise PilotError("protocol_text")
 
 
 def _claims_effect(text):
@@ -124,31 +169,56 @@ def _claims_effect(text):
     return False
 
 
+_SENTENCE = re.compile(r"(?:(?<=[.!?])|(?<=[.!?]\*\*)|(?<=[.!?]`))(?=\s)")
+
+
+def _sentences(text, *, require_spoken_break=False):
+    # Punctuation inside a destination or title isn't a break in the answer.
+    start = pos = previous = 0
+    for left, right, _ in chain(_links(text), [(len(text), len(text), "")]):
+        for boundary in _SENTENCE.finditer(text, pos, left):
+            # URL redaction can also swallow a break. Check each fragment
+            # once, even when many consecutive breaks disappear in speech.
+            end = boundary.start()
+            if require_spoken_break:
+                fragment = text[previous:end]
+                previous = end
+                if not spoken_text(fragment).endswith((".", "!", "?")):
+                    continue
+            yield text[start:end]
+            start = end
+        pos = right
+    yield text[start:]
+
+
 def _discussion_only(reply):
     """Keep protocol out of prose and reserve effect reports for local receipts."""
-    _reject_protocol(reply.text)
+    if any(_PROTOCOL.search(form) for form in _discussion_forms(reply.text)):
+        raise PilotError("protocol_text")
     # A speculative completion alongside a typed call must never become Turn's
     # partial answer on Skip, denial, or a failed continuation. Keep independent
     # sentences and the original typed calls, still subject to full review.
-    parts = re.split(r"(?:(?<=[.!?])|(?<=[.!?]\*\*)|(?<=[.!?]`))(?=\s)", reply.text)
-    kept = []
-    for part in parts:
-        lines = []
+    lines = []
+    for part in _sentences(reply.text):
         for line in part.splitlines(keepends=True):
             if any(_claims_effect(form) for form in _discussion_forms(line)):
                 continue
             lines.append(line)
-        # A soft line break can split a single claim across two phrases.
-        sentence = "".join(lines)
-        if len(lines) > 1 and any(
-            _claims_effect(form) for form in _discussion_forms(sentence)
-        ):
-            continue
-        kept.append(sentence)
-    text = "".join(kept).strip()
-    if text != reply.text:
-        # Removing a claim may have brought a tool name next to its arguments.
-        _reject_protocol(text)
+    # A removed line may have contained the sentence boundary. Repartition
+    # once after all line removals so claims across new soft breaks stay out.
+    text = "".join(
+        sentence
+        for sentence in _sentences("".join(lines), require_spoken_break=True)
+        if not any(_claims_effect(form) for form in _discussion_forms(sentence))
+    ).strip()
+    # Check the final joins too. If formatting still forms a claim, keep
+    # only the typed proposals rather than repeatedly rewriting the answer.
+    for form in _discussion_forms(text):
+        if _PROTOCOL.search(form):
+            raise PilotError("protocol_text")
+        if any(_claims_effect(part) for part in _SENTENCE.split(form)):
+            text = ""
+            break
     if not text and not reply.calls:
         raise PilotError("invalid_response")
     return replace(reply, text=text)
