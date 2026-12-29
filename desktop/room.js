@@ -466,6 +466,14 @@ $("copyUsage").onclick = async () => {
 function renderState(packet) {
   const prior = state;
   state = packet;
+  if (packet.wakePhrase && packet.wakePhrase !== prior.wakePhrase) {
+    const phrase = packet.wakePhrase;
+    $("wakeCurrent").textContent = (host?.practice ? "This practice session only · " : "Current · ") + phrase;
+    $("wakePhrase").value = phrase;
+    $("voiceMode").querySelector('[value="wake"]').textContent = phrase;
+    $("voiceMode").querySelector('[value="conversation"]').textContent = phrase + " + follow-ups";
+    if (prior.wakePhrase || phrase !== "Hey Jarvis") $("voiceMode").value = "wake";
+  }
   const listening = packet.mode !== "off" || !!packet.dictating;
   if (packet.mode !== "off") $("voiceMode").value = packet.mode;
   $("orb").setAttribute("aria-pressed", String(listening));
@@ -642,6 +650,17 @@ $("models").onclick = () => perform("models");
 $("model").onclick = () => visit("settings");
 $("stop").onclick = () => perform("interrupt");
 $("quickVoice").onclick = $("orb").onclick = setMic;
+function saveWake(phrase) {
+  $("wakePhrase").value = phrase;
+  if (state.wakePhrase === phrase) $("voiceMode").value = "wake";
+  perform("wakePhrase", { phrase });
+}
+$("saveWake").onclick = () => saveWake($("wakePhrase").value);
+$("useLuna").onclick = () => saveWake("Luna");
+$("useJarvis").onclick = () => saveWake("Hey Jarvis");
+$("wakePhrase").onkeydown = (event) => {
+  if (event.key === "Enter" && !event.isComposing) $("saveWake").click();
+};
 $("voiceMode").onchange = () => {
   if (state.mode !== "off") perform("microphone", { mode: $("voiceMode").value });
 };

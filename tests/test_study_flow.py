@@ -72,6 +72,23 @@ def test_study_native_handshake_precedes_the_invitation(tmp_path):
     assert sent[1]["coordination"] is True and sent[1]["session"]
 
 
+def test_study_audio_save_updates_phrase_and_disarms_the_listener(lesson):
+    host, send, sent, _ = lesson
+    assert sent[0]["wakePhrase"] == host.listener.wake_phrase
+    host.mic_mode = "wake"
+    tag = host.listener.stop = Event()
+    settings = {"input": "USB", "output": "Phones", "channel": "1"}
+    with patch("brain.course_host.save_audio", return_value="af_heart") as save:
+        send("save_audio", **settings, wake="!")
+        assert sent[-1]["op"] == "audio_error" and not tag.is_set()
+        save.assert_not_called()
+        send("save_audio", **settings, wake=" Luna ")
+        assert save.call_args.kwargs["wake"] == "Luna"
+    assert tag.is_set() and host.mic_mode == "off"
+    assert sent[-1]["op"] == "audio_saved"
+    assert sent[-1]["wakePhrase"] == host.listener.wake_phrase == "Luna"
+
+
 def test_followup_interrupts_without_repeating_cue_and_video_rearms(lesson):
     h, send, _sent, _ = lesson
     tag = h.listener.stop = Event()

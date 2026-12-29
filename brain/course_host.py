@@ -37,7 +37,14 @@ from .provider_budget import BudgetError, ProviderBudget
 from .spoken_draft import QUESTION_CHARS
 from .study_bridge import ORIGIN, register, setup
 from .study_practice import Practice
-from .voice import Listener, Speaker, audio_options, save_audio
+from .voice import (
+    Listener,
+    Speaker,
+    audio_options,
+    configured_wake,
+    save_audio,
+    wake_name,
+)
 
 IDLE = 15 * 60
 # Prefer the stronger language model for lecture questions. The panel can
@@ -1193,6 +1200,7 @@ class Host:
             self.send(
                 {
                     "op": "ready",
+                    "wakePhrase": self.listener.wake_phrase,
                     "planModel": self.cloud.model if self.cloud else None,
                     "lookup": research.available(),
                     "coordination": True,
@@ -1569,6 +1577,7 @@ class Host:
                 if op == "audio_options":
                     self.send({"op": op, **audio_options()})
                 else:
+                    phrase = wake_name(event["wake"]) if "wake" in event else None
                     selected_voice = save_audio(
                         event["input"],
                         event["output"],
@@ -1576,14 +1585,21 @@ class Host:
                         event.get("pause"),
                         voice=event.get("voice"),
                         recognizer=event.get("recognizer"),
+                        wake=phrase,
                     )
                     self.cancel()
                     self.speaker.voice = selected_voice
                     self.stop_mic()
+                    if phrase:
+                        self.listener.wake_phrase = phrase
                     if event.get("test"):
                         self.speaker.feed("This is your selected audio output.", True)
                     self.send_control(
-                        {"op": "audio_saved", "listenerId": self.listener_id}
+                        {
+                            "op": "audio_saved",
+                            "listenerId": self.listener_id,
+                            "wakePhrase": self.listener.wake_phrase,
+                        }
                     )
             except Exception as exc:  # noqa: BLE001 - handle native audio errors in the panel
                 self.send_control({"op": "audio_error", "text": str(exc)[:160]})
@@ -1751,6 +1767,7 @@ def main():
     from .plan_chat import selected
 
     host = Host(service, cloud=selected())
+    host.listener.wake_phrase = configured_wake()
     # Keep the native message reader independent of Python's buffered stdin
     # lock, including during local model imports and interpreter shutdown.
     reader = os.fdopen(os.dup(sys.stdin.fileno()), "rb")

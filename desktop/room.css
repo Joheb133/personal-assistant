@@ -70,6 +70,7 @@
   inset: calc(-10px - var(--halo) / 2);
 }
 #micStatus {
+  overflow-wrap: anywhere;
   text-align: center;
   display: block;
   font-weight: 550;
@@ -79,6 +80,7 @@
   line-height: 1.55;
 }
 #selectVoice {
+  max-width: 100%;
   align-self: center;
   display: flex;
   align-items: center;
@@ -87,6 +89,8 @@
   color: #aca7c8;
 }
 #selectVoice select {
+  min-width: 0;
+  text-overflow: ellipsis;
   appearance: none;
   color: inherit;
   padding: 5px 25px 5px 10px;
@@ -325,6 +329,29 @@ details p {
 }
 .setting > i {
   color: var(--muted);
+}
+.setting.wake {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+.wakeRow {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+#wakePhrase {
+  flex: 1;
+  min-width: 100px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  border-radius: 9px;
+  padding: 8px 12px;
+}
+.wakeRow button:not(.primary) {
+  background: var(--hover);
+  color: var(--accent);
+  font-size: 12px;
 }
 .search {
   display: flex;

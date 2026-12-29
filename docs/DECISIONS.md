@@ -132,6 +132,10 @@ The sandboxed renderer loads bundled assets from an allowlist, has no direct Nod
 
 Explicit local searches and live status controls remain available without inference. The initial distinction between app questions and ordinary discussion still depends on phrasing. Revisit that boundary with examples of missed questions and false matches in actual lessons.
 
+## 17. Recognise editable wake phrases locally
+
+**29 December 2026.** The installed openWakeWord model recognises “Hey Jarvis”. Renaming a label cannot change what it detects. Keep that detector for the default. For editable phrases, compare a short, complete utterance with the saved phrase using the microphone's local recogniser. This lets a learner change the phrase immediately without collecting training examples. The comparison costs more CPU and adds a pause before the cue. Revisit dedicated wake models if headset trials show frequent misses, false starts or excessive idle load.
+
 ## Maintaining the record
 
 When a choice changes, add the reason, alternatives considered, evidence and consequences. Mark the earlier entry as superseded and link to its replacement. Keep experimental results and open checks in [status](STATUS.md). Record a proposal as tentative until it has actually been adopted.

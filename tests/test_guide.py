@@ -45,6 +45,8 @@ from brain.usage import Usage, branch
         ("What's your current model?", "models"),
         ("What's my current model?", "models"),
         ("How do I use Study Along?", "study"),
+        ("What's my wake phrase?", "voice"),
+        ("How do I change the detection word?", "voice"),
         ("How do you teach me?", "teaching"),
         ("How many tokens have you used?", "usage"),
         ("What can't you do?", "limits"),
@@ -236,6 +238,8 @@ def test_guide_hides_split_proposal_and_ignores_actions():
         "Luna, check your guide for streaming",
         "Which model are you using?",
         "What are your settings?",
+        "What's my wake phrase?",
+        "What is your detection word?",
         "How many tokens have you used?",
     ],
 )
@@ -250,3 +254,14 @@ def test_explicit_local_lookup_and_status_never_require_a_provider(question):
         is None
     )
     assert chat.budget.remaining == 1
+
+
+def test_custom_wake_phrase_stays_in_the_local_readout():
+    ui = SimpleNamespace(
+        mic_mode="conversation",
+        speak=Mock(),
+        review=Mock(),
+        listener=SimpleNamespace(wake_phrase="Blue Moon"),
+    )
+    assert "Blue Moon" in guide.details("voice", ui)
+    assert "Blue Moon" not in guide.details("voice", ui, local=False)

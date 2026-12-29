@@ -229,7 +229,11 @@ Two short rewinds near the same point can prompt a different example on the next
 
 ## Voice modes
 
-For a conversation, select **Jarvis + follow-ups**. Say “Hey Jarvis” once, wait for “Yes?” and ask your first question. You can interrupt a spoken answer and ask follow-ups without repeating the wake phrase. The microphone listens for nearby speech during this window. It returns to wake-only listening after 30 seconds of quiet following the question or spoken reply. Resuming a video also ends the window. **Review speech** still disarms the microphone for each edit.
+Open **Settings → Wake phrase** in the study room. Choose **Use Luna**, or type one to four words and select **Save**. Use English letters and spaces, at least three letters and up to 32 characters. **Restore Hey Jarvis** returns to the original detector. Classic and Study Along offer the same field in **Audio settings**. Saving switches off this microphone. Reopen any other running client to pick up the shared setting. A practice session keeps its phrase only until you close it.
+
+Select **Luna** under **Voice** and click the microphone. Say “Luna” or “Hey Luna” by itself. Wait for “Yes?” and ask your question. The optional “Hey” works for any single name. Say a multiword phrase exactly as saved. To check the active setting, ask “What's my wake phrase?”
+
+For a conversation, select the mode ending in **+ follow-ups**. You can interrupt a spoken answer and ask follow-ups without repeating the wake phrase. The microphone listens for nearby speech during this window. It returns to wake-only listening after 30 seconds of quiet following the question or spoken reply. Resuming a video also ends the window. **Review speech** still disarms the microphone for each edit.
 
 Use **Ctrl+Shift+M** in the focused desktop client or Study Along panel to stop speech and turn off the microphone. From the selected lesson tab use **Alt+Shift+M**. Check browser shortcut assignments if it is taken. These shortcuts act on one client. They leave the lesson itself attached.
 
@@ -245,7 +249,9 @@ Both clients share `data/voice/audio.json` on this PC. Existing microphone prefe
 
 **Push to talk** is the default. Dictate produces an editable desktop draft. Speak in the browser pauses the player and asks one question. Switching to either one-shot action disarms any open microphone mode.
 
-**Hey Jarvis** runs a local wake detector while selected. Say the phrase and listen for “Yes?” before asking your question. Both clients play this short acknowledgement through the selected output even when **Read aloud** is off. Listening starts immediately. Use headphones to avoid echo. The detector re-arms after each turn. The first ten seconds after activation allow time to start speaking. Say the phrase again during playback to interrupt. The browser still requires an initial invitation.
+**Hey Jarvis** uses a local detector trained for that phrase. Custom phrases use local speech recognition on short clips of nearby speech while waiting. The app discards those transcripts after comparison. They never enter chat or the vault. This takes more processing and can add a short delay. Choose a distinctive phrase that the recogniser spells reliably. Anyone nearby can trigger it.
+
+Both clients play “Yes?” through the selected output even when **Read aloud** is off. Use headphones to avoid echo. The detector re-arms after each turn in wake-only mode. The first ten seconds after activation allow time to start speaking. Say the phrase again during playback to interrupt. The browser still requires an initial invitation.
 
 **Hands-free** submits every detected utterance as a request. Speaking interrupts the previous answer. This mode is intended for a quiet room with headphones. There is no speaker identification or acoustic echo cancellation. Nearby voices, music and the assistant itself can interrupt or be mistaken for you. The desktop preserves the typed draft. Browser answers and question excerpts follow the [activity retention settings](STUDY.md).
 
@@ -271,7 +277,7 @@ Speech stays with the original screen selection or sampled lesson position. Chan
 - Say “Resume speech”, “Restart the answer”, “Repeat the last two sentences” or “Repeat the part about caching”. The last example finds a sentence using matching words. Use the buttons to avoid microphone recognition entirely. In Study Along, plain “resume” controls the video.
 - Replay uses only the current answer. While you listen, Kokoro can prepare the first clip of the next step in memory. It synthesises other clips on demand, even if **Read aloud** was off. Starting to speak suspends the main reply. Pressing **Interrupt** or asking a replacement question cancels generation. **Pause all**, seeking in Study Along and ending a session clear the replay buffer.
 - If an output stream fails, Jarvis retries the incomplete phrase three times over about three seconds. If it stays offline, reconnect the device and say “Resume speech” or use **Advanced → Resume / next** on desktop. **Read aloud** stays enabled. Windows buffering can repeat a few words. If Bluetooth silently routes audio elsewhere, the app cannot tell what you actually heard. Use **Restart** or **Repeat last**. Pick a named output in **Audio settings** if you want to avoid following the system default.
-- **Feedback** defaults to **Off**. **Tone** plays two soft notes if no phrase is ready after 1.2 seconds. It resets when the app or panel closes. The wake acknowledgement still plays after “Hey Jarvis”.
+- **Feedback** defaults to **Off**. **Tone** plays two soft notes if no phrase is ready after 1.2 seconds. It resets when the app or panel closes. The wake acknowledgement still plays after the selected phrase.
 - In **Audio settings → Pause before sending**, **Natural** normally waits for 0.9 seconds of detected quiet. When a tentative transcript is ready, it can shorten that to 0.52 seconds for a recognised control or presence check, or 0.7 seconds for some complete questions. **Relaxed** waits for 1.6 seconds and **Quick** uses a fixed 0.42 seconds. Natural and Relaxed allow another 0.7 seconds for unfinished phrases ending with words like “because” or “and”. Save, then re-enable your mic. For unlimited editing time, use **Review speech**.
 
 ### Measuring a local reply

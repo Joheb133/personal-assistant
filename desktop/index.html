@@ -315,6 +315,28 @@
                 ><i data-icon="arrow-up-right"></i>
               </button>
             </div>
+            <h3><label for="wakePhrase">Wake phrase</label></h3>
+            <div class="group">
+              <div class="setting wake">
+                <span>
+                  <span id="wakeCurrent"></span>
+                  <small id="wakeHint">
+                    Say the phrase on its own and wait for “Yes?”. With Luna you can also say
+                    “Hey Luna”. Custom phrases use local transcription of short speech clips.
+                    Saving turns this mic off.
+                  </small>
+                </span>
+                <div class="wakeRow">
+                  <input id="wakePhrase" type="text" maxlength="32" autocomplete="off"
+                    aria-describedby="wakeHint" placeholder="One to four words" />
+                  <button class="primary" id="saveWake">Save</button>
+                </div>
+                <div class="wakeRow">
+                  <button id="useLuna">Use Luna</button>
+                  <button id="useJarvis">Restore Hey Jarvis</button>
+                </div>
+              </div>
+            </div>
             <h3>Privacy</h3>
             <div class="group">
               <label class="setting" data-icon="notebook"
@@ -352,7 +374,7 @@
           ><select id="voiceMode" aria-label="Listening mode">
             <option value="chat">Hands-free</option>
             <option value="wake">Hey Jarvis</option>
-            <option value="conversation">Jarvis + follow-ups</option></select
+            <option value="conversation">Hey Jarvis + follow-ups</option></select
           ><span data-icon="chevron-down"></span
         ></label>
         <label class="option" data-icon="volume-2"

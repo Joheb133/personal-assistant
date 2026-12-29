@@ -37,8 +37,8 @@ Desktop: In a ChatGPT plan session the provider receives discussion requests, in
 Study: Study Along uses the invited source. A ChatGPT plan request can include lesson text and an opted-in frame. Local discussion uses Ollama. Desktop private mode doesn't cover this tab. Guide questions skip source evidence and frames.
 
 ## voice
-Desktop: Choose a listening mode under Voice and click the microphone. Review speech lets you edit or discard a draft. Turn on Read aloud for spoken replies. Ctrl+Shift+M stops listening in the study room. Esc also clears the desktop conversation and drafts.
-Study: Choose Speak for one question or Hands-free for continued listening. Turn on Read aloud to hear replies. Use the panel's microphone controls to stop listening. Pausing the desktop doesn't stop this browser session.
+Desktop: In Settings under Wake phrase, choose Use Luna or type one to four words and save. Classic has the same choice in Audio settings. Saving leaves the mic off. Choose the named listening mode, click the microphone, say the phrase alone and wait for “Yes?”. Custom phrases use local transcription of short speech clips. Review speech lets you edit or discard a draft. Turn on Read aloud for spoken replies. Ctrl+Shift+M stops listening in the study room. Esc also clears the desktop conversation and drafts.
+Study: Choose Speak for one question or Hands-free for continued listening. To use a wake phrase, open Audio settings, type one to four words and save. Select the named listening mode, say the phrase alone and wait for “Yes?”. Custom phrases use local transcription of short speech clips. Turn on Read aloud to hear replies. Use the panel's microphone controls to stop listening. Pausing the desktop doesn't stop this browser session.
 
 ## streaming
 With Read aloud on, Luna can start speaking while the model is still generating. Incoming text collects until a sentence boundary or newline. Long passages split near a word boundary by about 170 characters. Each piece queues for local text-to-speech (TTS). The end of the stream flushes any leftover text. Short replies may finish generating before you hear them.

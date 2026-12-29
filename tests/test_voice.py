@@ -382,15 +382,27 @@ def test_audio_settings_round_trip_and_routing(tmp_path, monkeypatch):
     monkeypatch.setattr(sd, "check_input_settings", Mock())
     monkeypatch.setattr(sd, "check_output_settings", Mock())
     assert voice.audio_options()["recognizer"] == "Automatic"
+    assert voice.audio_options()["wake"] == "Hey Jarvis"
     assert (
         voice.save_audio(
-            "USB", "Phones", "2", "Relaxed", voice="Emma (UK)", recognizer="Whisper"
+            "USB",
+            "Phones",
+            "2",
+            "Relaxed",
+            voice="Emma (UK)",
+            recognizer="Whisper",
+            wake="Luna",
         )
         == "bf_emma"
     )
     assert voice.audio_options()["pause"] == "Relaxed"
     assert voice.Speaker(pytest.fail).voice == "bf_emma"
     assert voice.audio_options()["recognizer"] == "Whisper"
+    assert voice.configured_wake() == "Luna"
+    before = voice.preferences()
+    assert voice.save_wake(" Blue   Moon ") == "Blue Moon"
+    assert voice.preferences() == {**before, "wake": "Blue Moon"}
+    assert voice.audio_options()["wake"] == "Blue Moon"
     with pytest.raises(ValueError):
         voice.save_audio("USB", "Phones", "2", voice="unknown")
     assert voice.audio_options()["output"]["selected"] == "Phones"
@@ -409,6 +421,7 @@ def test_audio_settings_round_trip_and_routing(tmp_path, monkeypatch):
         voice.save_audio("USB", "Phones", "1")
     assert voice.preferences()["channel"] == "2"
     voice.save_audio("System default", "System default", "Auto")
+    assert voice.configured_wake() == "Blue Moon"
     assert voice.preferences()["pause"] == "Relaxed"
     assert voice.preferences()["voice"] == "Emma (UK)"
     assert voice.microphone(sd)[0] is None

@@ -24,7 +24,7 @@ INDEX = {
     "memory": "what gets remembered and how to save",
     "vault": "personal library, indexing, search, forgetting",
     "privacy": "sharing, private mode, what leaves the device",
-    "voice": "microphone modes, speech review and read aloud",
+    "voice": "microphone modes, wake word, detection phrase, speech review and read aloud",
     "streaming": "how LLM output becomes spoken audio, TTS buffering and timing",
     "latency": "why speech may start late, numbers and short openings",
     "interruptions": "cancelling, pausing and replacing answers",

@@ -100,6 +100,16 @@ async function smoke() {
       await click("#rail [data-page=usage]");
       await wait("#usage .empty");
       await click("[data-page=settings]");
+      await click("#useLuna");
+      await page.waitForFunction(() => document.getElementById("wakeCurrent").textContent.endsWith("Luna"));
+      assert.equal(await get("#voiceMode").inputValue(), "wake");
+      await get("#wakePhrase").fill("Blue Moon");
+      await click("#saveWake");
+      await page.waitForFunction(() => document.getElementById("wakeCurrent").textContent.endsWith("Blue Moon"));
+      assert.equal(await get("#voiceMode option:checked").textContent(), "Blue Moon");
+      assert.equal(await get("#orb").getAttribute("aria-pressed"), "false");
+      await click("#useJarvis");
+      await page.waitForFunction(() => document.getElementById("wakeCurrent").textContent.endsWith("Hey Jarvis"));
       await click("#related");
       await click("[data-page=home]");
       await wait("#withNotes");

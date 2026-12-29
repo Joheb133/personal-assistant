@@ -25,6 +25,7 @@ VOICES = {
 }
 DEFAULT_VOICE = next(iter(VOICES))
 RECOGNIZERS = ("Automatic", "Whisper")
+DEFAULT_WAKE = "Hey Jarvis"
 ROOT = Path(__file__).resolve().parents[1] / "data" / "voice"
 KOKORO = "thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
 WAKE = "dscripka/openWakeWord/releases/download/v0.5.1"
@@ -92,7 +93,10 @@ def synthesizer():
     return Kokoro.from_session(session, str(ROOT / "voices-v1.0.bin"))
 
 
-def wake_detector():
+def wake_detector(phrase=DEFAULT_WAKE):
+    if wake_name(phrase) != DEFAULT_WAKE:
+        return PhraseGate(phrase)
+
     from openwakeword import Model
 
     return Model(
@@ -762,6 +766,37 @@ def preferences():
     }
 
 
+def wake_name(value):
+    """Keep the saved phrase short, pronounceable and safe to show in a label."""
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z ]{1,32}", value):
+        raise ValueError("Use one to four words with English letters and spaces.")
+    phrase = " ".join(value.split())
+    if len(phrase.replace(" ", "")) < 3 or len(phrase.split()) > 4:
+        raise ValueError("Use one to four words with at least three letters.")
+    return DEFAULT_WAKE if phrase.casefold() == DEFAULT_WAKE.casefold() else phrase
+
+
+def configured_wake(prefs=None):
+    try:
+        if prefs is None:
+            prefs = preferences()
+        return wake_name(prefs.get("wake", DEFAULT_WAKE))
+    except (OSError, ValueError, AttributeError):
+        return DEFAULT_WAKE
+
+
+def save_wake(value):
+    """Change only the phrase without opening or testing an audio device."""
+    from .vault_io import atomic_write
+
+    phrase = wake_name(value)
+    prefs = preferences()
+    prefs["wake"] = phrase
+    ROOT.mkdir(parents=True, exist_ok=True)
+    atomic_write(ROOT / "audio.json", json.dumps(prefs))
+    return phrase
+
+
 def resolve(sd, direction, settings):
     """Resolve by name on activation. PortAudio indices can change."""
     if settings is None:
@@ -801,6 +836,7 @@ def audio_options():
         "voice": prefs.get("voice", DEFAULT_VOICE),
         "recognizers": list(RECOGNIZERS),
         "recognizer": prefs.get("recognizer", "Automatic"),
+        "wake": configured_wake(prefs),
     }
     for direction in ("input", "output"):
         options = {"System default": None}
@@ -827,12 +863,15 @@ def audio_options():
     return result
 
 
-def save_audio(mic, speaker, channel, pause=None, *, voice=None, recognizer=None):
+def save_audio(
+    mic, speaker, channel, pause=None, *, voice=None, recognizer=None, wake=None
+):
     import sounddevice as sd
 
     from .vault_io import atomic_write
 
     options = audio_options()
+    wake = wake_name(options["wake"] if wake is None else wake)
     voice = options["voice"] if voice is None else voice
     recognizer = options["recognizer"] if recognizer is None else recognizer
     if voice not in VOICES or recognizer not in RECOGNIZERS:
@@ -869,6 +908,7 @@ def save_audio(mic, speaker, channel, pause=None, *, voice=None, recognizer=None
                 "pause": pause,
                 "voice": voice,
                 "recognizer": recognizer,
+                "wake": wake,
             }
         ),
     )
@@ -989,11 +1029,71 @@ def likely_speech(frames):
 FOLLOW_SECONDS = 30
 
 
+class PhraseGate:
+    """Recognise only a short, standalone address, using local speech recognition."""
+
+    def __init__(self, phrase):
+        self.phrase = wake_name(phrase).casefold()
+        self.reset()
+
+    def reset(self):
+        self.endpoint = Endpoint("Quick")
+        self.pending = None
+        self.started = None
+        self.rejected = False
+        self.deadline = 0
+
+    def matches(self, words):
+        # Ignore sentence punctuation, never drop other words or numbers.
+        heard = " ".join(re.findall(r"\w+", words.casefold()))
+        return heard == self.phrase or (
+            " " not in self.phrase and heard == "hey " + self.phrase
+        )
+
+    def push(self, block, decode):
+        gate = self.endpoint
+        event = gate.push(block)
+        if self.pending is not None:
+            # Keep tracking speech during inference. Never arm partway through
+            # the next utterance or play a stale cue after a decoder stall.
+            if gate.voiced or block.captured_at == _UNKNOWN_START:
+                self.deadline = _UNKNOWN_START
+            if self.pending.done():
+                words = self.pending.result()
+                self.pending = None
+                if (
+                    self.deadline != _UNKNOWN_START
+                    and block.captured_at <= self.deadline
+                    and self.matches(words)
+                ):
+                    at = self.started
+                    self.reset()
+                    return at
+        if event == "onset":
+            self.started = gate.onset_at
+            self.rejected = self.started == _UNKNOWN_START
+        if gate.onset_at == _UNKNOWN_START or len(gate.frames) >= 180:
+            self.rejected = True
+            # Keep VAD open through the next pause without retaining long speech.
+            gate.frames = gate.frames[-1:]
+        # Never match the tail of a long utterance or a damaged recording.
+        if (
+            isinstance(event, bytes)
+            and not self.rejected
+            and block.captured_at != _UNKNOWN_START
+            and self.pending is None
+        ):
+            self.pending = decode(event)
+            self.deadline = block.captured_at + 3
+        return None
+
+
 class Listener:
     def __init__(self, emit):
         self.emit = emit
         self.onset_at: float | None = None
         self.engine = speech_models.MicrophoneTranscriber()
+        self.wake_phrase = DEFAULT_WAKE
         self.pause = "Natural"
         self.playing = Event()
         self.rearm = Event()
@@ -1054,7 +1154,9 @@ class Listener:
                         "Selected microphone unavailable. Check the input and restart the assistant.",
                     )
                     return
-                detector = wake_detector() if mode in ("wake", "conversation") else None
+                detector = None
+                if mode in ("wake", "conversation"):
+                    detector = wake_detector(self.wake_phrase)
                 if mode != "once":
                     from faster_whisper.vad import get_vad_model
 
@@ -1229,6 +1331,18 @@ class Listener:
                 gate = Endpoint(self.pause)
                 ticks = 0
                 send("ready", mode)
+            if not armed and isinstance(detector, PhraseGate):
+                at = detector.push(block, decode)
+                if stop.is_set():
+                    return
+                if at is None or self.rearm.is_set():
+                    continue
+                armed = True
+                confirmed = damaged = False
+                ticks = 0
+                gate = Endpoint(self.pause)
+                self._onset(send, at)
+                continue
             if not armed:
                 raw.append(block)
                 wake_times.append(block.timing())

@@ -8,6 +8,7 @@ const commands = new Set([
   "pause",
   "interrupt",
   "microphone",
+  "wakePhrase",
   "speak",
   "review",
   "notes",

@@ -916,7 +916,8 @@ def test_study_choices_follow_invitation_and_local_controls_survive_signout(
         send("mic_mode", mode="chat")
         assert "Type or say" in ask("What can you do?")
         send("mic_mode", mode="wake")
-        assert "Hey Jarvis" in ask("What can you do?")
+        host.listener.wake_phrase = "Luna"
+        assert "“Luna”" in ask("What can you do?")
         send("mic_mode", mode="off")
         account.selected_models.return_value = ("main", None)
         assert "Side question, what is a tide?" not in ask("List capabilities")

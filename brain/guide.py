@@ -20,7 +20,7 @@ TOPICS = {
     "evidence": r"lesson (?:evidence|history|context)|last discussion|change my mind",
     "privacy": r"private|privacy|shar(?:e|ing)|sent|send(?:ing)?|leaves? my|cloud|data|openai",
     "architecture": r"architecture|built|implemented|written in|electron|python|under the hood|internally",
-    "voice": r"mic|microphone|voice|speech|hands[ -]?free|read aloud|listening|wake word|hey jarvis",
+    "voice": r"mic|microphone|voice|speech|hands[ -]?free|read aloud|listening|(?:wake|detection) (?:word|phrase)|hey jarvis",
     "models": r"models?|llm|provider|ollama|chatgpt|gpt|running on|offline",
     "vault": r"vault|search|retriev\w*|look up|find|index\w*",
     "memory": r"memor(?:y|ies)|remember\w*|forget|stor(?:e|ing)|sav(?:e|ing)|notes?",
@@ -103,7 +103,7 @@ def local_only(phrase):
         re.fullmatch(
             r"(?:(?:what|which) (?:model|llm|provider) (?:are you using|do you use)|"
             r"(?:what is|what's|what are|show me) (?:my|your|the) (?:current |active |selected )?"
-            r"(?:settings|model|provider|usage|quota|memory settings|voice settings)|"
+            r"(?:settings|model|provider|usage|quota|memory settings|voice settings|(?:wake|detection) (?:word|phrase))|"
             r"is (?:my|the) (?:mic|microphone|voice|read aloud) (?:on|off)|"
             r"how (?:many tokens|much (?:of my )?quota) have (?:you|i) used)",
             phrase,
@@ -137,6 +137,12 @@ def topic_for(phrase):
         r"(?:explain|describe|tell me about) (?:how you work|yourself)", phrase
     ):
         return "overview"
+    if re.fullmatch(
+        r"(?:what is|show me|how (?:do|can) i (?:set|change)) (?:my|your|the) "
+        r"(?:current )?(?:wake|detection) (?:word|phrase)",
+        phrase,
+    ):
+        return "voice"
     if _CONTROL.fullmatch(phrase) or _SESSION.match(phrase):
         return _lookup(phrase)
     # A product reference can identify the scope even when none of the
@@ -227,13 +233,17 @@ def details(topic, ui, *, study=False, local=True):
         read = ui.read_aloud if study else ui.speak.get()
         mode = {
             "chat": "hands-free",
-            "wake": "Hey Jarvis",
-            "conversation": "Jarvis with follow-ups",
+            "wake": "wake phrase",
+            "conversation": "wake phrase with follow-ups",
             "once": "one question",
         }.get(ui.mic_mode, "off")
         facts.append(
             f"The microphone is set to {mode}. Read aloud is {'on' if read else 'off'}."
         )
+        if local and (
+            phrase := getattr(getattr(ui, "listener", None), "wake_phrase", None)
+        ):
+            facts.append(f"The wake phrase is “{phrase}”.")
         if study:
             facts.append(f"Lesson mode is {ui.selected_mode or ui.activity.mode}.")
         else:
