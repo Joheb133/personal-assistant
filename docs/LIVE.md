@@ -6,15 +6,22 @@ The Windows client uses the same vault, SQLite configuration and legacy aliases 
 
 ## Athena study room
 
-On Windows, run `npm --prefix desktop ci` once from this checkout with Node.js 22.12 or later and npm. The install downloads Electron and local font and icon assets. The existing Python environment is still required. [Start Assistant.cmd](../Start%20Assistant.cmd) opens the study room with your usual provider and vault. [Try Assistant.cmd](../Try%20Assistant.cmd) uses temporary notes and excludes signed-in providers. If Electron is absent, either command opens the original Tk interface. [Start Classic.cmd](../Start%20Classic.cmd) always uses Tk.
+Install the [Windows dependencies](../README.md#reproduce) once per checkout. The desktop requires Python and Electron. [Start Assistant.cmd](../Start%20Assistant.cmd) starts the room and idle worker with your regular vault. [Try Assistant.cmd](../Try%20Assistant.cmd) opens a **Temporary vault** with sample notes. Practice excludes signed-in models, internet lookups and native window access. Saved device and voice settings still apply to Study Along. Wake phrase changes in practice are temporary. Study Along and T3 keep their own sessions and regular data.
 
 - **Study room** shows the model below the question box. Select a topic to fill in a question, then edit it or press Enter. Without a selected provider or portable Ollama, the room offers local tools. Topic cards then prepare a task for you to save. Model discussion requires a configured model. Open **Settings → Assistant models** in a regular session and restart after changing providers.
-- **My lessons** or **Ctrl+K** searches saved subjects. Choose a task or interest, or a note with a reviewed discussion. Check the preview and explicitly opt into model use for that opening if desired. **Start lesson** adds the subject to the study agenda. **Manage lesson evidence** opens the full editor and history.
+- **My lessons** or **Ctrl+K** searches saved subjects. Choose a task or interest, or a note with a reviewed discussion. Check the preview and explicitly opt into model use for that opening if desired. **Start lesson** adds the subject to the study agenda. **History** and **Use last discussion** appear on eligible subjects. Choose **Manage lesson evidence** or **Settings → Learning history** for review and privacy options.
 - **Voice** starts off. Choose a mode and click the microphone. **Review speech** lets you edit, continue or discard a spoken draft before sending it. On a narrow window, the top-right panel button reveals voice and usage. **Ctrl+Shift+M** stops listening in the focused window. **Pause all** or **Esc** also clears the current conversation and drafts. These desktop controls do not stop a separately invited browser session.
 - **Session usage** counts reported input and output once. Cached input is part of input, and reasoning is part of output. A dash means unavailable. A plus sign marks a partial sum. **Usage** lists model calls and the latest reported plan windows, if provided. The desktop request cap is separate from plan quota. Counters survive **New session** and clear when the desktop process exits.
-- **Classic controls** opens the original window in the same session. Audio configuration, lesson history editing and some reviews use native windows. Close the main classic window to return. This stops active capture, drops pending approvals and cancels outstanding work. Close the study room to end the desktop session.
+- **Tasks & capture** opens [Tasks](#side-questions-and-background-tasks) for side questions, background work and results, or [Window](#discuss-a-diagram) for invited capture. Closing the panel or minimising Athena stops capture and releases its shortcuts.
 
-Run `npm --prefix desktop test` after installation for the [Windows smoke test](../desktop/smoke.cjs). It uses a temporary profile, vault and database. It checks startup, local save and lesson preview, clearing, layout, and synthetic plan counters. It makes no provider request. For local screenshots run `node desktop/smoke.cjs --pictures`. The images stay in the ignored `.local` folder.
+### Startup help
+
+- **Electron missing or unable to load.** From the project folder run `npm ci --prefix desktop` with Node.js 22.12+ and npm, then retry the launcher. This also applies to [Assistant Models.cmd](../Assistant%20Models.cmd). Check the [Python environment](../README.md#reproduce) if the controller cannot start. There is no second desktop interface.
+- **Disconnected.** Check the launcher for errors, close the room and reopen it. If the standalone picker disconnects, reopen **Assistant Models.cmd**.
+- **No tutor model.** Without a selected plan or portable Ollama, you can still save, search, preview lessons and use [local help](#ask-athena-about-the-app). For model discussion, configure a provider in a regular session. If the selected account prevents startup, use the standalone model picker to reconnect or switch to local mode. If an account has changed, choose **Refresh accounts**, select the account and **Load models** again.
+- **Settings didn't take effect.** Check the model below the question box. Changing the default applies to a new desktop process or Study Along invitation. **New session** clears the discussion within the existing process.
+
+For development, use the [headless and offscreen checks](SIMULATION.md#hidden-desktop-checks).
 
 <a id="ask-luna-about-the-app"></a>
 
@@ -28,11 +35,11 @@ If an app question goes to ordinary chat, start it with “About Athena,”. For
 
 ## ChatGPT plan
 
-[Assistant Models.cmd](../Assistant%20Models.cmd) and the desktop **Advanced → Assistant Models** button open a shared Windows account picker. Choose **Continue with ChatGPT**, approve the plan grant in your default browser, choose a model, then **Test and use**. A short test consumes plan usage. Restart the client and start a fresh Study Along session. Both show the selected model. [Manage usage](https://chatgpt.com/settings/usage) lets you check limits and control access. See [OpenAI's sign-in guide](https://developers.openai.com/siwc/token-sharing-open-source) for eligibility and registration.
+In a regular session click the model below the question box or choose **Settings → Assistant models**. [Assistant Models.cmd](../Assistant%20Models.cmd) opens the same Electron picker without starting a discussion, opening the vault or using the microphone. Choose **Continue with ChatGPT**, approve the plan grant in your default browser and select your model. **Test and use** sends one short prompt per distinct model and saves the selection only after successful checks. This consumes plan usage. Restart Athena or begin a fresh Study Along invitation. [Manage usage](https://chatgpt.com/settings/usage) lets you check limits and control access. See [OpenAI's sign-in guide](https://developers.openai.com/siwc/token-sharing-open-source) for eligibility and registration.
 
 **Live usage.** The desktop session summary and Study Along's expandable counter show dispatched requests against the app's local cap. The separate quota line shows the latest primary and secondary percentages only if the response carries Codex usage headers. These windows may include other activity. Use **Manage usage** for the authoritative account view. No polling, sign-in or extra inference is triggered by opening the counters.
 
-Open **Usage details** on desktop to inspect individual calls and copy the session counters as JSON before closing. Each call includes its model, conversation branch, start offset and elapsed milliseconds. Cached input is part of input. Reasoning is part of output. Missing counts appear as -- and partial sums show reporting coverage. A cancelled request may consume quota without returning counts. Tracking is in memory for this client session only and excludes prompts, replies, credentials and vault data. It does not collect usage from independent T3 threads.
+On desktop, **Usage** lists model, branch, tokens and timing for each call. **Copy counters** copies session data as JSON. A cancelled request may consume quota without returning counts. Tracking is in memory for this client session and excludes prompts, replies, credentials and vault data. It does not collect usage from independent T3 threads.
 
 
 - Use **Load models** for an existing account or **Continue with ChatGPT** to reconnect. Select **Add a ChatGPT account** before signing in to a different account. **Sign out** removes its tokens and attempts remote revocation. Check ChatGPT settings if remote revocation fails. The encrypted registration and stable host ID remain for reconnection. Credentials use Windows DPAPI under `%LOCALAPPDATA%\Jarvis Study Along`, outside the vault.
@@ -64,7 +71,7 @@ ChatGPT manages plan allowance and credit use. A request count cannot guarantee 
 
 The [Windows client](../brain/live.py) can exercise [one tool-using turn](specifications/agent.md#desktop-submission) with synthetic data. The ordinary launcher and Send button keep the existing discussion route. There is no stored switch, account connection or new vault access.
 
-On Windows with Tk and the project test dependencies, run the [disposable client checks](../tests/test_desktop_turn.py) from the project root.
+With the project test dependencies, run the [disposable client checks](../tests/test_desktop_turn.py) from the project root.
 
 ```powershell
 $env:PYTHONUTF8 = "1"
@@ -72,11 +79,11 @@ $env:AI_TEACHER_EMBEDDINGS = "off"
 .\.venv\Scripts\python.exe -m pytest -q -s tests/test_desktop_turn.py
 ```
 
-The tests drive hidden client windows with a recording fake provider and in-memory tools. Speech tests run the real queue workers with fake synthesis and an in-memory output, including withdrawal during playback, replay and return from an aside. They use no audio device. The timing check prints first and repeated measurements for a direct answer, visible progress and the answer after a read. It deliberately holds the second reply until progress is visible. These figures measure local UI and queue delivery and exclude synthesis and hardware.
+The tests drive the headless Python controller with a recording fake provider and in-memory tools. Speech tests run the real queue workers with fake synthesis and an in-memory output, including withdrawal during playback, replay and return from an aside. They use no audio device. The timing check measures progress and delivery to the local speech queue. It excludes Electron rendering, synthesis and hardware.
 
 To try a different synthetic exchange, adapt `Fixture.prepare` and the linked-read test. The trusted caller passes `client.send(native=fixture.prepare)` with a draft in the editor, or `client.send(spoken=words, native=fixture.prepare)` for a simulated transcription. Keep the frame detached and related notes off. Supply a session budget on the fake discussion client.
 
-Choose **Save once**, **Skip** or **Cancel all** in the task preview. Only the **Save once** button approves that task. Typing or saying “Save once” creates no task or ordinary note.
+The trial task preview offers **Save once**, **Skip** or **Cancel all**. Only **Save once** on the current, visible preview in a focused room approves that task. Typing or saying “Save once” creates no task or ordinary note.
 
 Use the application status to check a save. The trial filters known protocol fragments and English completion claims from provider text. The filter can miss paraphrases or hide a sentence that uses the same words.
 
@@ -94,27 +101,29 @@ Try “Quick answer, what does KV stand for?” The optional second model handle
 
 If you change or remove the quick model while a session is open, reopen the session to use the new selection. Help hides examples that would still request the old model. A session opened without a quick model uses its primary model for side questions.
 
-Ordinary questions use at most one model. For a standalone question, **Brief + detail (2 calls)** or “Brief and detail, explain KV caching” sends the same question to both selected models concurrently. The quick model gives an intuitive overview. The main model prepares a more detailed answer separately. Only the overview can speak automatically. Ask “Read the results” for the details. This uses two plan requests. The two models can disagree and either can finish first.
+Ordinary questions use at most one model. For a standalone question, **Brief + detail · 2 calls** or “Brief and detail, explain KV caching” sends the same question to both selected models concurrently. The quick model gives an intuitive overview. The main model prepares a more detailed answer separately. Only the overview can speak automatically. Ask “Read the results” for the details. This uses two plan requests. The two models can disagree and either can finish first.
 
 “Can you hear me?”, “What time is it?” and “What day is it?” have built-in local replies for text-only questions. The clock comes from this PC. These replies skip both discussion models.
 
 ## Side questions and background tasks
 
-The desktop and Study Along can each keep one main discussion, one side question and one explicitly requested background task in the current session. A provider may queue simultaneous requests, especially on local hardware. You can experiment with a single model before enabling a second one.
+The desktop and Study Along can each keep one main discussion, one side question and one explicitly requested background task in the current session. A provider may queue simultaneous requests, especially on local hardware. On desktop, open **Tasks & capture → Tasks**. Enter the question in the composer and choose an action instead of pressing Enter. These tasks omit attached window frames. **Suggest experiment** looks for a connection between saved subjects.
 
 | What you want | What to do |
 | --- | --- |
 | A moment to think | Say “Hold on.” Speech pauses and the original answer can finish arriving. If recognition returns no words, previously playing speech can resume automatically. |
 | A definition mid-explanation | Say “Side question, what's a key?” or “While you're thinking about that, what is attention?” You can also type a question and choose **Side question**. |
-| The original answer | Say “Go on” or choose **Back to answer**. **Resume** reads from the first unfinished phrase. A regular new question replaces the main discussion turn and drops any outstanding side reply. |
+| The original answer | Say “Go on” or choose **Back to answer**. **Resume speech** reads from the first unfinished phrase. A regular new question replaces the main discussion turn and drops any outstanding side reply. |
 | Time to consider a problem | Enter a standalone question and choose **Think in background**. Or say “Think about how to practise derivatives in the background.” No external search occurs. |
-| A reference lookup | Choose **Research…** or say “Research backpropagation in the background.” Check the editable topic and choose **Search Wikipedia** to send it. Cancelling the review sends nothing to Wikipedia. |
-| Progress or results | Say “Are you still working?” or “What did you find?” Use **Results** on desktop or expand the background card in Study Along. **Read result aloud** explicitly switches speech to the result. |
+| A reference lookup | Choose **Review Wikipedia search** on desktop or say “Research backpropagation in the background.” Check the topic. Use **Edit topic** and **Review changes** if needed, then **Search Wikipedia** to send it. Cancelling the review sends nothing to Wikipedia. |
+| Progress or results | Say “Are you still working?” or “What did you find?” Use **Results** or the active task’s **Details** on desktop or expand the background card in Study Along. **Read result aloud** explicitly switches speech to the result. |
 | Stop work | Say “Cancel background task” or press **Cancel task**. Desktop **Pause all** and Study Along **Interrupt** also cancel in-flight work. Cancellation discards late results. Requests already submitted may have used plan allowance. |
 
 Side questions can use recent discussion, the current question and progress through the last reply. The assistant distinguishes generated text from completed playback. It cannot know whether you heard a phrase. An aside uses no new frame, lesson passage or note search. The latest side exchange and a requested background result can inform a follow-up. Neither is filed as another course question. Study Along still records the original question and its completed answer.
 
-Answer an action preview directly using **Send**, Enter or voice. Wait until the preview appears before speaking. A spoken decision, including a player choice, applies only to the prompt visible when you started speaking. Editing a lookup topic or replacing the preview requires a fresh decision. If the editor contains an earlier dictation, clear it before dictating a confirmation. Adding more words cannot approve an earlier draft.
+For an ordinary chat proposal, focus Athena and scroll to the prompt. Reply with **Send**, Enter or voice. A spoken decision, including a player choice, applies only to the prompt visible when you started speaking. Clear any earlier dictation before dictating a confirmation.
+
+For a Wikipedia search or window review, check the full preview and scroll to the end to enable approval. Losing focus, editing the topic or replacing the preview invalidates the earlier review. Check the current preview before giving a fresh decision.
 
 The microphone keeps a short lead-in to catch soft speech. Background noise close to a preview can make the start of a reply uncertain. If audio drops out during a reply, the assistant discards that recording, including any early transcript. If a confirmation is refused, ask for a fresh preview and pause briefly before answering, or type the decision.
 
@@ -124,9 +133,7 @@ Starting a side question, background task or lookup retires the preview, even if
 
 ## Try it
 
-On the provisioned PC, double-click **Start Assistant.cmd** in the project root for discussion, local speech and the session worker. Ask “Give me a briefing” to review work, interests and suggestions. “What can you do right now?” gives contextual examples. “List capabilities” lists available actions and limitations. The following manual commands are for running the client without the bundled server and worker.
-
-Run these commands from the repository in a Windows desktop session with Python, Tk, Windows PowerShell and a headset. This PC already has the dependencies and weights. On another PC install them once before opening the client.
+On the provisioned PC, double-click **Start Assistant.cmd** in the project root for discussion, local speech and the session worker. Ask “Give me a briefing” to review work, interests and suggestions. “What can you do right now?” gives contextual examples. “List capabilities” lists available actions and limitations. For a manual session without a provider or worker, start with the [desktop setup](../README.md#reproduce). These commands install speech support and open the Electron room.
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -e ".[live,voice]"
@@ -138,26 +145,26 @@ Run these commands from the repository in a Windows desktop session with Python,
 
 The optional `brain.speech_models` installer adds about 986 MB of weights, including [NVIDIA Parakeet TDT 0.6B v3 in ONNX format](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx) ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)) and [full-precision Kokoro](https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0). Downloads run only during explicit installation. The app can also run with Whisper and the smaller Kokoro model.
 
-1. Type a request and press **Enter** to send. **Shift+Enter** adds a line. **Dictate** listens for one utterance and lets you edit the draft. You can also pick a continuous microphone mode.
+1. Type a request and press **Enter** to send. **Shift+Enter** adds a line. **More actions (+) → Dictate into draft** listens for one utterance and lets you edit the draft. You can also pick a continuous microphone mode.
 2. Try “Save an idea about a puzzle game using two clocks” and “Find my ideas about clocks”. An explicit save writes to your vault. Interests stay off the study agenda until you choose to start. Ideas, projects and problems queue exploration. Interrupting cannot undo a write already in progress.
-3. Try “Read your answers aloud” or “Speak a little slower”. **Advanced** contains the manual Find, Save and Discuss actions, window picker, speech replay buttons, model and background controls. Enable **Discuss with related notes** when you want up to three relevant excerpts included with a discussion.
-4. **Interrupt** cancels the turn and discards pending action proposals, search and sharing reviews. It ignores speech still being recognised or waiting to be processed. The microphone mode stays the same for your next utterance. **Stop mic & work** or **Ctrl+Shift+M** in the main window does the same and also disarms the microphone and cancels background work. In continuous microphone modes, saying “stop listening” or “microphone off” has the same effect as **Stop mic & work**. **Pause all** or **Esc** also clears the draft, visible conversation, session controls, selected window and replay. Capture and the wake detector start off.
+3. Try “Read your answers aloud” or “Speak a little slower”. Choose **Save a note** or **Find in vault** in the sidebar. Use the × beside the mode to return to discussion. Enable **Include related notes** under **Settings** or **More actions** to include up to three relevant excerpts with a discussion. The **Notes** badge lets you switch it off.
+4. **Interrupt** cancels the turn and discards pending action proposals, search and sharing reviews. It ignores speech still being recognised or waiting to be processed. The microphone mode stays the same for your next utterance. **Ctrl+Shift+M** in the focused room does the same and also disarms the microphone and cancels background work. In continuous microphone modes, saying “stop listening” or “microphone off” has the same effect as **Ctrl+Shift+M**. **Pause all** or **Esc** also clears the draft, visible conversation, session controls, selected window and replay. Capture and the wake detector start off.
 
 ## Lessons from saved tasks
 
 1. Discuss an example in the desktop app. You might finish with “I want to learn about KV cache tomorrow, can you add that to my vault as a task?” Check the task and date on the preview before approving. You can also use an existing task.
-2. Open **Lessons**. Choose **Tasks**, **Interests** or **Notes** and search by title or text. Due reminders appear first. Check the short ID when titles match. A task alone is enough to start. For an interest or note you wrote, attach an explanation first. Only the title and approved lesson fields appear in that preview.
-3. Before the next discussion, choose **Use last discussion…** to attach context. Highlight your explanation and choose **My explanation**. You can also select your question separately and choose **My open question**. If the tutor finished answering, highlight the relevant part and choose **Keep selected tutor feedback**. Check that the quote makes sense in context. The app verifies the words against the reply. You decide whether the advice is sound.
+2. Open **My lessons**. Choose **Tasks**, **Interests** or **Notes** and search by title or text. Due reminders appear first. Check the short ID when titles match. A task or interest alone is enough to start. Attach an explanation to a note first. Opening a review interrupts any reply in progress and clears pending approvals. Only the title and approved lesson fields appear in that preview.
+3. Before the next discussion, choose **Use last discussion** to attach context. Highlight your explanation and choose **My explanation**. You can also select your question separately and choose **My open question**. If the tutor finished answering, highlight the relevant part and choose **Tutor feedback**. Check that the quote makes sense in context. The app verifies the words against the reply. You decide whether the advice is sound.
 4. Review the chosen text. Choose **Save selection** to keep the highlighted text with this subject. This leaves your study agenda unchanged. **Pause all** clears the current exchange from the app. A new session can still use the excerpts you saved.
-5. When you return, open **Lessons**, select the subject and check the preview. For a model explanation, enable **Send only this preview once**. With sharing off, **Start lesson** opens the local preview. Either choice adds the subject to your study agenda, preserves any reminder and leaves mastery and review dates alone.
+5. When you return, open **My lessons**, select the subject and check the preview. For a model explanation, enable **Send only this preview once**. With sharing off, **Start lesson** opens the local preview. Either choice adds the subject to your study agenda, preserves any reminder and leaves mastery and review dates alone.
 
-The one-use choice resets when you switch subjects or open the history. It is separate from **Discuss with related notes**. The opening uses only the displayed subject and lesson fields. It omits previous chat, frames, other notes, local IDs and the rest of the original exchange. When you select ChatGPT the preview goes to OpenAI. The opening stays out of later ordinary chat history. Turn off **Allow a follow-up question** to request a short explanation without a quiz. Your existing no-question setting takes precedence.
+The one-use choice resets when you switch subjects or open the history. It is separate from **Include related notes**. The opening uses only the displayed subject and lesson fields. It omits previous chat, frames, other notes, local IDs and the rest of the original exchange. When you select ChatGPT the preview goes to OpenAI. The opening stays out of later ordinary chat history. Turn off **Allow a follow-up question** to request a short explanation without a quiz. Your existing no-question setting takes precedence.
 
 The note holds the selected text locally, with source and time information. The limits are 500 characters for the task or subject title, 1,600 for the explanation, 400 for a separate question and 600 for tutor feedback. The preview can focus on a shorter passage from a long explanation. Review it before sharing. [Idle preparation](WORKER.md) is optional. A separate T3 session can read the checkpoint through `read_memory`. Its provider can receive that result under T3's own permissions.
 
 ### Follow a change of mind
 
-Choose the same subject after another discussion, then **Use last discussion…**. Highlight the new passages and choose how to save them.
+Choose the same subject after another discussion, then **Use last discussion**. Highlight the new passages and choose how to save them.
 
 | Choice | What stays |
 | --- | --- |
@@ -169,19 +176,19 @@ Each subject can hold 12 reviewed discussions. At the limit the app leaves the h
 
 Choose **History** to inspect the local timeline. A prepared entry shows a date, speaker, excerpt and the reason for its label. An earlier tutor reply stays with its own attempt. Possible conflicts stay unsettled. These labels come from simple English wording rules and can miss a change or group statements incorrectly. **Back to preview** shows the smaller selection eligible for sharing. While preparation is pending or unavailable, **History** shows the approved words in order without inferred labels. You can start from the latest selection. For a local account of the saved evidence, select the subject and ask “Why do you think that?”
 
-**Mark resolved** removes all saved questions and feedback and records that you resolved the question. **Remove context…** clears the full lesson history. Correcting the underlying note clears its lesson context. Forgetting the note deletes its local record. Previously shared messages, backups and independent teaching records remain separate.
+Open **Resolve or remove evidence** to change saved context. **Mark resolved** removes all saved questions and feedback and records that you resolved the question. **Remove feedback** keeps the questions. **Remove questions** also removes associated feedback. **Remove context** clears the full lesson history. Check the confirmation before applying a change. Correcting the underlying note clears its lesson context. Forgetting the note deletes its local record. Previously shared messages, backups and independent teaching records remain separate.
 
 ### Review a new task with your explanation
 
-The desktop starts in **Saved subjects only**. To try the local pilot, open **Lessons**, choose **Review new tasks** and close the window. This applies to future discussions in this session. Nothing is saved automatically. To submit locally without a discussion provider, launch `.\.venv\Scripts\python.exe -m brain.live` with no model flags.
+The desktop starts in **Saved subjects only**. To try the local pilot, open **My lessons → Manage lesson evidence**, choose **Review new tasks** and close the dialog. This applies to future discussions in this session. Nothing is saved automatically. To submit locally without a discussion provider, launch `.\.venv\Scripts\python.exe -m brain.live` with no model flags.
 
 1. Submit your explanation followed by one request for tomorrow. For example, “I picture a phone directory. Can I rule out half the names if they are shuffled? I want to study binary search tomorrow, can you add that to my vault?”
-2. Open **Lessons · Review task** and choose **Review tomorrow’s task…**. Opening Lessons interrupts any reply still in progress and clears the ordinary approval prompt. You can proceed even if the answer failed. Only a finished reply offers tutor feedback. Saying “yes” at the ordinary prompt saves the reminder alone.
+2. When **Review task** appears beside **My lessons**, open **Manage lesson evidence → Review tomorrow’s task**. Opening the review interrupts any reply still in progress and clears the ordinary approval prompt. You can proceed even if the answer failed. Only a finished reply offers tutor feedback. Saying “yes” at the ordinary prompt saves the reminder alone.
 3. Check the date and wording. Highlight your own explanation, optionally select an open question and any useful tutor feedback, then choose **Save task and excerpts**. This writes one local reminder. It makes no model request and leaves your study agenda alone. The original discussion still uses your selected discussion provider. Starting a lesson later has its own sharing choice.
 
 Both excerpt paths accept submitted keyboard text, deliberately submitted dictation or speech confirmed through **Review speech**. Hands-free submissions without review, frames and discussions with related notes are ineligible. A quotation or recognised source attribution can disqualify the whole passage, even if you highlight just a few words. Restate your own reasoning in a fresh discussion. The app cannot detect every paraphrase or identify the speaker of recorded audio.
 
-**Private · no excerpts** blocks both paths for new discussions. The **Lessons** selector asks before clearing the session, including drafts and microphone activity. **Pause all** clears the current exchange, turns off new task reviews and keeps an active private setting until you leave it or close the client. Private mode still permits deliberate note saves, opening existing lessons and ordinary provider requests. It does not change settings in T3 or Study Along.
+**Private · no excerpts** blocks both paths for new discussions. Switching into or out of private mode in **Manage lesson evidence** asks before clearing the session, including drafts and microphone activity. **Pause all** clears the current exchange, turns off new task reviews and keeps an active private setting until you leave it or close the client. Private mode still permits deliberate note saves, opening existing lessons and ordinary provider requests. It does not change settings in T3 or Study Along.
 
 ### Inspect, correct or forget a memory
 
@@ -189,7 +196,7 @@ Type **Memory status** in the desktop chat to see the current session mode and t
 
 | Say or type | What happens |
 | --- | --- |
-| “Pause memory” | Blocks new discussion excerpts for this vault across restarts. It also disables **Discuss with related notes**. |
+| “Pause memory” | Blocks new discussion excerpts for this vault across restarts. It also disables **Include related notes**. |
 | “Resume memory” | Allows deliberate selection again. New task reviews stay off until you choose them. |
 | “Start a private session” | Blocks new discussion excerpts and related note lookup in this desktop session only. |
 | “End private session” | Starts a fresh standard session. A vault pause still applies. |
@@ -199,7 +206,7 @@ Type **Memory status** in the desktop chat to see the current session mode and t
 
 Changing either setting clears the current chat, drafts, pending actions and microphone session. Type or review speech to resume memory, end a private session or submit a correction to an explanation. You can still deliberately save a note, open an earlier lesson and send a request to the configured model. Private mode does not turn off that model or change other apps’ permissions.
 
-Choose the subject under **Lessons** or find a note in chat. Check the title and short identifier in the confirmation. Say **yes** within one minute to approve that exact change or **cancel** to keep the record. A different selection or an edit invalidates the approval.
+Choose the subject under **My lessons** or find a note in chat. Check the title and short identifier in the confirmation. Say **yes** within one minute to approve that exact change or **cancel** to keep the record. A different selection or an edit invalidates the approval.
 
 | Request | Scope |
 | --- | --- |
@@ -233,7 +240,7 @@ Two short rewinds near the same point can prompt a different example on the next
 
 ## Voice modes
 
-Open **Settings → Wake phrase** in the study room. Choose **Use Athena**, or type one to four words and select **Save**. Use English letters and spaces, at least three letters and up to 32 characters. **Restore Hey Jarvis** returns to the original detector. Classic and Study Along offer the same field in **Audio settings**. Saving switches off this microphone. Reopen any other running client to pick up the shared setting. A practice session keeps its phrase only until you close it.
+Open **Settings → Wake phrase** in the study room. Choose **Use Athena**, or type one to four words and select **Save**. Use English letters and spaces, at least three letters and up to 32 characters. **Restore Hey Jarvis** returns to the original detector. The phrase is also available in **Audio settings** on desktop and in Study Along. Saving switches off this microphone. Reopen any other running client to pick up the shared setting. A practice session keeps its phrase only until you close it.
 
 Your saved phrase stays the same, including any previous choice of “Luna”. With the Athena preset, select **Athena** under **Voice** and click the microphone. Say “Athena” or “Hey Athena” by itself. Wait for “Yes?” and ask your question. The optional “Hey” works for any single name. Say a multiword phrase exactly as saved. To check the active setting, ask “What's my wake phrase?”
 
@@ -245,13 +252,13 @@ Open listening uses a local Silero speech check after initial voice detection. T
 
 Spoken discussion favours a short first explanation for unfamiliar concepts. Ask for detail directly to skip the introduction. Ordinary discussion stays conversational. These are instructions to the model, so results vary. Emoji and common sound cues are stripped before synthesis. When asked to pick up where it left off, the assistant can reference up to two recently completed speech segments in memory. Device buffering and partially spoken sentences make the position approximate.
 
-**Troubleshooting.** Stop the assistant microphone, then run [Check Microphone.cmd](../Check%20Microphone.cmd). It checks the selected device for 12 seconds without transcribing or saving audio. Speak after the prompt. Look for a rising peak on your connected socket and 600 blocks in roughly 12 seconds. A wake score of 0.5 or higher triggers detection. If your voice registers but the phrase does not, test **Dictate** to separate speech recognition from wake detection. A flat meter or zero samples calls for checking routing, input mute and hardware gain first.
+**Troubleshooting.** Stop the assistant microphone, then run [Check Microphone.cmd](../Check%20Microphone.cmd). It checks the selected device for 12 seconds without transcribing or saving audio. Speak after the prompt. Look for a rising peak on your connected socket and 600 blocks in roughly 12 seconds. For “Hey Jarvis”, a wake score of 0.5 or higher triggers detection. If your voice registers but the phrase does not, test **Dictate into draft** to separate speech recognition from wake detection. A flat meter or zero samples calls for checking routing, input mute and hardware gain first.
 
-Open **Audio settings** on the desktop or in Study Along after **Follow along**. Select the microphone and speech output. Choose **1** or **2** for a particular interface socket. **Auto** uses the louder channel in each 20 ms block. Choose a **Speaking voice** and use **Save and test output** to hear it. **Automatic** transcription prefers Parakeet and falls back to local Whisper if unavailable. Choose **Whisper** to force it. Applying session spellings also selects Whisper while the hints are active. Saving stops the current turn and microphone in this client. Select a listening mode again and check the input meter.
+Open **Settings → Audio settings → Devices & voice** or the sliders beside **Voice**. In Study Along, open **Audio settings** after **Follow along**. Select the microphone and speech output. Choose **1** or **2** for a particular interface socket. **Auto** uses the louder channel in each 20 ms block. Choose a **Speaking voice**. On desktop choose **Save audio** or **Save and test output** to hear a sample. **Automatic** transcription prefers Parakeet and falls back to local Whisper if unavailable. Choose **Whisper** to force it. Applying session spellings also selects Whisper while the hints are active. Saving on desktop stops the mic, cancels current work and discards any speech draft. Choose a listening mode and click the microphone again. If device discovery fails, reconnect the device and choose **Retry devices**.
 
 Both clients share `data/voice/audio.json` on this PC. Existing microphone preferences carry over until the first save. A running microphone in another client keeps its device until restarted. Reopen the app or session after connecting new hardware. A missing pinned device produces an error. Choose **System default** to follow Windows again. These settings affect the assistant's speech and microphone, leaving video playback, Windows and T3 device settings unchanged.
 
-**Push to talk** is the default. Dictate produces an editable desktop draft. Speak in the browser pauses the player and asks one question. Switching to either one-shot action disarms any open microphone mode.
+The microphone starts off. **Dictate into draft** produces an editable desktop draft. Speak in the browser pauses the player and asks one question. Switching to either one-shot action disarms any open microphone mode.
 
 **Hey Jarvis** uses a local detector trained for that phrase. Custom phrases use local speech recognition on short clips of nearby speech while waiting. The app discards those transcripts after comparison. They never enter chat or the vault. This takes more processing and can add a short delay. Choose a distinctive phrase that the recogniser spells reliably. Anyone nearby can trigger it.
 
@@ -261,7 +268,9 @@ Both clients play “Yes?” through the selected output even when **Read aloud*
 
 Say “stop listening” during a recognised turn or use the visible controls. In the desktop main window, **Ctrl+Shift+M** disarms the microphone and cancels speech. **Interrupt** ends one-shot dictation and discards any unfinished transcript. A continuous desktop mic mode stays active for your next utterance. In Study Along, **Interrupt** disarms the microphone. The desktop microphone times out after 15 minutes without detected interaction. In Study Along the activity timeout applies, so continuous playback keeps an explicitly selected mic mode active.
 
-**Review speech** pauses the desktop microphone after a spoken question and offers an editable draft. Choose **Discuss**, **Continue speaking** or **Discard**. The regular editor is separate. **Advanced → Session spellings** accepts up to eight comma-separated terms of 32 characters each. Select **Apply** after editing. Escape clears the spellings and the draft. Ordinary desktop **Dictate** places text in the editor.
+**Review speech** pauses the desktop microphone after a spoken question and offers an editable draft. Choose **Send**, **Continue speaking** or **Discard**. The regular editor is separate.
+
+In **Settings → Audio settings → Conversation**, enter up to eight comma-separated **Session spellings** of 32 characters each. Select **Apply conversation settings** for these hints, **Feedback** and **Preload on speech**. Applying clears pending approvals. To remove the hints, clear the field and apply again. **Esc** clears the whole session, including spellings and drafts. Feedback and preloading reset when Athena closes.
 
 ### Thinking aloud
 
@@ -269,18 +278,18 @@ In an open microphone mode on desktop or in Study Along, say **“Let me think o
 
 “Give me a moment” also starts a hold. With speech and questions enabled, the assistant can acknowledge a hold or presence check once. Speaking again interrupts that acknowledgement. The assistant stays quiet during ordinary thinking pauses. It can recognise some incomplete clauses automatically. If your opening sentence sounds like a complete request, use the explicit hold first.
 
-After 30 seconds of quiet, unfinished text moves to review and the microphone switches off. **Continue speaking** adds one more dictation and returns to review. Edit the wording, choose **Discuss** on desktop or **Send** in Study Along, or discard it. Review also opens if a draft exceeds 12,000 characters or the provider cannot fit an ordinary question with its evidence. Shorten it before retrying. If a single recognition result takes the draft past 24,000 characters, the client reports the failure and sends nothing. A recording gap can also require a fresh start.
+After 30 seconds of quiet, unfinished text moves to review and the microphone switches off. **Continue speaking** adds one more dictation and returns to review. Edit the wording, choose **Send**, or discard it. Review also opens if a draft exceeds 12,000 characters or the provider cannot fit an ordinary question with its evidence. Shorten it before retrying. If a single recognition result takes the draft past 24,000 characters, the client reports the failure and sends nothing. A recording gap can also require a fresh start.
 
 Speech stays with the original screen selection or sampled lesson position. Changing the source can clear a draft. An expired frame or approval needs a fresh selection or review. Study Along pauses the video on the first onset. If the player advances briefly before pausing, a later frame cannot stand in for the one you asked about. See the [spoken draft rules](specifications/voice.md#local-baseline).
 
 ## Speech controls
 
-- With **Read aloud**, short answers play continuously. For a lesson the player can pause before a separate example or paragraph. A length limit also breaks up long explanations. Say “Go on” or choose **Resume / next** for one more step. Say “Read the rest” or choose **Read rest** to finish without pausing. These actions use the current answer without a model request. The complete response stays on screen.
+- With **Read aloud**, short answers play continuously. For a lesson the player can pause before a separate example or paragraph. A length limit also breaks up long explanations. Say “Go on” or choose **Resume speech** for one more step. Choose **Read the rest** to finish without pausing. These actions use the current answer without a model request. The complete response stays on screen.
 - The player never inserts a spoken check-in. The model can ask a question when it needs clarification. Use “No questions” to suppress follow-ups, “Conversation mode” for continuous discussion or “Learning mode” to switch back. Side answers and most media discussions play continuously.
-- **Pause speech** stops playback while the answer can keep arriving. **Resume / next** starts at the first unfinished phrase. **Restart** starts the current answer again. **Repeat last** replays one sentence and leaves your position intact.
+- **Pause speech** stops playback while the answer can keep arriving. **Resume speech** starts at the first unfinished phrase. **Restart answer** starts the current answer again. **Repeat last phrase** replays one sentence and leaves your position intact.
 - Say “Resume speech”, “Restart the answer”, “Repeat the last two sentences” or “Repeat the part about caching”. The last example finds a sentence using matching words. Use the buttons to avoid microphone recognition entirely. In Study Along, plain “resume” controls the video.
 - Replay uses only the current answer. While you listen, Kokoro can prepare the first clip of the next step in memory. It synthesises other clips on demand, even if **Read aloud** was off. Starting to speak suspends the main reply. Pressing **Interrupt** or asking a replacement question cancels generation. **Pause all**, seeking in Study Along and ending a session clear the replay buffer.
-- If an output stream fails, Athena retries the incomplete phrase three times over about three seconds. If it stays offline, reconnect the device and say “Resume speech” or use **Advanced → Resume / next** on desktop. **Read aloud** stays enabled. Windows buffering can repeat a few words. If Bluetooth silently routes audio elsewhere, the app cannot tell what you actually heard. Use **Restart** or **Repeat last**. Pick a named output in **Audio settings** if you want to avoid following the system default.
+- If an output stream fails, Athena retries the incomplete phrase three times over about three seconds. If it stays offline, reconnect the device and say “Resume speech” or use the matching playback button. **Read aloud** stays enabled. Windows buffering can repeat a few words. If Bluetooth silently routes audio elsewhere, the app cannot tell what you actually heard. Use **Restart answer** or **Repeat last phrase**. Pick a named output in **Audio settings** if you want to avoid following the system default.
 - **Feedback** defaults to **Off**. **Tone** plays two soft notes if no phrase is ready after 1.2 seconds. It resets when the app or panel closes. The wake acknowledgement still plays after the selected phrase.
 - In **Audio settings → Pause before sending**, **Natural** normally waits for 0.9 seconds of detected quiet. When a tentative transcript is ready, it can shorten that to 0.52 seconds for a recognised control or presence check, or 0.7 seconds for some complete questions. **Relaxed** waits for 1.6 seconds and **Quick** uses a fixed 0.42 seconds. Natural and Relaxed allow another 0.7 seconds for unfinished phrases ending with words like “because” or “and”. Save, then re-enable your mic. For unlimited editing time, use **Review speech**.
 
@@ -296,7 +305,7 @@ Run `python -m scripts.voice_smoke` with the portable voice and discussion model
 
 Preloading now waits for the listener to finish the spoken request. An unfinished draft uses no discussion request. The earlier timing measurements below used preloading at the start of speech.
 
-Select **Advanced → Preload on speech** on the desktop or use **More options** in Study Along. It is off by default. Set `AI_TEACHER_VOICE_WARMUP=1` in the launching environment to start with it checked. The desktop prepares the selected discussion model. Study Along prepares the 8B text model, so a visual question can still incur a model switch. Passive following never triggers the preload. A speculative load lasts about 30 seconds. A completed answer normally keeps the model resident for 60 seconds.
+On desktop, enable **Preload on speech** under **Audio settings → Conversation** and choose **Apply conversation settings**. In Study Along, use **More options**. It is off by default. Set `AI_TEACHER_VOICE_WARMUP=1` in the launching environment to start with it checked. The desktop prepares the selected discussion model. Study Along prepares the 8B text model, so a visual question can still incur a model switch. Passive following never triggers the preload. A speculative load lasts about 30 seconds. A completed answer normally keeps the model resident for 60 seconds.
 
 The RX 9070 XT trial used Qwen3 8B, warm local Whisper and Kokoro, and ten pairs of questions per policy. These are seconds from the end of synthetic speech to the first non-silent audio sample available for playback. The physical output device, wake phrase recognition and a real competing workload were outside the measurement.
 
@@ -326,10 +335,12 @@ Local discussion requires a trusted Ollama server on loopback port 11434 or the 
 
 - Say “What's on my screen?” for a one-off inspection or “Watch this window” for short local replay. Keep the intended app in the foreground while asking. Repeat the `--exclude` flag to block executable names. A window changing identity or title can end capture.
 - Ask “What just happened?” to see the relevant evidence. Check the question, selected samples and destination before saying “Use this once”. A remote review expires with the evidence. Earlier images are never automatically reattached.
-- **Advanced → List windows** selects a window explicitly. **Snapshot** takes a single image. **Watch** uses the chosen inputs. The short frame picker under **Discuss with** shows up to eight changed frames for at most 45 seconds. The separate replay buffer defaults to 60 seconds. [Window and audio limits, shortcuts and player controls](WINDOWS.md)
-- “Stop following” or **Clear screen** drops captured evidence. **Pause all** also interrupts speech and drops subsequent output from pending requests. An image already delivered to a model cannot be recalled. The client writes no raw audio or frames to disk.
+- Open **Tasks & capture → Window → List windows** and choose a target. **Snapshot** takes a single image. **Watch** uses the chosen inputs. The short frame picker under **Discuss with** shows up to eight changed frames for at most 45 seconds. The separate replay buffer defaults to 60 seconds. [Window and audio limits, shortcuts and player controls](WINDOWS.md)
+- “Stop following” or **Stop & clear** drops captured evidence. **Pause all** also interrupts speech and drops subsequent output from pending requests. An image already delivered to a model cannot be recalled. The client writes no raw audio or frames to disk.
 
 ## Verification
+
+Use the [hidden desktop checks](SIMULATION.md#hidden-desktop-checks) for routine changes. The following speech and vision trials use separately installed local models.
 
 Run `.\.venv\Scripts\python.exe -m scripts.voice_smoke` from the checkout with the portable models installed. This test generates English speech in RAM, runs the wake detector, endpoint and selected local speech model, then uses local Ollama and Kokoro. It never opens a microphone or speaker. One test asks the same question before and after the wake phrase and checks that only the second is submitted.
 
@@ -347,12 +358,12 @@ These earlier timings used the Quick pause, measured at about 436 ms. A separate
 .\.venv\Scripts\python.exe -m pytest -q tests/test_live.py
 ```
 
-The replay suite covers final versus partial transcripts, retry safety with the real library, invalidated windows, expiry, stale responses, local model checks, optional note context and interruption of queued speech. The Windows widget test uses a hidden Tk window and a simulated speaker.
+The replay suite covers final versus partial transcripts, retry safety with the real library, invalidated windows, expiry, stale responses, local model checks, optional note context and interruption of queued speech. Controller tests use simulated speech without a desktop window.
 
 On the development PC, an in-memory Windows speech synthesis and recognition round trip reproduced “Find my notes about learning languages” exactly. No microphone or physical output was used.
 
 The local adapter also ran two synthetic 640 × 360 JPEG diagrams through Qwen3-VL 2B Q4_K_M (digest prefix `0635d9d857d4`, 1.89 GB). Portable Ollama 0.40.26 offloaded all 29 layers to the RX 9070 XT using ROCm with a 4,096-token context. The first image showed a red circle pointing to a blue square. The model identified both shapes, colours and the connecting arrow in 7.38 seconds (first text at 7.29 seconds). Changing the target to a green triangle produced a correct description including the arrow direction in 8.12 seconds (first text at 8.01 seconds). These were individual cold requests with unload after completion. They test simple diagram recognition and do not establish performance on complex screenshots.
 
-The integrated smoke test (`python -m scripts.desktop_smoke`) creates its own off-screen Windows fixture, validates its process and title, captures its client area and asks the portable vision model about the shapes. The model identified the red circle and blue square twice. First text arrived at 7.56 seconds cold and 0.44 seconds warm. The client now keeps the model warm for 60 seconds. The capture adapter rejects blank frames and never retries against the whole desktop.
+The separate local vision trial (`python -m scripts.desktop_smoke`) creates its own off-screen Windows fixture, validates its process and title, captures its client area and asks the portable vision model about the shapes. The model identified the red circle and blue square twice. First text arrived at 7.56 seconds cold and 0.44 seconds warm. The client now keeps the model warm for 60 seconds. The capture adapter rejects blank frames and never retries against the whole desktop.
 
 Actual microphone accuracy, time to first audible response, interruption delay, compatibility with everyday applications and the T3 dictation and read-aloud trial still need interactive verification. The current voice path supports spoken interruption. Headset echo cancellation remains future work.

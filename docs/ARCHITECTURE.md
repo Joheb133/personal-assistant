@@ -8,7 +8,11 @@ Keep one assistant. The model decides what information would help and which avai
 
 ## Where the change fits
 
-Today [the Windows client](../brain/live.py) and [Study Along](../brain/course_host.py) use Python services. The optional [Electron study room](../desktop/main.cjs) exchanges typed commands and view updates with [one desktop controller](../brain/workspace.py) over private process pipes. The browser extension still uses its own invited session. [PlanChat](../brain/plan_chat.py) sends selected text and evidence to the model. The [proposal parser](../brain/client_actions.py) can receive a limited action batch alongside an answer. T3 has its own model connection and can use the [23 MCP operations](../brain/mcp_server.py). A standalone request does not inherit T3's tools, thread, credentials or permissions.
+The [Windows launcher](../brain/desktop.py) opens one [Electron study room](../desktop/main.cjs). Its sandboxed renderer can load only bundled assets. A narrow [preload interface](../desktop/preload.cjs) sends commands through the main process to the [headless Python controller](../brain/workspace.py) over private pipes. [Python](../brain/live.py) owns the session, vault, speech, capture, credentials and approvals. Closing the connection ends the controller. The standalone [model picker](../brain/model_settings.py) uses the same Electron controls with a settings-only Python process.
+
+Electron checks the sending frame and native window state before acknowledging a preview. Python checks the current review and its scope again before acting. A hidden window or a stale selection cannot grant consent. See [desktop requirements](specifications/desktop.md#217-desktop-context-and-actions) and [the decision to use one view](DECISIONS.md#18-use-electron-for-the-windows-interface).
+
+[Study Along](../brain/course_host.py) has its own invited session. [PlanChat](../brain/plan_chat.py) sends selected text and evidence to the model. The [proposal parser](../brain/client_actions.py) can receive a limited action batch alongside an answer. T3 has its own model connection and can use the [23 MCP operations](../brain/mcp_server.py). A standalone request does not inherit T3's tools, thread, credentials or permissions.
 
 The proposed change sits between a submitted turn and the existing services.
 

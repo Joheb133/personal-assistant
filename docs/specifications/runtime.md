@@ -8,6 +8,10 @@ For the proposed standalone agent, apply [authority and isolation](permissions.m
 
 ## 2.5 Deployment and model selection
 
+**Windows startup.** Require Electron for the regular room, practice and [Assistant Models](../LIVE.md#chatgpt-plan). On missing installation, report the setup command and stop. Keep provider credentials in Python. The standalone picker must start without opening a vault, starting audio or starting the selected provider. Validate account and model choices together. Test each distinct selection before saving. A failed check must leave the previous default intact. Apply changes to new sessions only.
+
+Practice uses a temporary vault and excludes plan accounts and native capture. Keep local actions and lesson previews available without a selected plan or portable runtime. Changing provider requires an explicit choice.
+
 The initial Windows development machine has a Ryzen 7 9700X, Radeon RX 9070 XT with 16 GB VRAM and 32 GB RAM. Treat these as a benchmark configuration. Record available disk space, driver, runtime, model revision, quantisation and context size with each run. Leave room for development tools and games.
 
 | Work | Initial execution path | Fallback or later option |
