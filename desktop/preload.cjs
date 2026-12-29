@@ -10,6 +10,7 @@ const commands = new Set([
   "microphone",
   "dictate",
   "audioOptions",
+  "calibrate",
   "audioSave",
   "voiceSession",
   "wakePhrase",

@@ -33,6 +33,8 @@ const routes = new Map([
   ["history.css", "text/css"],
   ["audio.css", "text/css"],
   ["audio.js", "text/javascript"],
+  ["calibration.css", "text/css"],
+  ["calibration.js", "text/javascript"],
   ["tools.js", "text/javascript"],
   ["tools.css", "text/css"],
   ["night.svg", "image/svg+xml"],
@@ -74,6 +76,7 @@ async function asset(request) {
 
 let window,
   host,
+  offline = false,
   closing = false,
   started = false;
 function publish(packet) {
@@ -89,7 +92,9 @@ function command(packet) {
   if (host?.stdin.writable) host.stdin.write(JSON.stringify(packet) + "\n");
 }
 function disconnected() {
-  if (closing) return;
+  if (closing || offline) return;
+  offline = true;
+  host?.stdin.destroy();
   publish({ event: "offline" });
 }
 function startHost() {
@@ -112,8 +117,10 @@ function startHost() {
   host.once("exit", disconnected);
   host.stdin.on("error", disconnected);
   const channel = readline.createInterface({ input: host.stdout, crlfDelay: Infinity });
+  channel.once("error", disconnected);
+  channel.once("close", disconnected);
   channel.on("line", (line) => {
-    if (closing) return;
+    if (closing || offline) return;
     let packet;
     try {
       packet = JSON.parse(line);
@@ -176,6 +183,8 @@ app
     if (!modelsOnly) {
       const revoke = () => command({ action: "toolsBlur", data: {} });
       window.on("blur", revoke);
+      window.on("unresponsive", revoke);
+      window.webContents.on("did-start-loading", revoke);
       const stopCapture = () => {
         revoke();
         command({ action: "tools", data: { op: "close" } });
@@ -205,6 +214,13 @@ app
       }
       if (packet.action === "ready") return startHost();
       if (modelsOnly && packet.action !== "models") return;
+      if (packet.action === "calibrate") {
+        if (!host?.stdin.writable) return disconnected();
+        if (packet.data?.op === "start" && (!window.isVisible() || window.isMinimized() || !window.isFocused())) {
+          publish({ event: "calibration", request: packet.data.request, stage: "cancelled" });
+          return;
+        }
+      }
       const guardedTool =
         packet.action === "tools" && !["open", "close", "cancel", "stop", "dismiss"].includes(packet.data?.op);
       if (!modelsOnly && (!window.isVisible() || window.isMinimized() || !window.isFocused())) {

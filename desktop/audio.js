@@ -14,6 +14,7 @@ function installAudioSettings() {
     <div class="audioViews" role="group" aria-label="Settings section">
       <button id="audioDevices" aria-controls="audioFields">Devices &amp; voice</button>
       <button id="audioConversation" aria-controls="audioSession">Conversation</button>
+      <button id="audioCompare" aria-controls="calibration">Compare speech</button>
     </div>
     <div class="audioBody">
       <fieldset id="audioFields" aria-label="Devices and voice">
@@ -71,6 +72,7 @@ function installAudioSettings() {
       </div>
     </div>`;
   document.body.append(dialog);
+  const calibration = installCalibration(dialog);
   $("audioClose").append(glyph("x"));
   $("audioDevices").prepend(glyph("headphones"));
   $("audioConversation").prepend(glyph("messages-square"));
@@ -95,13 +97,16 @@ function installAudioSettings() {
     $("audioFields").disabled = $("audioTest").disabled = $("audioSave").disabled = busy || !available;
     $("audioSession").disabled = $("audioApply").disabled = busy;
     $("audioDevices").disabled = $("audioConversation").disabled = busy;
+    $("audioCompare").disabled = busy || !available;
     $("audioRetry").hidden = busy || available || $("audioFields").hidden;
     $("audioTest").hidden = $("audioSave").hidden = $("audioFields").hidden || !!deviceError;
   }
-  function section(conversation) {
-    $("audioDevices").setAttribute("aria-pressed", String(!conversation));
+  function section(conversation, compare = false) {
+    calibration.show(compare);
+    dialog.querySelector(".audioFooter").hidden = compare;
+    $("audioDevices").setAttribute("aria-pressed", String(!conversation && !compare));
     $("audioConversation").setAttribute("aria-pressed", String(conversation));
-    $("audioFields").hidden = conversation;
+    $("audioFields").hidden = conversation || compare;
     $("audioSession").hidden = $("audioApply").hidden = !conversation;
     $("audioScope").textContent = conversation
       ? "Feedback and preload reset when you close Athena. Applying clears pending approvals."
@@ -137,6 +142,10 @@ function installAudioSettings() {
     button.onclick = () => {
       if (!ready) return;
       menu(false);
+      if (state.displayKind || state.taskReview) {
+        notice("Finish the pending review before opening Audio settings.");
+        return;
+      }
       mic(state);
       dialog.showModal();
       load();
@@ -146,6 +155,7 @@ function installAudioSettings() {
   $("audioClose").onclick = () => dialog.close();
   dialog.onclose = () => {
     if (dialog.open) return;
+    calibration.show(false);
     request = null;
     $("audioTerms").value = "";
     for (const field of Object.values(fields)) field.value = "";
@@ -154,6 +164,7 @@ function installAudioSettings() {
   };
   $("audioDevices").onclick = () => section(false);
   $("audioConversation").onclick = () => section(true);
+  $("audioCompare").onclick = () => section(false, true);
   $("audioRetry").onclick = load;
   $("audioAthena").onclick = () => (fields.wake.value = "Athena");
   $("audioJarvis").onclick = () => (fields.wake.value = "Hey Jarvis");
@@ -167,6 +178,7 @@ function installAudioSettings() {
     });
 
   return (packet) => {
+    if (packet.event === "calibration") return calibration.receive(packet);
     if (packet.event === "state") {
       if (dialog.open) mic(packet);
       if (testing && packet.speech && packet.speech !== state.speech) {
@@ -177,6 +189,7 @@ function installAudioSettings() {
     }
     if (packet.event === "reset" || packet.event === "offline") {
       testing = false;
+      calibration.show(false);
       dialog.close();
     }
     if (!dialog.open || packet.event !== "audio" || request !== packet.request) return;
@@ -209,6 +222,9 @@ function installAudioSettings() {
     }
     controls();
     if (packet.wake) fields.wake.value = packet.wake;
+    if (packet.choices || packet.wake) {
+      calibration.saved(fields.input.value, fields.channel.value, fields.wake.value);
+    }
     if (packet.error) result(packet.error, true);
     else if (packet.wake) {
       testing = packet.test;

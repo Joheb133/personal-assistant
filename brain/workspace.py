@@ -14,6 +14,7 @@ from .lesson import SUBJECTS
 from .live import Client
 from .model_settings import ModelSettings
 from .room_audio import AUDIO_COMMANDS, audio_command
+from .room_calibration import Calibration, Trial
 from .room_tools import RoomTools
 from .spoken_draft import QUESTION_CHARS, RECOVERY_CHARS
 from .voice import save_wake, wake_name
@@ -38,6 +39,7 @@ SAVE_KINDS = (
 
 
 def read_commands(stream, inbox):
+    trial = None
     try:
         # Never pass a prefix of a damaged or oversized message to the client.
         while line := stream.readline(400_001):
@@ -50,10 +52,24 @@ def read_commands(stream, inbox):
                 or not isinstance(packet.get("data"), dict)
             ):
                 return
-            inbox.put((packet["action"], packet["data"]))
+            action, data = packet["action"], packet["data"]
+            # Revoke input immediately, even behind a busy controller or a
+            # queued start. No user-supplied object is a capture permission.
+            if action == "calibrate" and data.get("op") == "start":
+                if trial:
+                    trial.cancel()
+                trial = data["_trial"] = Trial(data.get("request"))
+            elif trial and action == "calibrate":
+                if data.get("op") == "cancel" and data.get("request") == trial.request:
+                    trial.cancel()
+            elif trial:
+                trial.cancel()
+            inbox.put((action, data))
     except (OSError, ValueError):
         pass
     finally:
+        if trial:
+            trial.cancel()
         inbox.put(None)
 
 
@@ -86,6 +102,7 @@ class Workspace(Client):
         self.last_usage = -1
         self.model_settings = ModelSettings()
         self.room_tools = RoomTools(self)
+        self.calibration = Calibration()
         self.subjects = {}
         super().__init__(*args)
         self.inbox = Queue(maxsize=64)
@@ -122,6 +139,7 @@ class Workspace(Client):
         self.draft_version += 1
 
     def pause(self):
+        self.calibration.cancel()
         self.room_tools.reset()
         self.forget_preview()
         self.previous_state = None
@@ -147,6 +165,7 @@ class Workspace(Client):
         return "answer"
 
     def push_state(self):
+        self.calibration.poll(self)
         if result := self.model_settings.poll():
             publish("models", **result)
         # A revoked capture can close its review. Reflect that in this same update.
@@ -331,6 +350,10 @@ class Workspace(Client):
     def dispatch(self, action, data):
         if self.closed:
             return
+        if action == "calibrate":
+            return self.calibration.dispatch(self, data)
+        if getattr(self, "calibration", None):
+            self.calibration.cancel()
         if action == "microphone":
             mode = data.get("mode")
             if mode not in MODES:
