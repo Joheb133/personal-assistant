@@ -9,7 +9,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from brain import live, windows
+from brain import live, voice, windows
 from brain.live_session import Window
 from brain.memory import MemoryService
 
@@ -27,13 +27,10 @@ def jpeg():
 
 
 @pytest.fixture
-def app(monkeypatch, tmp_path, desktop):
-    import tkinter as tk
-
+def app(monkeypatch, tmp_path):
+    monkeypatch.setattr(voice, "ROOT", tmp_path)
     monkeypatch.delenv("AI_TEACHER_PRACTICE", raising=False)
     monkeypatch.setenv("AI_TEACHER_EMBEDDINGS", "off")
-    root = tk.Toplevel(desktop)
-    root.withdraw()
     service = MemoryService(tmp_path / "vault", tmp_path / "brain.db", {})
     sim = SimpleNamespace(
         window=Window(32, 47, "game.exe", "Private title"),
@@ -67,7 +64,7 @@ def app(monkeypatch, tmp_path, desktop):
     monkeypatch.setattr(windows, "identify", lambda handle, excluded=(): sim.window)
     monkeypatch.setattr(windows, "media_available", lambda: True)
     monkeypatch.setattr(windows, "media_result", media)
-    ui = sim.ui = live.Client(root, service, chat, ["secret.exe"])
+    ui = sim.ui = live.Client(service, chat, ["secret.exe"])
 
     def wait(condition, *, timeout=4):
         deadline = time.monotonic() + timeout
@@ -77,7 +74,8 @@ def app(monkeypatch, tmp_path, desktop):
                 ui.reply,
                 ui.screen.get(),
             )
-            root.update()
+            ui.tick()
+            ui.acknowledge(ui.pending_display)
             time.sleep(0.005)
 
     def ask(text, *, timeout=4):
@@ -95,8 +93,7 @@ def app(monkeypatch, tmp_path, desktop):
 
 
 def _edit(ui, text):
-    ui.editor.delete("1.0", "end")
-    ui.editor.insert("end", text)
+    ui.editor.set(text)
 
 
 def _save_note(app):
@@ -130,7 +127,7 @@ def test_desktop_task_buttons_never_forward_or_apply_decisions(app, monkeypatch,
         _edit(ui, words)
         ui.task(route)
         assert not ui.actions.pending
-        assert not ui.lookup_window or not ui.lookup_window.winfo_exists()
+        assert ui.lookup_window is None
         assert "Deleted" not in app.ask("Yes")
         assert ui.service.read_memory(ref)["body"].strip() == "Keep this"
         assert not app.calls and not begin.called
@@ -247,13 +244,13 @@ def test_speech_captured_before_the_preview_cannot_gain_approval_during_detectio
     if action == "lookup":
         monkeypatch.setattr(live.research, "available", lambda: True)
         ui.review_lookup("First topic")
-        ui.root.update_idletasks()
+        ui.acknowledge(ui.pending_display)
     elif action == "player":
         assert app.ask("Pause the music") == "Which player?"
     started = time.monotonic()
     if action == "lookup":
-        _lookup_entry(ui).insert("end", " with an edit")
-        ui.root.update_idletasks()
+        ui.edit_lookup(ui.lookup_window + " with an edit")
+        ui.acknowledge(ui.pending_display)
         words = "Approve this search"
     elif action == "player":
         assert app.ask("Skip this song") == "Which player?"
@@ -279,7 +276,7 @@ def test_desktop_buffered_audio_requires_display_before_capture(app, captured_ye
 
     def display():
         assert "Delete" in app.ask("Forget that note")
-        ui.root.update_idletasks()
+        ui.acknowledge(ui.pending_display)
         assert ui.actions.pending
 
     fresh = captured_yes(ui.listener, display)
@@ -298,7 +295,7 @@ def test_desktop_lost_correction_cannot_authorise_deletion(
 ):
     ui = app.ui
     ref = _deletion(app)
-    ui.root.update_idletasks()
+    ui.acknowledge(ui.pending_display)
     ui.mode.current(2)
     events = interrupted_confirmation(ui.listener)
     ui.tick()
@@ -355,8 +352,7 @@ def test_speech_before_player_display_cannot_be_forwarded_after_replacement(
     ui.discard_proposals()
     if edited:
         if route == "reviewed":
-            ui.heard.delete(0, "end")
-            ui.heard.insert(0, "Second.")
+            ui.heard.set("Second.")
         else:
             _edit(ui, "Second.")
     monkeypatch.setattr(ui.coordinator, "begin", Mock(side_effect=AssertionError))
@@ -423,7 +419,7 @@ def test_queued_desktop_speech_requires_an_already_displayed_prompt(
 
 @pytest.mark.parametrize("route", ["direct", "reviewed", "dictated"])
 @pytest.mark.parametrize("edit", [False, True])
-def test_queued_desktop_lookup_approval_is_bound_before_tk_delivery(
+def test_queued_desktop_lookup_approval_is_bound_before_delivery(
     app, monkeypatch, route, edit
 ):
     ui = app.ui
@@ -431,11 +427,11 @@ def test_queued_desktop_lookup_approval_is_bound_before_tk_delivery(
     task = Mock()
     monkeypatch.setattr(ui, "task", task)
     ui.review_lookup("First topic")
-    ui.root.update_idletasks()
+    ui.acknowledge(ui.pending_display)
     _queue_speech(ui, route, "Approve this search")
     if edit:
-        _lookup_entry(ui).insert("end", " with an edit")
-        ui.root.update_idletasks()
+        ui.edit_lookup(ui.lookup_window + " with an edit")
+        ui.acknowledge(ui.pending_display)
     _deliver_speech(ui, route)
     if edit:
         task.assert_not_called()
@@ -478,7 +474,7 @@ def test_queued_desktop_screen_approval_requires_displayed_evidence(
     ui.session.store_frame(app.window, ui.session.clock(), jpeg())
     ui.refresh_frames()
     ui.context.snapshot_ready(ui.frame_ids[-1], "What's on my screen?")
-    ui.root.update_idletasks()
+    ui.acknowledge(ui.pending_display)
     assert ui.context.pending and not app.calls
     if not early:
         _queue_speech(ui, route, "Use this once")
@@ -500,7 +496,8 @@ def test_desktop_search_draft_only_approves_the_reviewed_topic(
     task = Mock()
     monkeypatch.setattr(ui, "task", task)
     ui.review_lookup("First topic")
-    submit_first = ui.submit_lookup
+    first = ui.pending_display
+    ui.acknowledge(first)
     ui.mode.current(2)
     ui.review.set(True)
     tag = ui.listener.stop = Event()
@@ -509,23 +506,16 @@ def test_desktop_search_draft_only_approves_the_reviewed_topic(
     if change == "replace":
         ui.review_lookup("Different topic")
     elif change == "edit":
-        _lookup_entry(ui).insert("end", " with an edit")
+        ui.edit_lookup(ui.lookup_window + " with an edit")
     ui.submit_heard()
-    submit_first()  # A delayed button event cannot reuse the closed preview.
-    assert not ui.lookup_window.winfo_exists()
+    ui.acknowledge(first)
+    ui.submit_lookup()  # A delayed event cannot reuse the closed preview.
+    assert ui.lookup_window is None
     if change == "same":
         task.assert_called_once_with("research", "First topic")
     else:
         assert "review changed" in ui.status.get()
         task.assert_not_called()
-
-
-def _lookup_entry(ui):
-    return next(
-        child
-        for child in ui.lookup_window.winfo_children()[0].winfo_children()
-        if child.winfo_class() == "TEntry"
-    )
 
 
 def test_desktop_menu_search_and_unavailable_tasks_do_not_reuse_approval(
@@ -539,9 +529,8 @@ def test_desktop_menu_search_and_unavailable_tasks_do_not_reuse_approval(
     ui.review_lookup("synthetic topic")
     assert not ui.actions.pending
     # A decision entered in the reviewed search box must stay local too.
-    entry = _lookup_entry(ui)
-    entry.delete(0, "end")
-    entry.insert(0, "Please, cancel.")
+    ui.edit_lookup("Please, cancel.")
+    ui.acknowledge(ui.pending_display)
     ui.submit_lookup()
     assert "Delete" in app.ask("Forget that note")
     ui.chat = None
@@ -732,13 +721,14 @@ def test_speech_toggle_and_only_reviewed_lookup_can_be_approved(app, monkeypatch
     assert not ui.speak.get()
     monkeypatch.setattr(live.research, "available", lambda: True)
     ui.review_lookup("synthetic topic")
+    ui.acknowledge(ui.pending_display)
     capture = Mock()
     monkeypatch.setattr(ui, "task", capture)
     ui.send(spoken="Approve this search")
     capture.assert_called_once_with("research", "synthetic topic")
     ui.review_lookup("second topic")
     ui.send(spoken="Cancel")
-    assert capture.call_count == 1 and not ui.lookup_window.winfo_exists()
+    assert capture.call_count == 1 and ui.lookup_window is None
     ui.send(spoken="Pause all")
     assert not ui.session.turn and not ui.context.pending and not app.calls
 
