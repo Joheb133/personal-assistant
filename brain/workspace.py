@@ -3,6 +3,7 @@
 import json
 import os
 import sqlite3
+import stat
 import sys
 import time
 from functools import partial
@@ -86,8 +87,12 @@ def read_commands(stream, inbox):
 
 def publish(event, **fields):
     data = json.dumps({"event": event, **fields}, allow_nan=False).encode()
-    sys.stdout.buffer.write(data + b"\n")
-    sys.stdout.buffer.flush()
+    try:
+        sys.stdout.buffer.write(data + b"\n")
+        sys.stdout.buffer.flush()
+    except (OSError, ValueError) as exc:
+        # A local descriptor or stream closure can race the recording guard.
+        raise BrokenPipeError from exc
 
 
 def _text(data, key="text", limit=QUESTION_CHARS):
@@ -116,6 +121,7 @@ class Workspace(Client):
         self.turbo_setup = TurboSetup()
         self.room_tools = RoomTools(self)
         self.calibration = Calibration()
+        self.output_pipe = None
         self.subjects = {}
         super().__init__(*args)
         self.inbox = Queue(maxsize=64)
@@ -132,6 +138,7 @@ class Workspace(Client):
         self.connect()
 
     def connect(self):
+        self.output_pipe = sys.stdout
         # Avoid holding a buffered stdin lock during interpreter shutdown.
         reader = os.fdopen(os.dup(sys.stdin.fileno()), "rb")
         if sys.platform == "win32":
@@ -142,6 +149,23 @@ class Workspace(Client):
             with open(os.devnull, "rb") as empty:
                 os.dup2(empty.fileno(), sys.stdin.fileno(), inheritable=False)
         Thread(target=read_commands, args=(reader, self.inbox), daemon=True).start()
+
+    def _output_available(self):
+        try:
+            mode = os.fstat(self.output_pipe.fileno()).st_mode
+            return stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode)
+        except (OSError, ValueError):
+            return False
+
+    def _watch_output(self, trial):
+        # The Windows venv launcher retains a second writer. Electron won't
+        # see EOF if only this worker loses stdout. Check our own endpoint
+        # independently of the controller and of incoming microphone blocks.
+        while self.calibration.current is trial and not trial.stop.wait(0.1):
+            if not self._output_available():
+                trial.cancel()
+                self.inbox.put(None)
+                return
 
     def emit(self, event, **fields):
         if self.attached:
@@ -372,7 +396,15 @@ class Workspace(Client):
         if self.closed:
             return
         if action == "calibrate":
-            return self.calibration.dispatch(self, data)
+            starting = self.output_pipe is not None and data.get("op") == "start"
+            if starting and not self._output_available():
+                return self.close()
+            previous = self.calibration.current
+            self.calibration.dispatch(self, data)
+            trial = self.calibration.current
+            if starting and trial and trial is not previous:
+                Thread(target=self._watch_output, args=(trial,), daemon=True).start()
+            return
         if getattr(self, "calibration", None):
             self.calibration.cancel()
         if action == "microphone":

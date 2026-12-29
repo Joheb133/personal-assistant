@@ -327,9 +327,34 @@ def test_audio_options_preserve_a_review_before_worker_delivery(
     client.chat._stream.assert_not_called()
 
 
-@pytest.mark.parametrize("op", ["stop", "cancel"])
+@pytest.fixture
+def worker_pipe(room):
+    client, _ = room
+    reader, writer = os.pipe()
+    launcher = os.dup(writer)
+    try:
+        with os.fdopen(writer, "wb", closefd=False) as output:
+            client.output_pipe = output
+            yield output
+    finally:
+        os.close(writer)
+        os.close(launcher)
+        os.close(reader)
+
+
+def test_closed_output_refuses_queued_start(room, worker_pipe, monkeypatch):
+    client, _ = room
+    dispatch = Mock()
+    monkeypatch.setattr(client.calibration, "dispatch", dispatch)
+    worker_pipe.close()
+    client.dispatch("calibrate", {"op": "start", "request": 1, "wake": None})
+    dispatch.assert_not_called()
+    assert client.closed
+
+
+@pytest.mark.parametrize("op", ["stop", "cancel", "disconnect", "redirect"])
 def test_calibration_reader_ends_capture_while_controller_stalled(
-    room, monkeypatch, op
+    room, monkeypatch, worker_pipe, op
 ):
     from brain import room_calibration
 
@@ -369,18 +394,34 @@ def test_calibration_reader_ends_capture_while_controller_stalled(
         assert opened.wait(1)
         trial = client.calibration.current
         for stale in (2, True, 1.0, "1"):
-            send(op, stale)
+            send("stop" if op == "stop" else "cancel", stale)
         lines.put(None)
         assert checked.wait(1) and not trial.stop.is_set()
         callback = devices.RawInputStream.call_args.kwargs["callback"]
         block = b"\x00\x01" * 320
         for _ in range(15):
             callback(block, 320, None, None)
-        send(op, 1)
+        lost = op in ("disconnect", "redirect")
+        if lost:
+            # The launcher still has a writer and the input reader stays live.
+            assert not closed.wait(0.25)
+            if op == "disconnect":
+                worker_pipe.close()
+            else:
+                with open(os.devnull, "wb") as target:
+                    os.dup2(target.fileno(), worker_pipe.fileno())
+        else:
+            send(op, 1)
         # No controller tick, dispatch or further audio callback is needed.
         assert closed.wait(1)
         callback(block, 320, None, None)
-        assert trial.cancelled.is_set() == (op == "cancel")
+        assert trial.cancelled.is_set() == (op != "stop")
+        if lost:
+            assert reader.is_alive()
+            client.receive(timeout=1)
+            assert client.closed
+            words.assert_not_called()
+            return
         deadline = time.monotonic() + 2
         while client.calibration.current:
             assert time.monotonic() < deadline
