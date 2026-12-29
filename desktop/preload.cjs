@@ -13,6 +13,7 @@ const commands = new Set([
   "audioOptions",
   "calibrate",
   "audioSave",
+  "turboSetup",
   "voiceSession",
   "wakePhrase",
   "speak",

@@ -23,8 +23,6 @@ speech_models.load_parakeet = Mock()
 speech_models.load_parakeet.return_value.recognize.return_value = "A Tina"
 course_audio.Transcriber = Mock()
 course_audio.Transcriber.return_value.words.return_value = "Athena!"
-speech_models.load_turbo = Mock()
-speech_models.load_turbo.return_value.words.return_value = "<i>yes</i>"
 voice.wake_detector = Mock()
 voice.wake_detector.return_value.matches_clip.return_value = True
 (root / "mock-calibration-ready").touch()

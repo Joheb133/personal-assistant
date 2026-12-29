@@ -1,7 +1,6 @@
 """One local comparison. No dialogue, speech-event or persistence callbacks."""
 
 import time
-from inspect import signature
 from queue import Empty, SimpleQueue
 from threading import Event, Thread
 
@@ -12,11 +11,13 @@ RATE = 16000
 BLOCK = 320
 PARAKEET = "Parakeet"
 BASE = "Whisper Base"
-TURBO = getattr(voice, "TURBO", "Whisper Large v3 Turbo")
+TURBO = voice.TURBO
 
 
 def blocked(room):
     listener = room.listener
+    if room.turbo_setup.worker is not None:
+        return "Finish or cancel Turbo setup before recording."
     if room.dictating or room.mic_mode != "off" or not listener.stop.is_set():
         return "Stop the study room microphone before recording."
     if room.heard_origin or room.append_draft or room.dictated:
@@ -55,10 +56,7 @@ def _words(name, pcm, hints, cancelled):
         model = course_audio.Transcriber()
         model.hotwords = hints
         return model.words(pcm)
-    load = getattr(speech_models, "load_turbo", None)
-    if not callable(load):
-        raise FileNotFoundError
-    model = load(stop=cancelled) if "stop" in signature(load).parameters else load()
+    model = speech_models.load_turbo(stop=cancelled)
     try:
         return model.words(pcm, hotwords=hints)
     finally:

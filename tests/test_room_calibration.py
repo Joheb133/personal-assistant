@@ -54,7 +54,7 @@ def trial(tmp_path, monkeypatch):
     monkeypatch.setattr(course_audio, "Transcriber", lambda: base)
     turbo = Mock()
     turbo.words.return_value = "Yes, delete the private note."
-    monkeypatch.setattr(speech_models, "load_turbo", lambda: turbo, raising=False)
+    monkeypatch.setattr(speech_models, "load_turbo", lambda *, stop: turbo)
     detector = Mock()
     detector.matches_clip.return_value = True
     monkeypatch.setattr(voice, "wake_detector", Mock(return_value=detector))
@@ -160,7 +160,9 @@ def test_identical_audio_spelling_hints_and_no_submission(trial, tmp_path, capsy
 
 def test_absent_optional_models_and_no_silent_fallback(trial, monkeypatch):
     t = trial
-    monkeypatch.delattr(speech_models, "load_turbo")
+    monkeypatch.setattr(
+        speech_models, "load_turbo", Mock(side_effect=FileNotFoundError)
+    )
     t.parakeet.recognize.side_effect = RuntimeError("private path")
     monkeypatch.setattr(voice, "wake_detector", lambda phrase: object())
     callback = t.start()
@@ -230,7 +232,8 @@ def test_repeated_start_and_new_review_cannot_take_or_reuse_input(trial):
 
 
 @pytest.mark.parametrize(
-    "reason", ["mic", "draft", "review", "work", "playback", "dictation", "side"]
+    "reason",
+    ["mic", "draft", "review", "work", "playback", "dictation", "side", "setup"],
 )
 def test_conflict_leaves_room_alone(trial, reason):
     t = trial
@@ -246,6 +249,8 @@ def test_conflict_leaves_room_alone(trial, reason):
         t.room.speaker.speaking.set()
     elif reason == "dictation":
         t.room.dictating = True
+    elif reason == "setup":
+        t.room.turbo_setup.worker = Mock()
     else:
         t.room.coordinator.side = Job("side", "sample")
     t.room.discard_proposals = Mock()

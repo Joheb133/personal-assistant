@@ -6,7 +6,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.request import urlopen
 
+from . import turbo_assets
 from .course_audio import Transcriber
+from .turbo import Turbo
 
 DATA = Path(__file__).resolve().parents[1] / "data"
 PARAKEET = "parakeet-v3"
@@ -35,6 +37,22 @@ FILES = {
 }
 KOKORO = "kokoro-v1.0.onnx"
 KOKORO_SIZE = 325532387
+
+
+def turbo_root():
+    return DATA / "whisper-turbo"
+
+
+def require_turbo():
+    if not turbo_assets.supported():
+        raise ValueError(turbo_assets.UNSUPPORTED)
+    if not turbo_assets.available(turbo_root()):
+        raise ValueError(turbo_assets.MISSING)
+
+
+def load_turbo(*, stop=None):
+    """Open installed, verified files only. The caller owns close()."""
+    return Turbo(turbo_root(), stop)
 
 
 def _install(dest, url, size, expected):
@@ -101,16 +119,27 @@ def load_parakeet():
 
 
 class MicrophoneTranscriber(Transcriber):
-    """Microphone only. Leave source audio, timestamps and explicit spelling hints on Whisper."""
+    """Microphone only. Source audio and timestamps stay on the CPU transcriber."""
 
     def __init__(self):
         super().__init__()
         self.parakeet = None
         self.failed = False
         self.prefer_whisper = False
+        self.turbo = None
+
+    def close_turbo(self):
+        if self.turbo is not None:
+            self.turbo.close()
+            self.turbo = None
 
     def prepare(self):
-        if self.prefer_whisper or self.hotwords or self.failed:
+        if (
+            self.turbo is not None
+            or self.prefer_whisper
+            or self.hotwords
+            or self.failed
+        ):
             return False
         if self.parakeet is None:
             try:
@@ -121,6 +150,9 @@ class MicrophoneTranscriber(Transcriber):
         return True
 
     def words(self, pcm):
+        if self.turbo is not None:
+            return self.turbo.words(pcm, hotwords=self.hotwords)
+
         import numpy as np
 
         samples = np.frombuffer(pcm, dtype="<i2").astype("float32") / 32768
