@@ -6,6 +6,20 @@ const { readFile } = require("node:fs/promises");
 const path = require("node:path");
 const readline = require("node:readline");
 
+const hiddenSmoke = process.argv.includes("--hidden-smoke-test");
+if (hiddenSmoke) {
+  // Electron's default uncaught exception handler opens a native error dialog.
+  const fail = (error) => {
+    console.error(error);
+    app.exit(1);
+  };
+  process.on("uncaughtException", fail);
+  app.on("browser-window-created", (_event, win) => {
+    win.once("show", () => fail("A smoke test window was shown."));
+    win.once("focus", () => fail("A smoke test window took focus."));
+  });
+}
+
 const home = "luna://room/index.html";
 const root = path.dirname(__dirname);
 const routes = new Map([
@@ -62,7 +76,7 @@ function command(packet) {
 }
 function disconnected() {
   if (closing) return;
-  if (classic) window.show();
+  if (classic && !hiddenSmoke) window.show();
   publish({ event: "offline" });
 }
 function startHost() {
@@ -95,8 +109,10 @@ function startHost() {
       classic = packet.visible;
       if (classic) window.hide();
       else {
-        window.show();
-        window.focus();
+        if (!hiddenSmoke) {
+          window.show();
+          window.focus();
+        }
         publish({ event: "returned" });
       }
     } else publish(packet);
@@ -130,6 +146,8 @@ app
       minWidth: 840,
       minHeight: 610,
       show: false,
+      focusable: !hiddenSmoke,
+      skipTaskbar: hiddenSmoke,
       backgroundColor: "#151422",
       autoHideMenuBar: true,
       titleBarStyle: "hidden",
@@ -144,6 +162,8 @@ app
         webviewTag: false,
         spellcheck: false,
         devTools: false,
+        disableDialogs: hiddenSmoke,
+        offscreen: hiddenSmoke,
       },
     });
     window.removeMenu();
@@ -163,6 +183,7 @@ app
       )
         return;
       if (typeof packet?.action !== "string") return;
+      if (hiddenSmoke && packet.action === "classic") return;
       if (JSON.stringify(packet).length > 100000) {
         publish({ event: "error", text: "Shorten the message and try again." });
         return;
@@ -171,7 +192,7 @@ app
       if (packet.action === "shown" && (!window.isVisible() || !window.isFocused())) return;
       command(packet);
     });
-    window.once("ready-to-show", () => window.show());
+    if (!hiddenSmoke) window.once("ready-to-show", () => window.show());
     window.on("closed", finish);
     await window.loadURL(home);
   })
