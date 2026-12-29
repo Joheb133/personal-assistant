@@ -8,11 +8,11 @@ The current release is a personal assistant with a T3 MCP interface, a Windows c
 
 **Editable wake phrase · 29 December 2026.** [Voice modes](LIVE.md#voice-modes) now share a saved phrase across desktop and Study Along. “Hey Jarvis” keeps its trained detector. With two synthetic voices, local Parakeet and Whisper each recognised “Luna”, “Hey Luna”, “Nova” and “Blue Moon” and ignored two longer utterances. Two paced listener trials delivered only the question. The offline Python run passed 2,100 tests with optional Pydantic AI skipped. The final focused run passed 359 tests including classic settings and restart. All 67 browser tests, the Electron smoke test, 25 scripted cases and the offline course exercise passed. Check recognition, echo and false activations with a real headset and course before drawing conclusions about accuracy.
 
-**Model-assisted guide · 29 December 2026.** [Ask Luna about the app](LIVE.md#ask-luna-about-the-app) now uses the configured model for open-ended app questions. The earlier word matching remains for explicit local lookups and fallback. Both clients loaded 22 topics from a built wheel. A simulated desktop plan session with disposable notes used two metered requests for a spoken TTS question and none for three local readouts. Neither request included the prior discussion or notes. The Electron smoke test, 66 browser tests, 25 scripted pilot cases and offline Study Along exercise passed. The selector and answer tests used simulated model output. A real provider's selection accuracy, physical speech and live course behaviour remain unverified.
+**Model-assisted guide · 29 December 2026.** [Ask Luna about the app](LIVE.md#ask-athena-about-the-app) now uses the configured model for open-ended app questions. The earlier word matching remains for explicit local lookups and fallback. Both clients loaded 22 topics from a built wheel. A simulated desktop plan session with disposable notes used two metered requests for a spoken TTS question and none for three local readouts. Neither request included the prior discussion or notes. The Electron smoke test, 66 browser tests, 25 scripted pilot cases and offline Study Along exercise passed. The selector and answer tests used simulated model output. A real provider's selection accuracy, physical speech and live course behaviour remain unverified.
 
-**Ask Luna about the app · 29 December 2026.** [Local help](LIVE.md#ask-luna-about-the-app) now covers 16 topics in the desktop and Study Along. Keep the [bundled guide](../brain/guide.md) in sync with changes to controls and sharing behaviour. Direct lookups use topic matching and selected session fields. Unrecognised phrasing can still reach ordinary discussion. All 16 topics loaded from a built wheel for both clients. The 242 focused Python checks, 65 browser tests, Electron smoke test and offline Study Along exercise passed. Six simulated spoken questions reached local help without a provider call or discussion history. No physical microphone, signed-in provider or live course was tested.
+**Ask Luna about the app · 29 December 2026.** [Local help](LIVE.md#ask-athena-about-the-app) now covers 16 topics in the desktop and Study Along. Keep the [bundled guide](../brain/guide.md) in sync with changes to controls and sharing behaviour. Direct lookups use topic matching and selected session fields. Unrecognised phrasing can still reach ordinary discussion. All 16 topics loaded from a built wheel for both clients. The 242 focused Python checks, 65 browser tests, Electron smoke test and offline Study Along exercise passed. Six simulated spoken questions reached local help without a provider call or discussion history. No physical microphone, signed-in provider or live course was tested.
 
-**Luna study room · 28 December 2026.** [Start Assistant](../Start%20Assistant.cmd) and [Try Assistant](../Try%20Assistant.cmd) use the [Electron window](LIVE.md#luna-study-room) when installed. [Start Classic](../Start%20Classic.cmd) keeps the original interface. The Windows smoke test passed with a disposable vault, including local lesson activation, clearing, compact layout and simulated plan counters. Study Along's updated panel passed the offline `scripts.study_session --here` exercise and restored 1.5× playback. The full Windows run passed 1,998 tests with the optional Pydantic AI comparison skipped. The browser suite passed 65 tests. New launcher cases were also checked separately. No fresh signed-in, physical audio or live course trial was run for this change. Portable Ollama was absent here. Practice opens with local tools and lesson previews in that case.
+**Luna study room · 28 December 2026.** At this milestone the launchers used the [Electron window](LIVE.md#athena-study-room) when installed and retained the earlier interface as a fallback. The Windows smoke test passed with a disposable vault, including local lesson activation, clearing, compact layout and simulated plan counters. Study Along's updated panel passed the offline `scripts.study_session --here` exercise and restored 1.5× playback. The full Windows run passed 1,998 tests with the optional Pydantic AI comparison skipped. The browser suite passed 65 tests. New launcher cases were also checked separately. No fresh signed-in, physical audio or live course trial was run for this change. Portable Ollama was absent here. Practice opens with local tools and lesson previews in that case.
 
 **Hands-free teaching trial · 28 December 2026.** [Study Along](STUDY.md#practise-a-lesson-topic) can pause a course, ask for reasoning, give spoken feedback and return at the original speed and mode. Start from the current captions or a saved question. Quick practice makes no agenda entry or assessment. For a scheduled review, choose guided practice and confirm it explicitly. Use [the same checkout for the extension and the host](STUDY.md#setup-and-removal). The read-only launcher check found another registered checkout on the development PC. The setup helper requires an explicit switch. No live registration, installed browser profile or audio settings were changed.
 
@@ -212,7 +212,7 @@ The Python suite passed 370 tests with `AI_TEACHER_WINDOWS_FIXTURE=1`. All 20 Ja
 
 ## Conversation, Windows and automated testing
 
-The v3.8 desktop opens on a conversation. Try “What can you do right now?” for current examples or “List capabilities” for details. The [action registry](../brain/capabilities.py) defines 16 actions with client and permission checks. Desktop and Study Along share the applicable operations. T3 keeps its 23 MCP tools. Manual desktop controls remain in **Advanced**.
+The [Athena study room](LIVE.md#athena-study-room) opens on a conversation. Try “What can you do right now?” for current examples or “List capabilities” for details. The [action registry](../brain/capabilities.py) defines 16 actions with client and permission checks. Desktop and Study Along share the applicable operations. T3 keeps its 23 MCP tools. Use **More actions** for dictation and notes, **Settings** for models and audio, and **Tasks & capture** for background work and invited windows.
 
 - Direct requests can save, recall and read notes. A scene discussion can become an attributed idea connected to a project. Corrections, deletions, links and study activation use confirmations. “Remind me about that tomorrow” puts the selected item in a future briefing after 24 hours. It does not create an operating system alarm.
 - For an ordinary desktop discussion, the model may suggest a save, search, briefing, experiment, recent activity lookup or speed change. Application code validates the proposal. The user must approve it before execution. These suggestions depend on the model. Phrasing outside the recognised requests can still fall through to discussion.
@@ -240,7 +240,7 @@ The [conversation coordinator](LIVE.md#side-questions-and-background-tasks) supp
 
 ## Verification
 
-Run the following from the checkout using the project virtual environment. Tests use disposable vaults and do not require provider credentials. Desktop and voice checks require the locally provisioned Windows runtime. See [Study Along checks](STUDY.md#reproduce-the-checks) for Chromium prerequisites.
+Run the following from the checkout using the project virtual environment. Tests use disposable vaults and do not require provider credentials. Use the [hidden desktop checks](SIMULATION.md#hidden-desktop-checks) for Electron. Keep local inference and native fixtures separate. See [Study Along checks](STUDY.md#reproduce-the-checks) for Chromium prerequisites.
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -q
@@ -248,6 +248,12 @@ Run the following from the checkout using the project virtual environment. Tests
 .\.venv\Scripts\python.exe -m pip check
 node --test tests/*.test.cjs
 .\.venv\Scripts\python.exe -m scripts.course_replay
+.\.venv\Scripts\python.exe -m scripts.check_docs
+```
+
+The following separate trials require local assets. The desktop vision trial uses its own Windows capture fixture.
+
+```powershell
 .\.venv\Scripts\python.exe -m scripts.benchmark
 .\.venv\Scripts\python.exe -m brain.desktop --check
 .\.venv\Scripts\python.exe -m scripts.desktop_smoke
@@ -256,7 +262,7 @@ node --test tests/*.test.cjs
 .\.venv\Scripts\python.exe -m scripts.voice_benchmark
 ```
 
-The Python suite, JavaScript transcript tests, Ruff and dependency checks pass. The retrieval benchmark uses a small development query set. A separate local smoke check used a temporary index over eight existing Ideas notes. Their original contents and modification times were unchanged. Ranking was tuned using the example question, which ultimately retrieved its intended note first. No personal note was sent to an external model for this check.
+Earlier verification covered the Python suite, JavaScript transcript tests, Ruff and dependency checks. The retrieval benchmark uses a small development query set. A separate local smoke check used a temporary index over eight existing Ideas notes. Their original contents and modification times were unchanged. Ranking was tuned using the example question, which ultimately retrieved its intended note first. No personal note was sent to an external model for this check.
 
 The portable runtime and models are ignored local assets, about 12.6 GiB including the vision model. The worker and model server stop when the launcher closes. No API billing, startup service or persistent microphone or window monitor was enabled.
 
@@ -275,7 +281,7 @@ The MCP subprocess, desktop controls and simulated speech tests cover the same a
 
 ## Ideas 4–7 and test audit
 
-The earlier Ideas 4–7 run passed 132 Python tests, 14 JavaScript tests, Ruff, dependency checks and the Chromium, voice and desktop smoke checks. The [optional testing brief](TEST-BRIEF.md) covers subjective and physical checks. Start with **Try Assistant.cmd** for sample data. The practice launcher isolates the desktop only. Tests simulate cleanup after both normal and failed launches.
+The earlier Ideas 4–7 run passed 132 Python tests, 14 JavaScript tests, Ruff, dependency checks and the Chromium, voice and desktop smoke checks. The [optional testing brief](TEST-BRIEF.md) covers subjective and physical checks. For an optional manual trial, **Try Assistant.cmd** isolates the desktop vault only. Tests simulate cleanup after both normal and failed launches.
 
 | System | Automated evidence | Needs a person |
 | --- | --- | --- |
