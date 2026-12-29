@@ -35,17 +35,20 @@ def main():
             service.revise_memory(
                 task["ref"], "defer", until=(now() - timedelta(minutes=5)).isoformat()
             )
-        subprocess.run(
-            [sys.executable, "-m", "brain.desktop", "--workspace"],
-            env=dict(
-                os.environ,
-                AI_TEACHER_DB_PATH=str(db),
-                AI_TEACHER_VAULT_PATH=str(vault),
-                AI_TEACHER_LEGACY_VAULTS="{}",
-                AI_TEACHER_PRACTICE="1",
-            ),
-            check=True,
-        )
+        try:
+            subprocess.run(
+                [sys.executable, "-m", "brain.desktop"],
+                env=dict(
+                    os.environ,
+                    AI_TEACHER_DB_PATH=str(db),
+                    AI_TEACHER_VAULT_PATH=str(vault),
+                    AI_TEACHER_LEGACY_VAULTS="{}",
+                    AI_TEACHER_PRACTICE="1",
+                ),
+                check=True,
+            )
+        except subprocess.CalledProcessError as exc:
+            raise SystemExit(exc.returncode) from exc
 
 
 if __name__ == "__main__":

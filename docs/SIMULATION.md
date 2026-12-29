@@ -4,6 +4,20 @@ For authorised signed-in trials, the plan and turn benchmarks print a final `pla
 
 Double-click **Test Assistant.cmd** for the short offline check. The launcher prints a pass/fail summary and the path to a fresh JSON report under `data/simulation-reports`. A run never replaces an existing report. A failed, skipped or unverified requested trial produces a nonzero exit code.
 
+## Hidden desktop checks
+
+Use the project environment on Windows. After [installing desktop dependencies](../README.md#reproduce), run these from the checkout. The Python and Node checks need no visible app. The final command runs the Electron [smoke test](../desktop/smoke.cjs) offscreen.
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q tests/test_live.py tests/test_workspace.py tests/test_desktop_turn.py
+node --test tests/desktop-window.test.cjs
+npm test --prefix desktop
+```
+
+The Python checks drive the controller directly. The Node test simulates native visibility and focus. The Electron test uses a temporary profile, vault and database, muted audio and simulated usage. It checks startup, local saving, lesson preview, clearing and layout. Its window stays hidden, off the taskbar and unable to take focus. Showing or focusing it fails the test. DOM focus alone cannot acknowledge a review.
+
+Keep the interactive launchers out of routine checks. An offscreen run does not verify physical microphone input, signed-in accounts, live capture or the experience of approving a visible prompt.
+
 ## Selecting a run
 
 Use the repository's virtual environment. From PowerShell in the checkout, the following commands exercise progressively different paths.

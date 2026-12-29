@@ -1,0 +1,49 @@
+#calibration {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+#sampleInput {
+  color: var(--soft);
+  margin-bottom: 12px;
+}
+#samplePrompt {
+  margin-top: 6px;
+}
+#sampleExperiment {
+  margin-top: 12px;
+}
+#sampleExperiment label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+#calibration > .row {
+  margin-block: 14px;
+}
+#sampleStatus {
+  flex: 1;
+  color: var(--accent);
+}
+#sampleStatus.recording {
+  color: #ffb6b7;
+  font-weight: 610;
+}
+#sampleRows:not(:empty) {
+  background: var(--card);
+  border-radius: 12px;
+  padding-inline: 14px;
+}
+#sampleRows > div {
+  padding-block: 10px;
+}
+#sampleRows > div + div {
+  border-top: 1px solid var(--line);
+}
+#sampleRows span,
+#sampleWake {
+  color: #d3c4ff;
+}
+#sampleRows p,
+#sampleWake:not(:empty) {
+  margin-top: 6px;
+}

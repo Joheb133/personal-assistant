@@ -79,6 +79,16 @@
   margin-top: 8px;
   line-height: 1.55;
 }
+#micName {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: center;
+  flex: none;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 #selectVoice {
   max-width: 100%;
   align-self: center;
@@ -269,6 +279,7 @@ details p {
 .stats,
 .guide,
 .info,
+#taskPreview,
 #material {
   margin: 14px 0 25px;
   background: var(--card);
@@ -456,6 +467,7 @@ dialog::backdrop {
 dialog h3 {
   font-size: 18px;
 }
+#taskPreview,
 #material {
   max-height: 40vh;
   overflow: auto;

@@ -3,16 +3,26 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <title>Luna · Study room</title>
+    <title>Athena · Study room</title>
     <link rel="stylesheet" href="base.css" />
     <link rel="stylesheet" href="room.css" />
+    <link rel="stylesheet" href="models.css" />
+    <script defer src="models.js"></script>
+    <link rel="stylesheet" href="history.css" />
+    <script defer src="history.js"></script>
+    <link rel="stylesheet" href="audio.css" />
+    <link rel="stylesheet" href="calibration.css" />
+    <script defer src="calibration.js"></script>
+    <script defer src="audio.js"></script>
+    <link rel="stylesheet" href="tools.css" />
+    <script defer src="tools.js"></script>
     <script defer src="room.js"></script>
   </head>
   <body>
     <div id="shell">
       <header class="titlebar">
         <div class="brand">
-          <img src="mark.svg" alt="" /><b>Luna</b
+          <img src="mark.svg" alt="" /><b>Athena</b
           ><button
             class="icon"
             id="collapse"
@@ -45,7 +55,9 @@
         </button>
         <nav aria-label="Workspace">
           <button data-page="home" data-icon="orbit" aria-current="page">Study room</button>
-          <button data-page="lessons" data-icon="library-big">My lessons</button>
+          <button data-page="lessons" data-icon="library-big">
+            My lessons<small id="reminderBadge" hidden>Review task</small>
+          </button>
           <button data-page="usage" data-icon="chart-no-axes-column">Usage</button>
         </nav>
         <div class="divide"></div>
@@ -64,8 +76,8 @@
         <div class="railEnd">
           <nav aria-label="Options">
             <button data-page="settings" data-icon="settings-2">Settings</button>
-            <button data-classic="advanced" data-icon="panels-top-left">
-              Classic controls<span data-icon="arrow-up-right"></span>
+            <button id="advanced" data-icon="panels-top-left" aria-controls="toolPanel" aria-expanded="false">
+              Tasks &amp; capture
             </button>
           </nav>
           <div class="local"><i class="dot"></i><span id="connection">Connecting…</span></div>
@@ -73,6 +85,55 @@
       </aside>
       <main>
         <section id="home" class="page">
+          <section id="toolPanel" aria-label="Tasks and capture" hidden>
+            <div class="inner">
+              <div class="row toolHead">
+                <button id="taskTab" aria-pressed="true" data-icon="list-checks">Tasks</button>
+                <button id="captureTab" aria-pressed="false" data-icon="monitor">Window</button>
+                <span class="stretch"></span>
+                <button id="clearScreen" hidden>Stop &amp; clear</button>
+                <button id="closeTools" class="icon" data-icon="x" aria-label="Close tools and stop capture"></button>
+              </div>
+              <div id="captureStatus" role="status" hidden></div>
+              <div id="taskTools">
+                <p>Use the question in the composer below. Window frames stay out of these tasks.</p>
+                <div class="toolActions">
+                  <button data-task="side">Side question</button>
+                  <button data-task="think">Think in background</button>
+                  <button data-task="pair" hidden>Brief + detail · 2 calls</button>
+                  <button data-task="review" hidden>Review Wikipedia search</button>
+                  <button data-task="experiment">Suggest experiment</button>
+                  <button id="results">Results</button>
+                </div>
+              </div>
+              <div id="captureTools" hidden>
+                <p id="noCapture">Window capture is unavailable in this session.</p>
+                <div id="captureInputs" hidden>
+                  <div class="toolActions">
+                    <button id="listWindows">List windows</button>
+                    <select id="targetWindow" aria-label="Window to capture"></select>
+                    <button id="snapshot">Snapshot</button><button id="watch">Watch</button>
+                  </div>
+                  <div class="toolOptions">
+                    <span>Watch inputs</span>
+                    <label><input id="watchFrames" type="checkbox" />Frames</label>
+                    <label><input id="watchAudio" type="checkbox" />App audio</label>
+                    <label><input id="watchText" type="checkbox" />Transcribe</label>
+                    <select id="watchSeconds" aria-label="Replay length in seconds">
+                      <option value="30">30 s</option><option value="45">45 s</option>
+                      <option value="60">60 s</option><option value="90">90 s</option>
+                      <option value="120">120 s</option>
+                    </select>
+                  </div>
+                  <div class="toolOptions">
+                    <label><input id="screenKeys" type="checkbox" />Ctrl+Alt+J snapshot · Ctrl+Alt+K clear</label>
+                    <label>Discuss with <select id="screenFrame"></select></label>
+                  </div>
+                  <p>Closing these controls clears capture and shortcuts. Cloud sharing needs a separate review.</p>
+                </div>
+              </div>
+            </div>
+          </section>
           <div id="scroll">
             <div class="inner">
               <section id="welcome">
@@ -99,12 +160,13 @@
             </div>
           </div>
           <div id="composeArea" class="inner">
+            <div class="notice" role="status" id="reconciliation" hidden></div>
             <div class="notice" id="side" hidden>
               <p></p>
               <button id="backAnswer">Back to answer</button><button id="dismissSide">Dismiss</button>
             </div>
             <div class="notice" id="work" hidden>
-              <span></span><button data-classic="work">Details</button
+              <span></span><button id="workDetails">Details</button
               ><button id="cancelWork">Cancel task</button>
             </div>
             <div class="row" id="playback" hidden>
@@ -122,6 +184,13 @@
                 data-icon="play"
                 title="Resume speech"
                 aria-label="Resume speech"
+              ></button>
+              <button
+                data-play="restart"
+                class="icon"
+                data-icon="skip-back"
+                title="Restart answer"
+                aria-label="Restart answer"
               ></button>
               <button
                 data-play="last 1"
@@ -153,6 +222,17 @@
                   <option value="note">Note</option>
                   <option value="interest">Interest</option>
                   <option value="task">Task</option>
+                  <option value="idea">Idea</option>
+                  <option value="project">Project</option>
+                  <option value="resource">Resource</option>
+                  <option value="problem">Problem</option>
+                  <option value="quote">Quote</option>
+                  <option value="media">Media</option>
+                  <option value="discussion">Discussion</option>
+                  <option value="question">Question</option>
+                  <option value="goal">Goal</option>
+                  <option value="decision">Decision</option>
+                  <option value="preference">Preference</option>
                 </select>
                 <button
                   class="icon"
@@ -165,7 +245,7 @@
                 rows="1"
                 id="question"
                 aria-label="Your question"
-                placeholder="Ask Luna anything…"
+                placeholder="Ask Athena anything…"
               ></textarea>
               <div class="row composerTools">
                 <button
@@ -206,10 +286,11 @@
                 ></button>
               </div>
               <div id="actionList" class="floating" hidden>
+                <button id="dictate" data-icon="mic">Dictate into draft</button>
                 <button id="include" data-icon="notebook">Include related notes</button>
                 <button data-mode="Save" data-icon="notebook-pen">Save to vault</button>
                 <button data-mode="Find" data-icon="search">Find in vault</button>
-                <button data-classic="lessons" data-icon="book-marked">Review lesson evidence</button>
+                <button data-evidence data-icon="book-marked">Review lesson evidence</button>
               </div>
             </div>
             <div class="footline">
@@ -220,7 +301,11 @@
         <section id="lessons" class="page subpage" hidden>
           <div class="inner">
             <h2>My lessons</h2>
-            <p>Pick up a saved subject. Review the details before sharing them with your tutor.</p>
+            <p>Choose a subject to preview a lesson, review its history or add discussion excerpts.</p>
+            <button id="manageEvidence" data-evidence data-icon="book-marked">
+              <span>Manage lesson evidence<small id="lessonMode"></small></span>
+              <i data-icon="chevron-right"></i>
+            </button>
             <label class="search" data-icon="search"
               ><input
                 type="search"
@@ -233,10 +318,10 @@
               <button data-kind="task" aria-pressed="true">Tasks</button
               ><button data-kind="interest">Interests</button><button data-kind="note">Notes</button>
             </div>
+            <p id="lessonInterrupt" hidden>
+              Opening a review stops the current reply and cancels pending approvals.
+            </p>
             <div id="subjects"></div>
-            <button class="subtle" data-classic="lessons" data-icon="book-marked">
-              Manage lesson evidence
-            </button>
           </div>
         </section>
         <section id="usage" class="page subpage" hidden>
@@ -250,7 +335,7 @@
             </div>
             <div id="requests"></div>
             <p id="quota"></p>
-            <button id="usageNative" class="subtle" data-classic="usage" data-icon="external-link">
+            <button id="usageNative" class="subtle" data-icon="external-link">
               Manage plan usage
             </button>
           </div>
@@ -258,10 +343,10 @@
         <section id="course" class="page subpage" hidden>
           <div class="inner">
             <h2>Study Along</h2>
-            <p>Watch a course or read an article with Luna in Chrome or Edge.</p>
+            <p>Watch a course or read an article with Athena in Chrome or Edge.</p>
             <ol class="guide">
               <li>
-                <b>Invite Luna into one tab</b>
+                <b>Invite Athena into one tab</b>
                 <p>
                   Open your lesson, turn captions on and press <kbd>Alt + Shift + J</kbd>. Check the
                   title, then choose Follow along.
@@ -299,18 +384,18 @@
         <section id="settings" class="page subpage" hidden>
           <div class="inner">
             <h2>Settings</h2>
-            <p>Choose how Luna listens, responds and uses your notes.</p>
+            <p>Choose how Athena listens, responds and uses your notes.</p>
             <h3>Discussion</h3>
             <div class="group">
-              <button class="setting" id="models" data-icon="sparkles">
+              <button class="setting" id="models" data-icon="sparkles" aria-haspopup="dialog" disabled>
                 <span>Assistant models<small id="modelName"></small></span
-                ><i data-icon="arrow-up-right"></i>
+                ><i data-icon="chevron-right"></i>
               </button>
-              <button class="setting" data-classic="audio" data-icon="headphones">
-                <span>Audio settings<small>Microphone, speakers, voice and recognition</small></span
-                ><i data-icon="arrow-up-right"></i>
+              <button class="setting" data-audio aria-haspopup="dialog" data-icon="headphones">
+                <span>Audio settings<small>Devices, voice, session spellings and feedback</small></span
+                ><i data-icon="chevron-right"></i>
               </button>
-              <button class="setting" data-classic="lessons" data-icon="book-marked">
+              <button class="setting" data-evidence data-icon="book-marked">
                 <span>Learning history<small>Review, correct or withdraw saved explanations</small></span
                 ><i data-icon="arrow-up-right"></i>
               </button>
@@ -321,8 +406,8 @@
                 <span>
                   <span id="wakeCurrent"></span>
                   <small id="wakeHint">
-                    Say the phrase on its own and wait for “Yes?”. With Luna you can also say
-                    “Hey Luna”. Custom phrases use local transcription of short speech clips.
+                    Say the phrase on its own and wait for “Yes?”. With Athena you can also say
+                    “Hey Athena”. Custom phrases use local transcription of short speech clips.
                     Saving turns this mic off.
                   </small>
                 </span>
@@ -332,7 +417,7 @@
                   <button class="primary" id="saveWake">Save</button>
                 </div>
                 <div class="wakeRow">
-                  <button id="useLuna">Use Luna</button>
+                  <button id="useAthena">Use Athena</button>
                   <button id="useJarvis">Restore Hey Jarvis</button>
                 </div>
               </div>
@@ -360,7 +445,8 @@
           <h3>Voice</h3>
           <button
             class="icon"
-            data-classic="audio"
+            data-audio
+            aria-haspopup="dialog"
             data-icon="sliders-horizontal"
             aria-label="Audio settings"
             title="Audio settings"
@@ -370,6 +456,7 @@
           <span data-icon="mic"></span>
         </button>
         <b id="micStatus">Microphone off</b>
+        <span id="micName" dir="auto" hidden></span>
         <label id="selectVoice"
           ><select id="voiceMode" aria-label="Listening mode">
             <option value="chat">Hands-free</option>
@@ -420,16 +507,122 @@
         </div>
       </aside>
     </div>
-    <dialog id="lesson">
-      <div class="row">
-        <h3>Review lesson</h3>
-        <button class="icon" data-icon="x" data-close="lesson" aria-label="Close preview"></button>
+    <dialog id="toolReview" aria-labelledby="reviewTitle" aria-describedby="reviewScope">
+      <h3 id="reviewTitle"></h3>
+      <p id="reviewScope"></p>
+      <div id="reviewContent" class="toolContent" tabindex="0">
+        <div id="reviewText"></div>
+        <canvas id="reviewImage" role="img" aria-label="Selected window evidence" hidden></canvas>
       </div>
-      <div id="material"></div>
-      <label class="option" id="sharing"><input type="checkbox" id="share" /><span></span></label>
-      <label class="option"><input type="checkbox" id="questions" />Include a practice question</label>
-      <p>Starting adds this subject to your study agenda. No grade is recorded.</p>
-      <button class="primary" id="begin">Start lesson</button>
+      <label id="topicEditor" hidden>Public topic<textarea id="lookupTopic" rows="3"></textarea></label>
+      <p id="reviewHint" role="status"></p>
+      <div class="toolActions">
+        <button id="cancelReview" autofocus>Cancel</button>
+        <button id="editTopic">Edit topic</button>
+        <button id="acceptReview" class="primary" disabled></button>
+      </div>
+    </dialog>
+    <dialog id="workResult" aria-labelledby="resultTitle">
+      <h3 id="resultTitle">Background result · session only</h3>
+      <div id="resultText" class="toolContent" tabindex="0"></div>
+      <div id="articles" class="toolActions"></div>
+      <div class="row">
+        <button id="dismissResult" autofocus>Close</button>
+        <button id="readResult" class="subtle" data-icon="volume-2">Read result aloud</button>
+      </div>
+    </dialog>
+    <header id="modelWindowBar" class="titlebar" hidden>
+      <div class="brand"><img src="mark.svg" alt="" /><b>Athena</b></div>
+    </header>
+    <dialog id="modelSettings" aria-labelledby="modelTitle">
+      <div class="row">
+        <h2 id="modelTitle" tabindex="-1" autofocus>Assistant Models</h2>
+        <button id="modelDone" class="subtle">Done</button>
+      </div>
+      <div class="modelScroll">
+        <div class="modelDefault">
+          <span data-icon="sparkles"></span>
+          <div>
+            <small>Default for new Athena and Study Along sessions</small>
+            <strong id="modelDefault">Reading settings…</strong>
+          </div>
+          <button id="modelLocal" class="subtle">Use local Ollama</button>
+        </div>
+        <div class="row">
+          <label for="modelAccount">ChatGPT account</label>
+          <button id="modelRefresh" data-icon="refresh-cw">Refresh accounts</button>
+        </div>
+        <div class="row">
+          <select id="modelAccount"></select>
+          <button id="modelSignout" class="subtle">Sign out</button>
+        </div>
+        <div class="modelActions">
+          <button id="modelSignin" class="subtle" data-icon="external-link">Continue with ChatGPT</button>
+          <button id="modelLoad" class="subtle">Load models</button>
+          <button id="modelUsage" data-icon="external-link">Manage usage</button>
+        </div>
+        <div class="modelChoices">
+          <label>Main model<select id="modelMain"></select></label>
+          <label>Quick model (optional)<select id="modelQuick" aria-describedby="modelHint"></select></label>
+        </div>
+        <p id="modelHint">Quick answers, simple facts, clarifications and short side questions can use a second model on this account.</p>
+        <div class="modelNotice">
+          <span data-icon="shield-check"></span>
+          <p id="modelSharing">ChatGPT receives submitted questions, recent conversation, relevant lesson
+            text, selected images, enabled note excerpts and sources for requested drafts or research.
+            Approved Wikipedia searches send terms to Wikipedia. Audio and indexing stay local.</p>
+        </div>
+      </div>
+      <div class="row modelFooter">
+        <div>
+          <p id="modelStatus" role="status" aria-atomic="true"></p>
+          <p id="modelBilling" hidden>Testing sends one short prompt per distinct model.
+            ChatGPT manages usage and credits. Athena can limit requests but cannot cap charges.</p>
+        </div>
+        <button id="modelEnable" class="primary" aria-describedby="modelSharing modelBilling">Test and use</button>
+      </div>
+    </dialog>
+    <dialog id="lesson" aria-labelledby="lessonHeading">
+      <header class="row">
+        <h3 id="lessonHeading" tabindex="-1">Review lesson</h3>
+        <button class="icon" data-icon="x" id="closeLesson" aria-label="Close lesson review"></button>
+      </header>
+      <div id="lessonScroll">
+        <div id="lessonContent"></div>
+        <div id="lessonPreview" hidden>
+          <div id="material" tabindex="0"></div>
+          <div id="lessonActions"></div>
+          <div id="opening">
+            <label class="option" id="sharing"><input type="checkbox" id="share" /><span></span></label>
+            <label class="option">
+              <input type="checkbox" id="questions" />Allow a follow-up question
+            </label>
+            <p>
+              Starting adds this subject to your study agenda without grading it.
+              <span id="localOpening">Leave sharing off to open locally.</span>
+            </p>
+            <button class="primary" id="begin">Start lesson</button>
+          </div>
+        </div>
+      </div>
+      <div id="lessonNotice" role="status"></div>
+    </dialog>
+    <dialog id="lessonConfirm" aria-labelledby="confirmHeading" aria-describedby="confirmScope">
+      <h3 id="confirmHeading"></h3>
+      <p id="confirmScope"></p>
+      <div class="row">
+        <button class="subtle" id="cancelLessonChange" autofocus>Cancel</button>
+        <button class="primary" id="applyLessonChange"></button>
+      </div>
+    </dialog>
+    <dialog id="taskReview" aria-labelledby="taskHeading">
+      <h3 id="taskHeading">Review one task · Local trial</h3>
+      <p id="taskPreview"></p>
+      <div class="row">
+        <button data-decision="cancel" autofocus>Cancel all</button>
+        <button data-decision="skip">Skip</button>
+        <button class="primary" data-decision="yes" disabled>Save once</button>
+      </div>
     </dialog>
     <dialog id="fresh">
       <h3>Start a new session?</h3>

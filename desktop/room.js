@@ -17,6 +17,8 @@ let page = "home",
   ready = false;
 let timer,
   pending,
+  typedReview,
+  dictationId,
   sequence = 0,
   lastDraft,
   usage,
@@ -46,6 +48,7 @@ function menu(show) {
   $("actions").setAttribute("aria-expanded", String(show));
 }
 function visit(name) {
+  if (name !== "home") closeTools();
   menu(false);
   document.body.classList.remove("panel");
   if (page === "lessons" && name !== page) forgetLessons();
@@ -75,12 +78,17 @@ function newSession() {
 }
 function reset() {
   for (const dialog of all("dialog[open]")) dialog.close();
+  $("taskPreview").textContent = "";
+  $("reconciliation").textContent = "";
+  $("reconciliation").hidden = true;
   forgetLessons();
   clearMessages();
   for (const id of ["question", "draft", "query"]) $(id).value = "";
   $("kind").value = "note";
   category = "task";
   pending = null;
+  typedReview = null;
+  dictationId = null;
   lastDraft = null;
   notice("");
   selectMode("Discuss");
@@ -97,11 +105,11 @@ function selectMode(name) {
 function updateComposer() {
   const discuss = mode === "Discuss";
   $("question").placeholder = {
-    Discuss: host && !host.model ? "Try “What can you do?”" : "Ask Luna anything…",
+    Discuss: host && !host.model ? "Try “What can you do?”" : "Ask Athena anything…",
     Save: "Write something to remember…",
     Find: "Search your vault…",
   }[mode];
-  $("quickVoice").hidden = !discuss;
+  $("quickVoice").hidden = !discuss && !state.dictating;
   const blocked = state.private || state.memoryPaused;
   $("related").disabled = !!blocked;
   $("include").disabled = !!blocked;
@@ -111,7 +119,8 @@ function updateComposer() {
   );
   $("withNotes").hidden = !discuss || !state.related;
   $("model").hidden = !discuss;
-  $("send").disabled = !ready || !!pending || !$("question").value.trim();
+  $("dictate").disabled = !ready || !!pending || !!state.dictating;
+  $("send").disabled = !ready || !!pending || !!state.dictating || !$("question").value.trim();
   $("send").title = mode === "Discuss" ? "Send (Enter)" : mode + " (Enter)";
   $("disclosure").textContent = !host
     ? ""
@@ -136,7 +145,7 @@ function fit() {
 }
 function submit() {
   if ($("send").disabled || state.draft) return;
-  pending = { id: ++sequence, text: $("question").value, mode, kind: $("kind").value };
+  pending = { id: ++sequence, text: $("question").value, mode, kind: $("kind").value, reviewId: typedReview };
   perform("send", pending);
   updateComposer();
 }
@@ -193,6 +202,7 @@ function shuffle() {
       if (host && !host.model) $("kind").value = "task";
       selectMode(host && !host.model ? "Save" : "Discuss");
       const field = $("question");
+      typedReview = null;
       field.setRangeText(prompt, field.selectionStart, field.selectionEnd, "end");
       fit();
     };
@@ -208,7 +218,7 @@ function clearMessages() {
   $("timeline").hidden = $("waiting").hidden = true;
   $("welcome").hidden = false;
 }
-function message({ event, text, clear }) {
+function message({ event, text, clear, native }) {
   if (clear) clearMessages();
   if (!text) return;
   const question = event === "question";
@@ -237,65 +247,107 @@ function message({ event, text, clear }) {
       const mark = make("img");
       mark.src = "mark.svg";
       mark.alt = "";
-      by.append(mark, "Luna");
+      by.append(mark, "Athena");
       entry.append(by);
       currentAnswer = content;
     }
     entry.append(content);
     while (log.childElementCount > 100) log.firstChild.remove();
   }
-  if (!question) currentAnswer.append(text);
+  if (!question) {
+    if (native) {
+      const excerpt = make("span", "nativeReply", text);
+      currentAnswer.append(excerpt);
+    } else currentAnswer.append(text);
+  }
   if (follow) scroll.scrollTop = scroll.scrollHeight;
   acknowledgeVisible();
 }
 
 // A spoken approval is valid only after the learner could see the proposal.
-let checking = false;
+let checking = false,
+  shownAnswer,
+  hiddenAnswer;
+function answerVisible() {
+  if (
+    !currentAnswer ||
+    page !== "home" ||
+    document.hidden ||
+    !document.hasFocus() ||
+    document.querySelector("dialog[open]") ||
+    document.body.classList.contains("panel")
+  )
+    return false;
+  const text = currentAnswer.getBoundingClientRect();
+  const viewport = $("scroll").getBoundingClientRect();
+  return text.height && text.bottom > viewport.top && text.bottom <= viewport.bottom + 1;
+}
 function acknowledgeVisible() {
-  if (checking || !state.display || !currentAnswer) return;
+  // The host may still be processing "shown" when a panel covers the answer.
+  const answerId = state.reviewId || state.display;
+  if (
+    state.displayKind === "answer" &&
+    answerId &&
+    hiddenAnswer !== answerId &&
+    (state.reviewId || shownAnswer === answerId) &&
+    !answerVisible()
+  ) {
+    hiddenAnswer = answerId;
+    perform("answerHidden", { id: answerId });
+  }
+  if (!state.display) return;
+  if (state.displayKind === "native") {
+    const id = state.display;
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        if (
+          id === state.display &&
+          state.displayKind === "native" &&
+          id === state.taskReview?.id &&
+          $("taskReview").matches(":modal") &&
+          $("taskReview").contains(document.activeElement) &&
+          document.hasFocus() &&
+          !document.hidden
+        )
+          perform("shown", { id, kind: "native" });
+      }),
+    );
+    return;
+  }
+  if (checking || state.displayKind !== "answer" || !currentAnswer) return;
   checking = true;
   const id = state.display;
   requestAnimationFrame(() =>
     requestAnimationFrame(() => {
       checking = false;
-      if (
-        !currentAnswer ||
-        !state.display ||
-        page !== "home" ||
-        document.hidden ||
-        !document.hasFocus() ||
-        document.querySelector("dialog[open]") ||
-        document.body.classList.contains("panel")
-      )
-        return;
-      if (id !== state.display) return acknowledgeVisible();
-      const text = currentAnswer.getBoundingClientRect();
-      const viewport = $("scroll").getBoundingClientRect();
-      if (text.height && text.bottom > viewport.top && text.bottom <= viewport.bottom + 1)
-        perform("shown", { id });
+      if (id !== state.display || state.displayKind !== "answer") return acknowledgeVisible();
+      if (!answerVisible() || hiddenAnswer === id) return;
+      shownAnswer = id;
+      perform("shown", { id, kind: "answer" });
     }),
   );
 }
 window.addEventListener("focus", acknowledgeVisible);
 document.addEventListener("visibilitychange", acknowledgeVisible);
+const surfaces = new MutationObserver(acknowledgeVisible);
+for (const el of [document.body, $("home"), ...all("dialog")])
+  surfaces.observe(el, { attributeFilter: ["class", "open", "hidden"] });
+new ResizeObserver(acknowledgeVisible).observe($("scroll"));
 $("scroll").onscroll = acknowledgeVisible;
 window.onresize = () => {
   fit();
   acknowledgeVisible();
 };
 
+const lessonHistory = setupLessonHistory();
 let category = "task",
   debounce,
-  libraryRequest,
-  subject,
-  preview;
+  libraryRequest;
 function forgetLessons() {
   clearTimeout(debounce);
-  libraryRequest = subject = preview = null;
-  $("lesson").close();
-  $("material").textContent = "";
+  libraryRequest = null;
+  lessonHistory.dismiss();
   $("subjects").replaceChildren();
-  $("share").checked = false;
   perform("forgetPreview");
 }
 function library() {
@@ -326,50 +378,20 @@ function subjects(packet) {
   for (const item of packet.items) {
     const row = make("button", "setting");
     const title = make("span", "", item.title);
-    const date = new Date(item.date);
-    if (!isNaN(date))
-      title.append(make("small", "", date.toLocaleDateString(undefined, { dateStyle: "medium" })));
+    const date = new Date(item.until || item.date);
+    const label = isNaN(date) ? "" : date.toLocaleDateString(undefined, { dateStyle: "medium" });
+    const details = [item.until ? "Due " + label : label, item.suffix].filter(Boolean).join(" · ");
+    title.append(make("small", "", details));
     row.append(glyph("book-open"), title, glyph("chevron-right"));
-    row.onclick = () => {
-      subject = item.id;
-      perform("preview", { id: subject });
-    };
+    row.onclick = () => lessonHistory.open(item.id);
     group.append(row);
   }
   list.append(group);
-}
-function showLesson(packet) {
-  if (packet.subject !== subject || page !== "lessons") return;
-  preview = packet.id;
-  $("material").textContent = packet.text;
-  $("share").checked = false;
-  $("sharing").hidden = !host.model;
-  $("sharing").querySelector("span").textContent = host.cloud
-    ? "Share this lesson with ChatGPT for the opening"
-    : "Use the local model for the opening";
-  $("questions").checked = !!packet.questions;
-  $("questions").parentElement.hidden = true;
-  $("share").onchange = () => {
-    $("questions").parentElement.hidden = !$("share").checked || !packet.questions;
-  };
-  $("lesson").showModal();
 }
 $("query").oninput = () => {
   forgetLessons();
   debounce = setTimeout(library, 200);
 };
-$("begin").onclick = () => {
-  const share = $("share").checked;
-  perform("begin", { id: preview, share, questions: share && $("questions").checked });
-  visit("home");
-};
-$("lesson").onclose = () => {
-  $("material").textContent = "";
-  $("share").onchange = null;
-  preview = subject = null;
-  acknowledgeVisible();
-};
-
 const number = (n) => (Number.isFinite(n) ? n.toLocaleString("en-US") : "—");
 function renderUsage(packet) {
   usage = packet;
@@ -463,9 +485,39 @@ $("copyUsage").onclick = async () => {
   }
 };
 
+function renderTaskReview(task) {
+  const dialog = $("taskReview");
+  if (!task) {
+    if (dialog.open) dialog.close();
+    $("taskPreview").textContent = "";
+    return;
+  }
+  if (task.id !== state.taskReview?.id) {
+    $("taskPreview").textContent = task.text;
+    $("taskPreview").scrollTop = 0;
+    const id = task.id;
+    for (const button of dialog.querySelectorAll("[data-decision]")) {
+      button.onclick = () => perform("taskDecision", { id, choice: button.dataset.decision });
+    }
+    if (!dialog.open) dialog.showModal();
+    dialog.querySelector("[autofocus]").focus();
+  }
+}
+
+function showMicName(name) {
+  const label = $("micName");
+  label.textContent = label.title = name || "";
+  label.hidden = !name;
+}
+
 function renderState(packet) {
   const prior = state;
+  renderTaskReview(packet.taskReview);
   state = packet;
+  $("reconciliation").hidden = !packet.reconciliation;
+  $("reconciliation").textContent = packet.reconciliation || "";
+  $("taskReview").querySelector('[data-decision="yes"]').disabled = !!packet.display;
+  lessonHistory.status(packet);
   if (packet.wakePhrase && packet.wakePhrase !== prior.wakePhrase) {
     const phrase = packet.wakePhrase;
     $("wakeCurrent").textContent = (host?.practice ? "This practice session only · " : "Current · ") + phrase;
@@ -480,7 +532,10 @@ function renderState(packet) {
   $("orb").setAttribute("aria-label", listening ? "Stop listening" : "Start listening");
   $("orb").style.setProperty("--halo", Math.min(20, packet.level / 4) + "px");
   $("quickVoice").classList.toggle("active", listening);
+  $("quickVoice").title = listening ? "Stop microphone" : "Start listening";
+  $("quickVoice").setAttribute("aria-label", $("quickVoice").title);
   $("micStatus").textContent = packet.mic;
+  showMicName(listening ? packet.micName : "");
   $("speak").checked = packet.read;
   $("review").checked = packet.review;
   $("related").checked = packet.related;
@@ -535,7 +590,7 @@ function connected(packet) {
     packet.model ||
     (packet.practice
       ? "Local Ollama unavailable in this practice session"
-      : "Choose a model, then reopen Luna");
+      : "Choose a model, then reopen Athena");
   $("model").querySelector("span:not(.glyph)").textContent = packet.model
     ? packet.model.replace(
         /^gpt-([\d.]+)(-luna)?$/,
@@ -549,13 +604,25 @@ function connected(packet) {
   updateComposer();
   if (page === "lessons") library();
 }
+const updateAudio = installAudioSettings();
 window.room.onEvent((packet) => {
+  updateAudio(packet);
   switch (packet.event) {
+    case "models":
+      modelSettings.receive(packet);
+      break;
     case "ready":
       connected(packet);
       break;
-    case "returned":
-      if (page === "lessons") library();
+    case "retireNative":
+      for (const excerpt of all(".nativeReply")) {
+        const content = excerpt.parentElement;
+        excerpt.remove();
+        if (!content.textContent) {
+          content.parentElement.remove();
+          if (currentAnswer === content) currentAnswer = null;
+        }
+      }
       break;
     case "state":
       renderState(packet);
@@ -574,12 +641,26 @@ window.room.onEvent((packet) => {
       subjects(packet);
       break;
     case "preview":
-      showLesson(packet);
+    case "lessonClosed":
+    case "lessonError":
+      lessonHistory.receive(packet);
       break;
+    case "dictated": {
+      const field = $("question");
+      if (!field.value.trim()) typedReview = state.reviewId;
+      dictationId = packet.id;
+      field.value = [field.value.trim(), packet.text].filter(Boolean).join(" ");
+      visit("home");
+      field.focus();
+      fit();
+      break;
+    }
     case "submitted":
       if (pending && pending.id === packet.id) {
         if (pending.text === $("question").value && pending.mode === mode) {
           $("question").value = "";
+          typedReview = null;
+          dictationId = null;
           if (page === "home") selectMode("Discuss");
         }
         pending = null;
@@ -592,24 +673,26 @@ window.room.onEvent((packet) => {
       notice(packet.text);
       break;
     case "offline":
+      if (window.room.modelsOnly) return modelSettings.offline();
       ready = false;
       reset();
       document.body.classList.remove("connected");
       $("connection").textContent = "Disconnected";
       $("micStatus").textContent = "Disconnected";
+      showMicName("");
       for (const control of all("button,textarea,select,input")) control.disabled = true;
-      notice("Luna disconnected. Reopen Start Assistant or use Start Classic.", true);
+      notice("Athena disconnected. Check the launcher for errors, then reopen Start Assistant.", true);
       break;
   }
 });
 
 for (const el of all("[data-page]")) el.onclick = () => visit(el.dataset.page);
 for (const el of all("[data-mode]")) el.onclick = () => selectMode(el.dataset.mode);
-for (const el of all("[data-classic]"))
-  el.onclick = () => {
-    menu(false);
-    perform("classic", { tool: el.dataset.classic });
-  };
+$("dictate").onclick = () => {
+  menu(false);
+  perform("dictate", { text: $("question").value });
+};
+$("usageNative").onclick = () => perform("usage");
 for (const el of all("[data-kind]"))
   el.onclick = () => {
     category = el.dataset.kind;
@@ -646,8 +729,8 @@ $("briefing").onclick = () => {
 $("cancelWork").onclick = () => perform("background", { choice: "cancel_work" });
 $("backAnswer").onclick = () => perform("background", { choice: "continue" });
 $("dismissSide").onclick = () => perform("dismissSide");
-$("models").onclick = () => perform("models");
-$("model").onclick = () => visit("settings");
+$("models").onclick = () => modelSettings.open();
+$("model").onclick = () => (ready && !host.practice ? modelSettings.open() : visit("settings"));
 $("stop").onclick = () => perform("interrupt");
 $("quickVoice").onclick = $("orb").onclick = setMic;
 function saveWake(phrase) {
@@ -656,7 +739,7 @@ function saveWake(phrase) {
   perform("wakePhrase", { phrase });
 }
 $("saveWake").onclick = () => saveWake($("wakePhrase").value);
-$("useLuna").onclick = () => saveWake("Luna");
+$("useAthena").onclick = () => saveWake("Athena");
 $("useJarvis").onclick = () => saveWake("Hey Jarvis");
 $("wakePhrase").onkeydown = (event) => {
   if (event.key === "Enter" && !event.isComposing) $("saveWake").click();
@@ -674,8 +757,32 @@ $("tools").onclick = () => {
 $("actions").onclick = () => menu($("actionList").hidden);
 $("new").onclick = newSession;
 $("send").onclick = submit;
-$("question").oninput = fit;
-$("question").onkeydown = (event) => {
+// Capture the receipt at the start of a reply. Only clearing the field or
+// explicitly replacing all its words starts another reply. Undo can restore
+// text from an older display, so it never supplies a fresh receipt.
+const question = $("question");
+let newReply = false;
+question.onbeforeinput = ({ inputType }) => {
+  const { value, selectionStart, selectionEnd } = question;
+  newReply =
+    !value.trim() ||
+    ((inputType === "insertText" || inputType === "insertFromPaste") &&
+      !value.slice(0, selectionStart).trim() &&
+      !value.slice(selectionEnd).trim());
+};
+question.oninput = ({ inputType }) => {
+  const empty = !question.value.trim();
+  const history = inputType === "historyUndo" || inputType === "historyRedo";
+  if (empty || history) typedReview = null;
+  else if (newReply) typedReview = state.reviewId;
+  if (dictationId && (empty || (newReply && !history))) {
+    perform("discardDictation", { id: dictationId });
+    dictationId = null;
+  }
+  newReply = false;
+  fit();
+};
+question.onkeydown = (event) => {
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
     event.preventDefault();
     submit();
@@ -686,6 +793,10 @@ document.addEventListener("pointerdown", (event) => {
   if (!event.target.closest("#session,#tools")) document.body.classList.remove("panel");
 });
 document.addEventListener("keydown", (event) => {
+  if (window.room.modelsOnly) {
+    if (event.key === "Escape") window.close();
+    return;
+  }
   if (event.key === "Escape") {
     event.preventDefault();
     perform("pause");
@@ -696,6 +807,8 @@ document.addEventListener("keydown", (event) => {
     else if (event.code === "KeyN") newSession();
   }
 });
+installTools();
 shuffle();
 fit();
 perform("ready");
+if (window.room.modelsOnly) modelSettings.open();

@@ -464,7 +464,9 @@ def devices(service, report, options):
     session = LiveSession(excluded=["private.exe"])
     selected = Window(1, 21, "movie.exe", "Orbit")
     other = Window(8, 31, "private.exe", "Excluded")
-    ui = SimpleNamespace(session=session, chat=object())
+    ui = SimpleNamespace(
+        session=session, chat=SimpleNamespace(model="fixture"), cloud=False
+    )
     context = DesktopContext(ui)
     tick = monotonic()
     context.replay = Replay(session.excluded, clock=lambda: tick, audio_factory=Mock())
@@ -484,9 +486,11 @@ def devices(service, report, options):
     ui.snapshot, ui.stop_screen = capture, stop
     user = User(service, report, options, handlers={"screen": context.handle})
     ui.conversation = user.dialogue
+    ui.actions = user.dispatcher
     with (
         patch.object(windows, "foreground", return_value=selected) as foreground,
         patch.object(windows, "identify", return_value=selected),
+        patch.object(context, "enabled", True),
     ):
         user.say("What did she just say?", "screen", "unavailable")
         user.say("Listen to this movie", "screen", "submitted")
@@ -506,6 +510,7 @@ def devices(service, report, options):
             report,
             "only the pre-question line proposed for review",
             context.pending
+            and context.pending.recipient == (ui.chat, False, "fixture")
             and "Skip this song." in context.pending.label
             and "Spoiler" not in context.pending.label,
         )

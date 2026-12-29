@@ -6,12 +6,37 @@ const { readFile } = require("node:fs/promises");
 const path = require("node:path");
 const readline = require("node:readline");
 
+const hiddenSmoke = process.argv.includes("--hidden-smoke-test");
+if (hiddenSmoke) {
+  // Electron's default uncaught exception handler opens a native error dialog.
+  const fail = (error) => {
+    console.error(error);
+    app.exit(1);
+  };
+  process.on("uncaughtException", fail);
+  app.on("browser-window-created", (_event, win) => {
+    win.once("show", () => fail("A smoke test window was shown."));
+    win.once("focus", () => fail("A smoke test window took focus."));
+  });
+}
+
 const home = "luna://room/index.html";
 const root = path.dirname(__dirname);
+const modelsOnly = process.argv.includes("--assistant-models");
 const routes = new Map([
   ["index.html", "text/html"],
   ["room.css", "text/css"],
   ["room.js", "text/javascript"],
+  ["models.css", "text/css"],
+  ["models.js", "text/javascript"],
+  ["history.js", "text/javascript"],
+  ["history.css", "text/css"],
+  ["audio.css", "text/css"],
+  ["audio.js", "text/javascript"],
+  ["calibration.css", "text/css"],
+  ["calibration.js", "text/javascript"],
+  ["tools.js", "text/javascript"],
+  ["tools.css", "text/css"],
   ["night.svg", "image/svg+xml"],
   ["mark.svg", "image/svg+xml"],
   ["base.css", "text/css"],
@@ -51,18 +76,25 @@ async function asset(request) {
 
 let window,
   host,
+  offline = false,
   closing = false,
-  started = false,
-  classic = false;
+  started = false;
 function publish(packet) {
-  if (!closing && window && !window.isDestroyed()) window.webContents.send("room:event", packet);
+  if (closing) return;
+  const destroyed = !window || window.isDestroyed();
+  if (packet.event === "tools" && packet.active && (destroyed || !window.isVisible() || window.isMinimized())) {
+    command({ action: "tools", data: { op: "close" } });
+    return;
+  }
+  if (!destroyed) window.webContents.send("room:event", packet);
 }
 function command(packet) {
   if (host?.stdin.writable) host.stdin.write(JSON.stringify(packet) + "\n");
 }
 function disconnected() {
-  if (closing) return;
-  if (classic) window.show();
+  if (closing || offline) return;
+  offline = true;
+  host?.stdin.destroy();
   publish({ event: "offline" });
 }
 function startHost() {
@@ -70,10 +102,12 @@ function startHost() {
   started = true;
   const env = { ...process.env, PYTHONUTF8: "1", PYTHONUNBUFFERED: "1" };
   const python = env.AI_TEACHER_UI_PYTHON || path.join(root, ".venv", "Scripts", "python.exe");
-  const flags = JSON.parse(env.AI_TEACHER_UI_ARGS || "[]");
+  const args = modelsOnly
+    ? ["-m", "brain.model_settings", "--host"]
+    : ["-m", "brain.live", "--workspace", ...JSON.parse(env.AI_TEACHER_UI_ARGS || "[]")];
   delete env.AI_TEACHER_UI_PYTHON;
   delete env.AI_TEACHER_UI_ARGS;
-  host = spawn(python, ["-m", "brain.live", "--workspace", ...flags], {
+  host = spawn(python, args, {
     cwd: root,
     env,
     windowsHide: true,
@@ -83,23 +117,17 @@ function startHost() {
   host.once("exit", disconnected);
   host.stdin.on("error", disconnected);
   const channel = readline.createInterface({ input: host.stdout, crlfDelay: Infinity });
+  channel.once("error", disconnected);
+  channel.once("close", disconnected);
   channel.on("line", (line) => {
-    if (closing) return;
+    if (closing || offline) return;
     let packet;
     try {
       packet = JSON.parse(line);
     } catch {
       return;
     }
-    if (packet.event === "classic") {
-      classic = packet.visible;
-      if (classic) window.hide();
-      else {
-        window.show();
-        window.focus();
-        publish({ event: "returned" });
-      }
-    } else publish(packet);
+    publish(packet);
   });
 }
 function finish() {
@@ -124,12 +152,14 @@ app
     isolated.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
     isolated.on("will-download", (event) => event.preventDefault());
     window = new BrowserWindow({
-      title: "Luna · Study room",
-      width: 1376,
-      height: 900,
+      title: modelsOnly ? "Athena · Assistant Models" : "Athena · Study room",
+      width: modelsOnly ? 900 : 1376,
+      height: modelsOnly ? 820 : 900,
       minWidth: 840,
       minHeight: 610,
       show: false,
+      focusable: !hiddenSmoke,
+      skipTaskbar: hiddenSmoke,
       backgroundColor: "#151422",
       autoHideMenuBar: true,
       titleBarStyle: "hidden",
@@ -137,6 +167,7 @@ app
       webPreferences: {
         session: isolated,
         preload: path.join(__dirname, "preload.cjs"),
+        additionalArguments: modelsOnly ? ["--assistant-models"] : [],
         contextIsolation: true,
         sandbox: true,
         nodeIntegration: false,
@@ -144,9 +175,23 @@ app
         webviewTag: false,
         spellcheck: false,
         devTools: false,
+        disableDialogs: hiddenSmoke,
+        offscreen: hiddenSmoke,
       },
     });
     window.removeMenu();
+    if (!modelsOnly) {
+      const revoke = () => command({ action: "toolsBlur", data: {} });
+      window.on("blur", revoke);
+      window.on("unresponsive", revoke);
+      window.webContents.on("did-start-loading", revoke);
+      const stopCapture = () => {
+        revoke();
+        command({ action: "tools", data: { op: "close" } });
+      };
+      window.on("minimize", stopCapture);
+      window.on("hide", stopCapture);
+    }
     const contents = window.webContents;
     contents.setWindowOpenHandler(() => ({ action: "deny" }));
     contents.on("will-navigate", (event) => event.preventDefault());
@@ -155,7 +200,7 @@ app
     ipcMain.on("room:action", (event, packet) => {
       if (
         closing ||
-        classic ||
+        window.isDestroyed() ||
         event.sender !== contents ||
         !event.senderFrame ||
         event.senderFrame !== contents.mainFrame ||
@@ -168,14 +213,35 @@ app
         return;
       }
       if (packet.action === "ready") return startHost();
-      if (packet.action === "shown" && (!window.isVisible() || !window.isFocused())) return;
+      if (modelsOnly && packet.action !== "models") return;
+      if (packet.action === "calibrate") {
+        if (!host?.stdin.writable) return disconnected();
+        if (packet.data?.op === "start" && (!window.isVisible() || window.isMinimized() || !window.isFocused())) {
+          publish({ event: "calibration", request: packet.data.request, stage: "cancelled" });
+          return;
+        }
+      }
+      const guardedTool =
+        packet.action === "tools" && !["open", "close", "cancel", "stop", "dismiss"].includes(packet.data?.op);
+      if (!modelsOnly && (!window.isVisible() || window.isMinimized() || !window.isFocused())) {
+        if (packet.action === "shown" || packet.action === "taskDecision" || guardedTool) return;
+        // Keep local stops and ordinary text available. Revoke before any
+        // possible approval even if the native blur notification is late.
+        if (
+          (packet.action === "send" && packet.data?.reviewId != null) ||
+          (packet.action === "draft" && packet.data?.choice === "send")
+        )
+          command({ action: "toolsBlur", data: {} });
+      }
       command(packet);
     });
-    window.once("ready-to-show", () => window.show());
+    if (!hiddenSmoke) window.once("ready-to-show", () => window.show());
     window.on("closed", finish);
     await window.loadURL(home);
   })
   .catch(() => {
+    console.error("Could not load Athena. Run npm ci --prefix desktop in the project folder and retry.");
+    process.exitCode = 1;
     if (window) window.destroy();
     finish();
   });

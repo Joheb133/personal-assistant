@@ -82,11 +82,9 @@ def test_guide_uses_two_metered_requests_with_only_selected_reference(monkeypatc
     assert "unselected" not in second and "Ctrl+K" not in second
 
 
-def test_model_settings_shares_failed_attempts_across_changes_and_retries(
-    desktop, monkeypatch
-):
-    import tkinter as tk
-
+def test_model_settings_shares_failed_attempts_across_changes_and_retries(monkeypatch):
+    monkeypatch.delenv("AI_TEACHER_LOCAL_ONLY", raising=False)
+    monkeypatch.delenv("AI_TEACHER_PRACTICE", raising=False)
     monkeypatch.setenv("AI_TEACHER_MAX_REQUESTS", "2")
     requests = transport(monkeypatch, httpx.Response(429))
     store = Mock()
@@ -100,39 +98,26 @@ def test_model_settings_shares_failed_attempts_across_changes_and_retries(
         }
     )
     monkeypatch.setattr(model_settings, "Accounts", lambda: store)
-    window = tk.Toplevel(desktop)
-    window.withdraw()
-    monkeypatch.setattr(tk, "Tk", lambda: window)
-    monkeypatch.setattr(window, "mainloop", lambda: None)
-    # Execute each background job and its UI callback synchronously.
-    monkeypatch.setattr(
-        model_settings, "Thread", lambda *, target, daemon: Mock(start=target)
-    )
-    monkeypatch.setattr(window, "after", lambda delay, callback: callback())
-    try:
-        model_settings.main()
-        frame = window.winfo_children()[0]
-        frame.grid_slaves(row=3, column=1)[0].invoke()  # Load models
-        test = frame.grid_slaves(row=4, column=2)[0]
-        picker = frame.grid_slaves(row=4, column=0)[0]
-        quick = frame.grid_slaves(row=6, column=0)[0]
-        status = frame.grid_slaves(row=9, column=0)[0].cget("textvariable")
-        quick.current(2)
-        test.invoke()  # Main fails. The unsent second request is released.
-        assert len(requests) == 1
-        test.invoke()
-        assert "Neither was sent" in window.getvar(status)
-        assert len(requests) == 1
-        quick.current(0)
-        picker.current(1)
-        test.invoke()
-        test.invoke()
-        assert "request limit" in window.getvar(status)
-        assert [json.loads(r.content)["model"] for r in requests] == ["main", "fast"]
-        assert store.token.call_count == 2
-        store.select.assert_not_called()
-    finally:
-        window.destroy()
+    picker = model_settings.ModelSettings()
+    account = picker.handle({"command": "refresh"})["selected"]
+    models = picker.handle({"command": "load", "account": account})["models"]
+    pair = {
+        "command": "enable",
+        "account": account,
+        "main": models[0]["id"],
+        "quick": models[1]["id"],
+    }
+    # Main fails. The unsent second request is released.
+    assert "limit reached" in picker.handle(pair)["error"]
+    assert len(requests) == 1
+    assert "Neither was sent" in picker.handle(pair)["error"]
+    assert len(requests) == 1
+    single = {**pair, "main": pair["quick"], "quick": ""}
+    picker.handle(single)
+    assert "request limit" in picker.handle(single)["error"]
+    assert [json.loads(r.content)["model"] for r in requests] == ["main", "fast"]
+    assert store.token.call_count == 2
+    store.select.assert_not_called()
 
 
 def test_model_settings_preflights_both_envelopes_before_testing(monkeypatch):
@@ -489,9 +474,8 @@ def test_study_refuses_before_lookup_and_keeps_local_capture(tmp_path, monkeypat
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop")
 @pytest.mark.parametrize("configured", [True, False])
 def test_desktop_save_and_recall_work_with_no_available_provider(
-    configured, desktop, tmp_path, monkeypatch
+    configured, tmp_path, monkeypatch
 ):
-    import tkinter as tk
     from time import monotonic, sleep
 
     from brain.live import Client
@@ -499,10 +483,8 @@ def test_desktop_save_and_recall_work_with_no_available_provider(
     monkeypatch.setenv("AI_TEACHER_MAX_SPEND_CENTS", "0")
     monkeypatch.setenv("AI_TEACHER_EMBEDDINGS", "off")
     service = MemoryService(tmp_path / "vault", tmp_path / "test.db", {})
-    root = tk.Toplevel(desktop)
-    root.withdraw()
     model = chat()
-    ui = Client(root, service, model if configured else None, [])
+    ui = Client(service, model if configured else None, [])
     ui.speak.set(False)
 
     def ask(text, status):
@@ -510,7 +492,7 @@ def test_desktop_save_and_recall_work_with_no_available_provider(
         deadline = monotonic() + 3
         while status not in ui.status.get():
             assert monotonic() < deadline, ui.status.get()
-            root.update()
+            ui.tick()
             sleep(0.005)
         return ui.reply
 
@@ -532,24 +514,23 @@ def test_desktop_save_and_recall_work_with_no_available_provider(
 def test_plan_launcher_does_not_start_or_require_ollama(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["brain.desktop"])
     with (
+        patch.object(desktop, "electron_path", return_value="electron.exe"),
         patch.object(plan_chat, "selected", return_value=chat()),
         patch.object(desktop, "local_runtime", side_effect=AssertionError),
         patch("subprocess.run") as run,
     ):
         desktop.main()
-        assert "--plan" in run.call_args.args[0]
+        assert run.call_args.args[0][0] == "electron.exe"
+        assert "--plan" in json.loads(run.call_args.kwargs["env"]["AI_TEACHER_UI_ARGS"])
         assert run.call_args.kwargs["env"]["AI_TEACHER_OUTLINES_ONLY"] == "1"
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop")
-def test_desktop_with_plan_uses_contextual_opening(monkeypatch, desktop):
-    import tkinter as tk
+def test_desktop_with_plan_uses_contextual_opening(monkeypatch):
     from time import monotonic, sleep
 
     from brain.live import Client
 
-    root = tk.Toplevel(desktop)
-    root.withdraw()
     try:
         model = chat()
         requests = transport(
@@ -559,12 +540,12 @@ def test_desktop_with_plan_uses_contextual_opening(monkeypatch, desktop):
                 text=event("output_text.delta", "It saves work.") + event("completed"),
             ),
         )
-        ui = Client(root, None, model, [])
+        ui = Client(None, model, [])
         ui.speak.set(False)
         ui.send("Discuss", spoken="What is a KV cache?")
         deadline = monotonic() + 3
         while not ui.session.history:
-            root.update()
+            ui.tick()
             sleep(0.01)
             assert monotonic() < deadline, ui.status.get()
         assert len(requests) == 1 and ui.reply == "It saves work."
@@ -575,25 +556,24 @@ def test_desktop_with_plan_uses_contextual_opening(monkeypatch, desktop):
         assert len(requests) == 1 and len(ui.session.history) == 2
         ui.send("Discuss", spoken="Can you hear me?")
         while not ui.reply:
-            root.update()
+            ui.tick()
             sleep(0.01)
             assert monotonic() < deadline
         assert ui.reply == "Yes, I'm here." and len(requests) == 1
         model.quick = "fast"
         ui.send("Discuss", spoken="Quick question, how many keys are there?")
         while len(ui.session.history) < 4:
-            root.update()
+            ui.tick()
             sleep(0.01)
             assert monotonic() < deadline
         assert (
             len(requests) == 2 and json.loads(requests[-1].content)["model"] == "fast"
         )
-        assert "ChatGPT plan" in root.title()
+        assert ui.cloud and ui.plan_usage is model.budget.usage
         ui.tick()
-        assert "Session requests 2/" in ui.usage_label.cget("text")
-        ui.show_usage()
+        assert "Session requests 2/" in ui.plan_usage.display()[0]
     finally:
-        root.destroy()
+        ui.close()
 
 
 def test_live_usage_separates_cache_and_quota(monkeypatch):

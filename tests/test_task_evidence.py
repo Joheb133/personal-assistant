@@ -1,6 +1,5 @@
 """A reviewed reminder can keep a submitted thought without a finished answer."""
 
-import os
 import time
 from dataclasses import replace
 from datetime import timedelta
@@ -282,9 +281,7 @@ def test_cut_short_output_cannot_look_completed():
 
 
 @pytest.fixture
-def ui(lib, desktop, monkeypatch):
-    import tkinter as tk
-
+def ui(lib, monkeypatch):
     from brain.live import Client
 
     model = LocalChat("fake")
@@ -295,10 +292,9 @@ def ui(lib, desktop, monkeypatch):
         yield REPLY
 
     monkeypatch.setattr(model, "_stream", answer)
-    window = tk.Toplevel(desktop)
-    window.geometry("+10000+10000")
-    client = Client(window, lib, model, [])
-    window.update()
+    monkeypatch.setenv("AI_TEACHER_PRACTICE", "1")
+    monkeypatch.setenv("AI_TEACHER_VOICE_WARMUP", "0")
+    client = Client(lib, model, [])
     try:
         yield client, calls
     finally:
@@ -309,37 +305,49 @@ def wait(client, until=lambda c: c.status.get() == "Ready"):
     deadline = time.monotonic() + 6
     while not until(client):
         assert time.monotonic() < deadline, client.status.get()
-        client.root.update()
+        client.tick()
         time.sleep(0.01)
 
 
 def mode(client, value):
     client.lessons()
     panel = client.lesson_panel
-    panel.mode.set(value)
-    with patch("brain.lesson_panel.messagebox.askokcancel", return_value=True):
-        panel.change_mode()
+    options = panel.open()
+    change = {"id": options["id"], "action": "mode", "mode": value}
+    if "private" in (value, client.lesson_mode):
+        with pytest.raises(ValueError, match="Confirm"):
+            panel.handle({**change, "confirmed": "true"})
+        assert client.lesson_mode != value
+    panel.handle({**change, "confirmed": True})
     if client.lesson_panel:
         panel.close()
     assert client.lesson_mode == value
 
 
 def submit(client):
-    client.editor.insert("1.0", WORDS)
+    client.editor.set(WORDS)
     client.submit_text()
 
 
-def highlight(panel, key, phrase):
-    widget = panel.feedback if key == "feedback" else panel.words
-    index = widget.search(phrase, "1.0", exact=True)
-    assert index
-    widget.tag_remove("sel", "1.0", "end")
-    widget.tag_add("sel", index, f"{index}+{len(phrase)}c")
-    panel.pick(key)
-    assert panel.selected[key] == phrase
+def reminder_review(client):
+    client.lessons()
+    panel = client.lesson_panel
+    options = panel.open()
+    assert options["reminder"] and not client.actions.pending
+    review = panel.handle({"id": options["id"], "action": "review"})
+    assert review["reminder"] and review["view"] == "excerpts"
+    return panel, review
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows desktop")
+def save(review, selection, update="save"):
+    return {
+        "id": review["id"],
+        "action": "save",
+        "update": update,
+        "selection": selection,
+    }
+
+
 @pytest.mark.parametrize("outcome", ["answered", "interrupted", "failed", "no-model"])
 def test_desktop_save_from_submission_locally_with_optional_completed_reply(
     ui, lib, outcome
@@ -372,32 +380,30 @@ def test_desktop_save_from_submission_locally_with_optional_completed_reply(
     else:
         wait(client)
     assert not lib.lesson_tasks()
-    assert "Review task" in client.lesson_button.cget("text")
-    client.editor.insert("end", "Not submitted.")
-    client.lessons()
-    panel = client.lesson_panel
-    assert not client.actions.pending
-    panel.plan.invoke()
-    assert panel.reminder.body == TASK and not panel.selected
-    assert panel.reminder.until
-    assert "Not submitted" not in panel.words.get("1.0", "end")
-    assert REQUEST not in panel.words.get("1.0", "end")
-    panel.save.invoke()
+    client.editor.set("Not submitted.")
+    panel, review = reminder_review(client)
+    reminder = panel.reminder
+    assert reminder.body == TASK and reminder.until
+    assert TASK in review["title"]
+    assert "Not submitted" not in review["words"] and REQUEST not in review["words"]
+    with pytest.raises(ValueError, match="explanation"):
+        panel.handle(save(review, {}))
     assert not lib.lesson_tasks()
-    highlight(panel, "reasoning", REASON)
-    highlight(panel, "question", QUESTION)
+    selection = CHOSEN.copy()
     if outcome == "answered":
-        assert "briefing" not in panel.feedback.get("1.0", "end")
-        highlight(panel, "feedback", FEEDBACK)
+        assert "briefing" not in review["tutor"] and FEEDBACK in review["tutor"]
+        selection["feedback"] = FEEDBACK
     else:
-        assert panel.feedback.get("1.0", "end").strip() == "No completed tutor answer."
-    panel.save.invoke()
-    assert client.lesson_panel is None and client.lesson_exchange is None, (
-        panel.message.get()
-    )
+        assert not review["tutor"]
+        with pytest.raises(ValueError):
+            panel.handle(save(review, {**selection, "feedback": FEEDBACK}))
+    panel.handle(save(review, selection))
+    assert client.lesson_panel is None and client.lesson_exchange is None
+    with pytest.raises(ValueError):
+        panel.handle(save(review, selection))
     (task,) = lib.lesson_tasks()
     saved = lib.read_memory(task["ref"])
-    assert task["title"] == TASK and saved["until"] == panel.reminder.until
+    assert task["title"] == TASK and saved["until"] == reminder.until
     assert saved["lesson"]["learner_explanation"] == REASON
     assert saved["lesson"]["tutor_feedback"] == (
         FEEDBACK if outcome == "answered" else None
@@ -408,7 +414,6 @@ def test_desktop_save_from_submission_locally_with_optional_completed_reply(
     assert client.lesson_mode == "manual"
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows desktop")
 @pytest.mark.parametrize("decision", ["yes", "cancel", "no", "skip"])
 def test_existing_review_never_keeps_excerpts_or_leaves_duplicate_offer(
     ui, lib, decision
@@ -418,6 +423,7 @@ def test_existing_review_never_keeps_excerpts_or_leaves_duplicate_offer(
     submit(client)
     wait(client)
     assert client.lesson_exchange.reminder() and client.actions.pending
+    client.acknowledge(client.pending_display)
     client.send(spoken=decision)
     wait(client)
     assert not client.lesson_exchange.reminder()
@@ -426,29 +432,28 @@ def test_existing_review_never_keeps_excerpts_or_leaves_duplicate_offer(
         assert "lesson" not in lib.read_memory(client.actions.focus["ref"])
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows desktop")
 def test_private_boundary_and_voice_review(ui, lib):
     client, calls = ui
     mode(client, "pilot")
     client.send(spoken=WORDS)
     wait(client)
     assert not client.lesson_exchange
-    client.heard.insert(0, WORDS)
+    client.heard.set(WORDS)
     client.submit_heard()
     wait(client)
     assert client.lesson_exchange.origin == "reviewed-voice"
     assert client.lesson_exchange.reminder()
-    client.lessons()
-    panel = client.lesson_panel
-    panel.plan.invoke()
-    highlight(panel, "reasoning", REASON)
+    panel, review = reminder_review(client)
+    assert REASON in review["words"]
     client.pause()
+    with pytest.raises(ValueError):
+        panel.handle(save(review, CHOSEN))
     assert not client.lesson_exchange and not client.lesson_panel
     mode(client, "private")
     submit(client)
     wait(client)
     assert not client.lesson_exchange and not client.actions.outcome
-    assert "Private" in client.lesson_button.cget("text")
+    assert client.actions.private
     client.pause()
     assert client.lesson_mode == "private"
     mode(client, "pilot")
@@ -463,6 +468,81 @@ def test_private_boundary_and_voice_review(ui, lib):
     wait(client)
     assert client.lesson_exchange and not client.lesson_exchange.reminder()
     assert not lib.lesson_tasks()
+
+
+@pytest.mark.parametrize(
+    "action",
+    ["remove", "resolve", "forget_feedback", "forget_question", "save", "correct"],
+)
+def test_panel_requires_confirmation_bound_to_the_current_view(ui, lib, action):
+    client, calls = ui
+    task = lib.save_lesson_task(
+        discussion().answered(REPLY, at=LATER), **CHOSEN, feedback=FEEDBACK
+    )
+    ref = task["ref"]
+    before = lib.read_memory(ref)
+    revision = "I now think the type stays in place."
+    client.set_exchange(Exchange("new", LATER.isoformat(), revision))
+    client.lessons()
+    panel = client.lesson_panel
+    preview = panel.open(ref)
+    if action in ("save", "correct"):
+        view = panel.handle({"id": preview["id"], "action": "review"})
+        command = save(view, {"reasoning": revision}, action)
+    else:
+        command = {"id": preview["id"], "action": action}
+    for confirmed in (False, 1, "yes", None):
+        with pytest.raises(ValueError, match="Confirm"):
+            panel.handle({**command, "confirmed": confirmed})
+    assert lib.read_memory(ref) == before
+    panel.handle({**command, "confirmed": True})
+    after = lib.read_memory(ref)
+    assert after["body"] == before["body"] and after["until"] == before["until"]
+    assert not calls and not lib.get_briefing()["study"]
+    if action == "remove":
+        assert "lesson" not in after
+    else:
+        point = after["lesson"]
+        assert point["corrected"] == (action == "correct")
+        assert point["resolved"] == (action == "resolve")
+        assert point["has_question"] == (action == "forget_feedback")
+        assert not point["has_feedback"]
+        if action in ("save", "correct"):
+            assert point["turns"] == 1 and point["learner_explanation"] == revision
+    with pytest.raises(ValueError):
+        panel.handle({**command, "confirmed": True})
+    assert lib.read_memory(ref) == after
+
+
+def test_panel_rejects_replaced_exchange_and_changed_target(ui, lib):
+    client, calls = ui
+    task = lib.capture_memory(TASK, kind="task")
+    client.set_exchange(discussion())
+    client.lessons()
+    panel = client.lesson_panel
+    preview = panel.open(task["ref"])
+    review = panel.handle({"id": preview["id"], "action": "review"})
+    client.set_exchange(discussion().answered(REPLY, at=LATER))
+    with pytest.raises(ValueError, match="discussion changed"):
+        panel.handle(save(review, CHOSEN))
+    assert "lesson" not in lib.read_memory(task["ref"])
+    client.lessons()
+    panel = client.lesson_panel
+    preview = panel.open(task["ref"])
+    review = panel.handle({"id": preview["id"], "action": "review"})
+    for selection in (
+        {"reasoning": FEEDBACK},
+        {**CHOSEN, "exchange": "forged"},
+        {"reasoning": 1},
+    ):
+        with pytest.raises(ValueError):
+            panel.handle(save(review, selection))
+    lib.edit_lesson(
+        task["ref"], task["revision"], "save", exchange=discussion(), reasoning=REASON
+    )
+    with pytest.raises(ValueError, match="changed"):
+        panel.handle(save(review, CHOSEN))
+    assert not lib.read_memory(task["ref"])["lesson"]["has_question"] and not calls
 
 
 def test_evidence_comparison_replays_identical_titles_without_network(
@@ -484,13 +564,11 @@ def test_evidence_comparison_replays_identical_titles_without_network(
 
 
 def send_local(client, text):
-    client.editor.delete("1.0", "end")
-    client.editor.insert("1.0", text)
+    client.editor.set(text)
     client.submit_text()
     wait(client)
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows desktop")
 def test_conversation_controls_clear_discussion_and_disable_implicit_lookup(ui, lib):
     client, calls = ui
     mode(client, "pilot")
@@ -500,7 +578,13 @@ def test_conversation_controls_clear_discussion_and_disable_implicit_lookup(ui, 
     send_local(client, "Pause memory")
     assert client.memory_paused and lib.memory_state()[0]
     assert not client.session.history and not client.lesson_exchange
-    assert "Paused" in client.lesson_button.cget("text")
+    client.lessons()
+    panel = client.lesson_panel
+    options = panel.open()
+    assert options["paused"] and not options["reminder"]
+    with pytest.raises(ValueError):
+        panel.handle({"id": options["id"], "action": "mode", "mode": "pilot"})
+    panel.close()
     send_local(client, "Memory status")
     assert "Automatic capture is off" in client.reply and len(calls) == 1
     with patch.object(lib, "recall", side_effect=AssertionError):
@@ -520,7 +604,6 @@ def test_conversation_controls_clear_discussion_and_disable_implicit_lookup(ui, 
     assert len(calls) == 4 and not lib.lesson_tasks()
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows desktop")
 @pytest.mark.parametrize("how", ["local", "other", "disk"])
 def test_no_stale_echo_or_playback_after_note_withdrawal(ui, lib, how):
     client, calls = ui
@@ -534,6 +617,7 @@ def test_no_stale_echo_or_playback_after_note_withdrawal(ui, lib, how):
         send_local(client, "Find my notes about windmills")
         send_local(client, "Forget that note")
         assert client.actions.pending
+        client.acknowledge(client.pending_display)
         send_local(client, "yes")
         assert not client.session.history and not client.actions.focus
     elif how == "other":
@@ -549,9 +633,8 @@ def test_no_stale_echo_or_playback_after_note_withdrawal(ui, lib, how):
     assert REPLY not in str(calls[-1])
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows desktop")
-@pytest.mark.parametrize(("kind", "category"), [("interest", 1), ("note", 2)])
-def test_desktop_update_and_inspect_a_subject_locally(ui, lib, kind, category):
+@pytest.mark.parametrize("kind", ["interest", "note"])
+def test_desktop_update_and_inspect_a_subject_locally(ui, lib, kind):
     client, calls = ui
     body = "Original prose should stay private."
     ref = lib.capture_memory(body, title="Cache", kind=kind)["ref"]
@@ -559,49 +642,46 @@ def test_desktop_update_and_inspect_a_subject_locally(ui, lib, kind, category):
     def choose():
         client.lessons()
         panel = client.lesson_panel
-        panel.kind.current(category)
-        panel.refresh()
-        panel.chooser.current(0)
-        panel.select()
-        assert panel.item.ref == ref
-        return panel
+        (row,) = lib.lesson_tasks(kind=kind)
+        preview = panel.open(row["ref"])
+        assert panel.item.ref == ref and body not in str(preview)
+        return panel, preview
 
     old = "I think all keys are rebuilt at each step."
     new = "Earlier keys can be reused."
     for i, words in enumerate((old, new)):
         send_local(client, words)
-        panel = choose()
-        panel.attach.invoke()
-        highlight(panel, "reasoning", words)
-        if i:
-            panel.update_choice.current(1)
-        panel.save.invoke()
+        panel, preview = choose()
+        assert preview["attach"]
+        review = panel.handle({"id": preview["id"], "action": "review"})
+        assert words in review["words"] and review["updating"] == bool(i)
+        update = "reconsider" if i else "save"
+        panel.handle(save(review, {"reasoning": words}, update))
         if not i:
             panel.close()
         else:
             assert not client.lesson_panel
             assert client.actions.focus["ref"] == ref
             assert not client.session.history
-            pending = choose()
-            pending.history.invoke()
-            assert "pending" in pending.caption.get()
-            text = pending.preview.get("1.0", "end")
+            pending, preview = choose()
+            timeline = pending.handle({"id": preview["id"], "action": "history"})
+            assert "pending" in timeline["status"]
+            text = " ".join(timeline["entries"])
             assert text.index(old) < text.index(new) and "Superseded" not in text
             pending.close()
         assert worker.run_one(lib, lib.db_path, idle_seconds=0) == "done"
-    panel = choose()
-    assert body not in panel.item.preview() and old not in panel.item.preview()
-    assert new in panel.item.preview()
-    panel.share.set(True)
-    panel.history.invoke()
-    history = panel.preview.get("1.0", "end")
+    panel, preview = choose()
+    assert old not in preview["text"] and new in preview["text"]
+    timeline = panel.handle({"id": preview["id"], "action": "history"})
+    history = " ".join(timeline["entries"])
     assert history.index(old) < history.index(new)
     assert "Superseded" in history and "Your correction" in history
-    assert not panel.share.get() and panel.start.instate(["disabled"])
-    assert panel.permission.instate(["disabled"])
-    panel.history.invoke()
-    assert not panel.share.get() and panel.start.instate(["!disabled"])
-    assert old not in panel.preview.get("1.0", "end")
+    for key in (timeline["id"], preview["id"]):
+        with pytest.raises(ValueError):
+            panel.begin(key, True, True)
+    returned = panel.handle({"id": timeline["id"], "action": "back"})
+    assert returned["available"] and returned["id"] != preview["id"]
+    assert old not in returned["text"]
     panel.close()
     send_local(client, "Why do you think that?")
     assert old in client.reply and new in client.reply

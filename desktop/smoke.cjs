@@ -4,37 +4,29 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
-const { _electron } = require("playwright-core");
+const { smokeEnvironment, launchHidden, assertHidden } = require("./smoke-app.cjs");
+const { prepareAudioSmoke, audioSmoke } = require("./audio-smoke.cjs");
+const { prepareCalibrationSmoke, calibrationSmoke } = require("./calibration-smoke.cjs");
 
 async function smoke() {
   const root = path.dirname(__dirname);
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "luna-room-"));
   const env = {
-    ...process.env,
-    AI_TEACHER_UI_PYTHON: path.join(root, ".venv", "Scripts", "python.exe"),
+    ...smokeEnvironment(temp),
     AI_TEACHER_UI_ARGS: "[]",
-    AI_TEACHER_EMBEDDINGS: "off",
-    AI_TEACHER_LOCAL_ONLY: "1",
     AI_TEACHER_PRACTICE: "1",
-    AI_TEACHER_DB_PATH: path.join(temp, "test.db"),
-    AI_TEACHER_VAULT_PATH: path.join(temp, "vault"),
-    AI_TEACHER_LEGACY_VAULTS: "{}",
   };
-  delete env.ELECTRON_RUN_AS_NODE;
   let app;
   try {
-    app = await _electron.launch({
-      executablePath: require("electron"),
-      cwd: root,
-      env,
-      args: [__dirname, "--user-data-dir=" + path.join(temp, "profile"), "--mute-audio"],
-      timeout: 15000,
-    });
+    prepareAudioSmoke(env, temp);
+    prepareCalibrationSmoke(temp);
+    app = await launchHidden(temp, env);
     const errors = [];
     app.process().stderr.on("data", (data) => {
-      if (/Traceback|Exception in Tkinter/.test(data)) errors.push(String(data));
+      if (/Traceback|Fatal Python error/.test(data)) errors.push(String(data));
     });
     const page = await app.firstWindow({ timeout: 12000 });
+    await assertHidden(app);
     page.setDefaultTimeout(7500);
     page.on("pageerror", (error) => errors.push(error.message));
     page.on("console", (msg) => {
@@ -60,12 +52,17 @@ async function smoke() {
       await wait("body.connected");
       await wait("#practice");
       await page.evaluate(() => document.fonts.ready);
+      assert.equal(await page.title(), "Athena · Study room");
+      assert.equal(await get("#shell .brand b").textContent(), "Athena");
       assert.equal(await get("#orb").getAttribute("aria-pressed"), "false");
       assert.deepEqual(
         await page.evaluate(() => [typeof require, typeof process, typeof window.room.perform]),
         ["undefined", "undefined", "function"],
       );
       await capture("start");
+      await audioSmoke(page, temp, capture);
+      await calibrationSmoke(app, page, temp);
+      await require("./tools-smoke.cjs")(page, simulate);
       await click("#collapse");
       await get("#rail").waitFor({ state: "hidden" });
       await click("#collapse");
@@ -82,6 +79,7 @@ async function smoke() {
       await get("#question").fill(topic);
       await click("#send");
       await wait("#messages .assistant");
+      assert.equal(await get("#messages .assistant .who").textContent(), "Athena");
       await capture("chat");
       await click("[data-page=lessons]");
       await click("#subjects .setting");
@@ -100,8 +98,9 @@ async function smoke() {
       await click("#rail [data-page=usage]");
       await wait("#usage .empty");
       await click("[data-page=settings]");
-      await click("#useLuna");
-      await page.waitForFunction(() => document.getElementById("wakeCurrent").textContent.endsWith("Luna"));
+      await click("#useAthena");
+      await page.waitForFunction(() => document.getElementById("wakeCurrent").textContent.endsWith("Athena"));
+      assert.equal(await get("#orb").getAttribute("aria-pressed"), "false");
       assert.equal(await get("#voiceMode").inputValue(), "wake");
       await get("#wakePhrase").fill("Blue Moon");
       await click("#saveWake");
@@ -126,6 +125,7 @@ async function smoke() {
       await click("#new");
       await click("#confirmNew");
       await wait("#welcome");
+      await require("./history-smoke.cjs")(page, simulate, capture);
       // Exercise plan-only states without selecting an account or making a request.
       await simulate({
         event: "ready",
@@ -136,6 +136,9 @@ async function smoke() {
       });
       await simulate({ event: "usage", session_limit: 100, last_quota: {}, calls: [] });
       await page.waitForFunction(() => document.getElementById("tokens").textContent === "0");
+      assert.equal(await get("#modelName").textContent(), "gpt-6-luna");
+      assert.equal(await get("#model span:not(.glyph)").textContent(), "GPT-6 Luna");
+      assert.equal(await get("#question").getAttribute("placeholder"), "Ask Athena anything…");
       await capture("plan");
       const call = {
         model: "gpt-6-luna",
@@ -170,6 +173,7 @@ async function smoke() {
         BrowserWindow.getAllWindows()[0].setContentSize(890, 640),
       );
       await wait("#tools");
+      await page.waitForFunction(() => innerWidth === 890 && innerHeight === 640);
       assert(
         await page.evaluate(
           () =>
@@ -178,8 +182,75 @@ async function smoke() {
         ),
       );
       await capture("small");
+      // Exercise read-only renderer paths without activating a microphone or a write.
+      await get("#question").fill("Typed");
+      await simulate({ event: "dictated", text: "and dictated" });
+      await page.waitForFunction(() => document.getElementById("question").value === "Typed and dictated");
+      await simulate({ event: "question", text: "Show the local answer" });
+      await simulate({ event: "answer", text: "Local trial only", native: true });
+      await wait(".nativeReply");
+      await simulate({ event: "retireNative" });
+      await get(".nativeReply").waitFor({ state: "detached" });
+      const base = { event: "state", status: "Ready", mode: "off", mic: "Microphone off", level: 0 };
+      // Simulate an existing receipt with the compact session panel covering
+      // the answer. Observe renderer IPC without giving the window focus.
+      await simulate({ event: "answer", text: "Disposable preview" });
       await click("#tools");
       await wait("#session");
+      await app.evaluate(({ ipcMain }) => {
+        globalThis.reviewEvents = [];
+        ipcMain.on("room:action", (_, { action, data }) => {
+          if (action === "shown" || action === "answerHidden") globalThis.reviewEvents.push([action, data.id]);
+        });
+      });
+      await simulate({ ...base, displayKind: "answer", reviewId: 99 });
+      await simulate({ ...base, displayKind: "answer", display: 100 });
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.deepEqual(await app.evaluate(() => globalThis.reviewEvents), [["answerHidden", 99]]);
+      await click("#tools");
+      await simulate({
+        ...base,
+        display: 101,
+        displayKind: "native",
+        taskReview: { id: 101, text: "Review <b>this</b> task" },
+      });
+      await wait("#taskReview[open]");
+      assert.equal(await get("#taskPreview b").count(), 0);
+      assert.equal(await get('#taskReview [data-decision="yes"]').isDisabled(), true);
+      await simulate({
+        ...base,
+        reconciliation: "Earlier turns · one unconfirmed",
+        side: "An independent reply",
+        work: "Background task in progress",
+        draft: "Review this speech",
+        draftId: 40,
+      });
+      await get("#taskReview").waitFor({ state: "hidden" });
+      assert.equal(await get("#taskPreview").textContent(), "");
+      for (const selector of ["#reconciliation", "#work", "#side", "#draft", "#submitDraft"]) {
+        await wait(selector);
+        const box = await get(selector).boundingBox();
+        assert(box.x >= 0 && box.y >= 0 && box.x + box.width <= 890 && box.y + box.height <= 640, selector);
+      }
+      await simulate(base);
+      await simulate({ event: "reset" });
+      await click("#tools");
+      await wait("#session");
+      const micName = "Studio <b>mock</b> " + "input".repeat(40);
+      await simulate({ ...base, mode: "chat", mic: "Mic on", micName });
+      await wait("#micName");
+      assert.equal(await get("#micName").textContent(), micName);
+      assert.equal(await get("#micName").getAttribute("title"), micName);
+      assert.equal(await get("#micName b").count(), 0);
+      assert.ok(await get("#micName").evaluate((el) => el.scrollWidth > el.clientWidth));
+      assert.ok(await get("#session").evaluate((el) => el.scrollWidth <= el.clientWidth));
+      await simulate(base);
+      await get("#micName").waitFor({ state: "hidden" });
+      assert.equal(await get("#micName").textContent(), "");
+      assert.equal(await get("#micName").getAttribute("title"), "");
+      await click("#tools");
+      await require("./composer-smoke.cjs")(app, page, simulate, base);
+      await assertHidden(app);
       assert.deepEqual(errors, []);
       console.log("Study room passed with a disposable local vault.");
     } catch (error) {
@@ -193,7 +264,7 @@ async function smoke() {
       fs.rmSync(temp, { recursive: true, force: true, maxRetries: 4 });
   }
 }
-smoke().catch((error) => {
+smoke().then(() => require("./models-smoke.cjs")()).catch((error) => {
   console.error(error);
   process.exitCode = 1;
 });

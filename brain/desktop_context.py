@@ -1,11 +1,10 @@
 """Windows invitations, bounded evidence review and single-use sharing."""
 
-import io
 import os
 import queue
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from threading import Event, Thread
 
 from . import windows
@@ -24,6 +23,7 @@ class Review:
     expires: float
     selection: object = None
     attachment: str | None = None
+    recipient: tuple = ()
 
 
 def _shortcuts(stop, events, excluded):
@@ -106,7 +106,6 @@ class DesktopContext:
         self.pending = None
         if self.dialog is not None:
             self.ui.clear_displayed_review()
-            self.dialog.destroy()
             self.dialog = None
 
     def clear(self):
@@ -276,9 +275,22 @@ class DesktopContext:
             )
         )
 
+    def recipient(self):
+        chat = self.ui.chat
+        return (chat, self.ui.cloud, chat.model) if chat else ()
+
     def valid(self, review):
         if (
-            time.monotonic() >= review.expires
+            not self.enabled
+            or self.ui.actions.unavailable_reason("screen")
+            or time.monotonic() >= review.expires
+            or (
+                review.recipient
+                and (
+                    self.ui.chat is not review.recipient[0]
+                    or self.recipient() != review.recipient
+                )
+            )
             or self.ui.session.window != review.window
         ):
             return False
@@ -301,7 +313,7 @@ class DesktopContext:
             )
         if not self.ui.chat:
             return Result("screen", "unavailable", "Set up a discussion model first.")
-        self.pending = review
+        self.pending = review = replace(review, recipient=self.recipient())
         self.preview(review)
         return Result(
             "screen",
@@ -310,52 +322,23 @@ class DesktopContext:
         )
 
     def preview(self, review):
-        import tkinter as tk
-        from tkinter import ttk
-
-        from PIL import Image, ImageTk
-
-        ui = self.ui
-        dialog = self.dialog = tk.Toplevel(ui.root)
-        dialog.title("Review selected evidence")
-        dialog.transient(ui.root)
-        dialog.protocol("WM_DELETE_WINDOW", self.cancel_review)
-        dialog.bind("<Escape>", lambda _: ui.pause())
-        box = ttk.Frame(dialog, padding=14)
-        box.pack(fill="both", expand=True)
-        target = (
-            "OpenAI · " + ui.chat.model
-            if ui.cloud
-            else "local model · " + ui.chat.model
-        )
-        ttk.Label(box, text="One question and this excerpt only · " + target).pack(
-            anchor="w"
-        )
-        ttk.Label(
-            box, text="After reviewing, say “use this once” or choose the button below."
-        ).pack(anchor="w")
-        words = tk.Text(box, height=6, wrap="word", width=76)
-        words.insert("end", review.question + "\n\n" + review.label)
-        words.configure(state="disabled")
-        words.pack(fill="x", pady=8)
-        if review.image:
-            with Image.open(io.BytesIO(review.image)) as image:
-                image.thumbnail((810, 350))
-                photo = ImageTk.PhotoImage(image, master=dialog)
-                label = ttk.Label(box, image=photo)
-                label.image = photo
-                label.pack(pady=5)
-        ttk.Button(box, text="Use this once", command=self.approve).pack(side="left")
-        ttk.Button(box, text="Cancel", command=self.cancel_review).pack(side="right")
-        dialog.lift()
-        ui.display_review()
+        # A fresh identity per offer. Do not retain the pixels in voice drafts.
+        self.dialog = object()
+        self.ui.display_review()
 
     def approve(self):
         ui = self.ui
         review = self.pending
+        _, shown, when = ui.displayed_review
+        visible = (
+            shown is not None
+            and self.dialog is shown
+            and when is not None
+            and ui.current_review() is shown
+        )
         self.cancel_review()
-        if not review or not self.valid(review):
-            ui.status.set("That excerpt expired. Nothing sent.")
+        if not review or not visible or not self.valid(review):
+            ui.status.set("That excerpt expired or wasn't reviewed. Nothing sent.")
             return
         ui.interrupt()
         ui.actions.pending = None

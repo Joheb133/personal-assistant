@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from brain import client_actions, coordinator, desktop_turn, voice
+from brain import client_actions, coordinator, desktop_turn, voice, workspace
 from brain.agent_memory import MemoryAdapter, SelectedMemory
 from brain.agent_policy import ClientGrant, ContextSource, Permission, Scope, compact
 from brain.agent_types import Call, Reply
@@ -21,7 +21,6 @@ from brain.client_context import Clarification, Origin, Passage, select_context
 from brain.desktop_turn import Binding
 from brain.intents import intent, isolated_control, review_reply
 from brain.inventory import CAPABILITIES, TOOLS
-from brain.live import Client
 from brain.live_session import Chat
 from brain.memory import MemoryService
 from brain.playback import playback_command
@@ -193,36 +192,33 @@ class Legacy(Chat):
             yield self.answer
 
 
-def client_window(desktop, monkeypatch, service=None):
-    import tkinter as tk
-
+def controller(monkeypatch, service=None):
     monkeypatch.setattr(voice, "preferences", dict)
-    callbacks = []
+    monkeypatch.setattr(workspace.Workspace, "connect", lambda _: None)
+    events = []
     monkeypatch.setattr(
-        desktop, "report_callback_exception", lambda *exc: callbacks.append(exc)
+        workspace, "publish", lambda event, **fields: events.append((event, fields))
     )
-    root = tk.Toplevel(desktop)
-    root.withdraw()
-    client = Client(root, service, Legacy(), [])
+    client = workspace.Workspace(service, Legacy(), [])
+    client.events = events
     client.speaker._start = lambda: None
     client.speak.set(True)
     try:
         yield client
     finally:
         client.close()
-        assert not callbacks
 
 
 @pytest.fixture
-def ui(desktop, monkeypatch):
-    yield from client_window(desktop, monkeypatch)
+def ui(monkeypatch):
+    yield from controller(monkeypatch)
 
 
 @pytest.fixture
-def stored_ui(desktop, monkeypatch, tmp_path):
+def stored_ui(monkeypatch, tmp_path):
     service = MemoryService(tmp_path / "vault", tmp_path / "brain.db", {})
     try:
-        yield from client_window(desktop, monkeypatch, service)
+        yield from controller(monkeypatch, service)
     finally:
         service.close()
 
@@ -255,7 +251,16 @@ def finished(ui):
 
 
 def transcript(ui):
-    return ui.output.get("1.0", "end")
+    # Reconstruct only text retained by the renderer, never hidden IPC fields.
+    parts = []
+    for event, fields in ui.events:
+        if event == "reset" or fields.get("clear"):
+            parts.clear()
+        if event == "retireNative":
+            parts = [item for item in parts if not item.get("native")]
+        if event in ("answer", "question"):
+            parts.append(fields)
+    return "".join(item["text"] for item in parts)
 
 
 def output(request):
@@ -267,7 +272,7 @@ def unavailable(*args):
 
 
 def legacy_preview(ui):
-    """Use two session-only speed changes to exercise the ordinary Tk preview."""
+    """Use two session-only speed changes to exercise the ordinary preview."""
     ui.send(spoken="Speak slower and speak normally.")
     wait(ui, lambda: ui.status.get() == "Ready")
     assert "0.9" in ui.reply and ui.actions.pending
@@ -275,11 +280,285 @@ def legacy_preview(ui):
     return ui.actions.pending
 
 
+def deletion_preview(ui):
+    note = ui.service.capture_memory("Disposable paper boat")
+    ui.actions.focus = note
+    ui.send(spoken="Forget that note.")
+    wait(ui, lambda: ui.pending_display)
+    ui.dispatch("shown", {"id": ui.pending_display, "kind": "answer"})
+    assert ui.actions.pending and ui.displayed_review[2]
+    return note["ref"]
+
+
+@pytest.mark.parametrize(
+    "timing",
+    ["blurred", "refocused", "queued", "unseen", "buffered", "backlog", "held"],
+)
+def test_late_yes_cannot_delete_a_note_after_blur(stored_ui, timing):
+    ui = stored_ui
+    ref = deletion_preview(ui)
+    ui.mode.current(2)
+    tag = ui.listener.stop = Event()
+    if timing not in ("unseen", "buffered"):
+        ui.listener.emit(tag, "onset", "")
+        if timing == "held":
+            ui.listener.emit(tag, "holding", "")
+        if timing != "queued":
+            ui.tick()
+    if timing == "backlog":
+        for _ in range(13):
+            ui.inbox.put(("review", {"on": False}))
+        ui.inbox.put(("toolsBlur", {}))
+        ui.receive()
+    else:
+        ui.dispatch("toolsBlur", {})
+    if timing == "unseen":
+        ui.listener.emit(tag, "onset", "")
+    if timing not in ("blurred", "backlog"):
+        ui.dispatch("shown", {"id": ui.pending_display, "kind": "answer"})
+    if timing == "buffered":
+        ui.listener.onset_at = ui.displayed_review[2]
+        ui.listener.emit(tag, "onset", "")
+    if timing == "held":
+        ui.listener.emit(tag, "resumed", "")
+    ui.listener.emit(tag, "voice", "Yes.")
+    ui.tick()
+    wait(ui, lambda: ui.running_turn is None)
+    assert ui.service.read_memory(ref)
+    assert "review changed" in ui.status.get() and not ui.chat.sent
+
+
+@pytest.mark.parametrize("typed", [False, True])
+def test_fresh_reply_after_refocus_can_delete_only_the_reviewed_note(stored_ui, typed):
+    ui = stored_ui
+    ref = deletion_preview(ui)
+    old = ui.review_version
+    ui.dispatch("answerHidden" if typed else "toolsBlur", {"id": old})
+    ui.push_state()
+    assert ui.previous_state["reviewId"] is None and ui.pending_display > old
+    yes = {"mode": "Discuss", "text": "Yes"}
+    ui.editor.set("Yes")
+    ui.submit_text()
+    assert ui.actions.pending and "fresh reply" in ui.status.get()
+    with pytest.raises(ValueError):
+        ui.dispatch("send", {**yes, "reviewId": ui.pending_display})
+    ui.dispatch("shown", {"id": ui.pending_display, "kind": "answer"})
+    ui.dispatch("answerHidden", {"id": old})
+    ui.push_state()
+    version = ui.previous_state["reviewId"]
+    assert version > old
+    for stale in (old, None, True):
+        with pytest.raises(ValueError):
+            ui.dispatch("send", {**yes, "reviewId": stale})
+    assert ui.service.read_memory(ref)
+    if typed:
+        ui.dispatch("send", {**yes, "reviewId": version})
+    else:
+        ui.mode.current(2)
+        tag = ui.listener.stop = Event()
+        ui.listener.emit(tag, "onset", "")
+        ui.listener.emit(tag, "voice", "Yes.")
+        ui.tick()
+    wait(ui, lambda: ui.running_turn is None)
+    with pytest.raises(KeyError):
+        ui.service.read_memory(ref)
+    assert not ui.current_review() and not ui.chat.sent
+
+
+@pytest.mark.parametrize(
+    "words", ["No", "No, thank you.", "Skip this.", "Yes, please."]
+)
+def test_stale_typed_reply_cannot_advance_a_multi_action_review(ui, words):
+    first = legacy_preview(ui)
+    ui.acknowledge(ui.pending_display)
+    old = ui.review_version
+    ui.dispatch("toolsBlur", {})
+    ui.acknowledge(ui.pending_display)
+    packet = {"mode": "Discuss", "text": words, "reviewId": old}
+    with pytest.raises(ValueError, match="fresh reply"):
+        ui.dispatch("send", packet)
+    assert ui.actions.pending is first and ui.speaker.speed == 1
+    ui.dispatch("send", {**packet, "reviewId": ui.review_version})
+    wait(ui, lambda: ui.status.get() == "Ready")
+    assert ui.actions.pending and ui.actions.pending is not first
+    assert ui.speaker.speed == (0.9 if words.startswith("Yes") else 1)
+    assert not ui.chat.sent
+
+
+def test_replacing_a_mixed_draft_retires_only_the_displayed_dictation(
+    stored_ui, monkeypatch
+):
+    ui = stored_ui
+    ref = deletion_preview(ui)
+    old = ui.review_version
+    ui.dispatch("toolsBlur", {})
+    ui.acknowledge(ui.pending_display)
+    monkeypatch.setattr(ui.listener, "start", lambda mode: None)
+    ui.dispatch("dictate", {"text": "Yes"})
+    tag = ui.listener.stop = Event()
+    ui.listener.emit(tag, "onset", "")
+    ui.listener.emit(tag, "voice", "please")
+    ui.tick()
+    assert ui.dictated == "Yes please"
+    with pytest.raises(ValueError, match="fresh reply"):
+        ui.dispatch("send", {"mode": "Discuss", "text": ui.dictated, "reviewId": old})
+    assert ui.service.read_memory(ref)
+    version = next(data["id"] for event, data in ui.events if event == "dictated")
+    for stale in (version - 1, True, None):
+        ui.dispatch("discardDictation", {"id": stale})
+        assert ui.dictated and ui.dictated_origin and ui.dictated_review
+    ui.dispatch("discardDictation", {"id": version})
+    assert not ui.dictated and not ui.dictated_review and not ui.dictated_origin
+    ui.dispatch(
+        "send", {"mode": "Discuss", "text": "Yes", "reviewId": ui.review_version}
+    )
+    wait(ui, lambda: ui.running_turn is None)
+    with pytest.raises(KeyError):
+        ui.service.read_memory(ref)
+    assert not ui.chat.sent
+
+
+@pytest.mark.parametrize("stale_onset", [False, True])
+def test_clear_during_second_dictation_keeps_only_its_own_onset(
+    stored_ui, monkeypatch, stale_onset
+):
+    ui = stored_ui
+    ref = deletion_preview(ui)
+    monkeypatch.setattr(ui.listener, "start", lambda mode: None)
+    ui.dispatch("dictate", {"text": ""})
+    tag = ui.listener.stop = Event()
+    ui.listener.emit(tag, "onset", "")
+    ui.listener.emit(tag, "voice", "Yesterday")
+    ui.tick()
+    old = ui.dictation_version
+    assert ui.dictated == "Yesterday"
+
+    ui.dispatch("toolsBlur", {})
+    ui.acknowledge(ui.pending_display)
+    ui.dispatch("dictate", {"text": ui.dictated})
+    tag = ui.listener.stop = Event()
+    if stale_onset:
+        ui.listener.emit(tag, "onset", "")
+        ui.tick()
+        ui.dispatch("toolsBlur", {})
+        ui.acknowledge(ui.pending_display)
+    ui.dispatch("discardDictation", {"id": old})
+    if not stale_onset:
+        ui.listener.emit(tag, "onset", "")
+    ui.listener.emit(tag, "voice", "Yes")
+    ui.tick()
+    ui.dispatch("discardDictation", {"id": old})
+    assert ui.dictated == "Yes" and ui.dictated_origin
+    ui.dispatch(
+        "send", {"mode": "Discuss", "text": "Yes", "reviewId": ui.review_version}
+    )
+    wait(ui, lambda: ui.running_turn is None)
+    if stale_onset:
+        assert ui.service.read_memory(ref)
+        assert "review changed" in ui.status.get()
+    else:
+        with pytest.raises(KeyError):
+            ui.service.read_memory(ref)
+    assert not ui.chat.sent
+
+
+@pytest.mark.parametrize(
+    "words",
+    ["Cancel all.", "Stop listening.", "Privacy pause.", "No, explain the keel."],
+)
+def test_old_typed_receipt_does_not_block_stops_or_discussion(ui, words):
+    legacy_preview(ui)
+    ui.acknowledge(ui.pending_display)
+    old = ui.review_version
+    session = ui.session.id
+    ui.mode.current(2)
+    tag = ui.listener.stop = Event()
+    ui.dispatch("toolsBlur", {})
+    ui.acknowledge(ui.pending_display)
+    ui.dispatch("send", {"mode": "Discuss", "text": words, "reviewId": old})
+    wait(ui, lambda: ui.running_turn is None)
+    assert not ui.current_review() and ui.speaker.speed == 1
+    if words == "No, explain the keel.":
+        assert len(ui.chat.sent) == 1 and ui.chat.sent[0][0] == words
+    else:
+        assert not ui.chat.sent
+        if words != "Cancel all.":
+            assert tag.is_set() and ui.mode.current() == 0
+        assert (session != ui.session.id) == (words == "Privacy pause.")
+
+
+@pytest.mark.parametrize("route", ["reviewed", "dictated", "continued"])
+def test_speech_edit_cannot_recover_approval_after_refocus(
+    stored_ui, monkeypatch, route
+):
+    ui = stored_ui
+    ref = deletion_preview(ui)
+    ui.mode.current(0 if route == "dictated" else 2)
+    ui.review.set(True)
+    tag = ui.listener.stop = Event()
+    ui.listener.emit(tag, "onset", "")
+    ui.listener.emit(tag, "voice", "Yesterday")
+    ui.tick()
+    ui.dispatch("toolsBlur", {})
+    ui.acknowledge(ui.pending_display)
+    if route == "dictated":
+        ui.dispatch(
+            "send", {"mode": "Discuss", "text": "Yes", "reviewId": ui.review_version}
+        )
+    else:
+        if route == "continued":
+            monkeypatch.setattr(ui.listener, "start", lambda mode: None)
+            ui.append_heard()
+            tag = ui.listener.stop = Event()
+            ui.listener.emit(tag, "onset", "")
+            ui.listener.emit(tag, "voice", "please")
+            ui.tick()
+            assert ui.heard.get() == "Yesterday please"
+        ui.dispatch("draft", {"choice": "send", "id": ui.draft_version, "text": "Yes"})
+    assert "review changed" in ui.status.get() and not ui.chat.sent
+    assert ui.service.read_memory(ref)
+
+
+@pytest.mark.parametrize(
+    "words",
+    ["Second", "Explain the keel.", "Stop listening.", "Privacy pause.", "Cancel."],
+)
+def test_focus_loss_keeps_player_choice_local_and_allows_other_speech(
+    ui, words, monkeypatch
+):
+    monkeypatch.setattr("brain.windows.media_result", unavailable)
+    ui.actions.players = PlayerChoice(time.monotonic() + 30, "pause", ("Second",))
+    ui.display_review()
+    ui.acknowledge(ui.pending_display)
+    ui.mode.current(2)
+    tag = ui.listener.stop = Event()
+    session = ui.session.id
+    ui.listener.emit(tag, "onset", "")
+    ui.tick()
+    ui.dispatch("toolsBlur", {})
+    ui.acknowledge(ui.pending_display)
+    ui.listener.emit(tag, "voice", words)
+    ui.tick()
+    wait(ui, lambda: ui.running_turn is None)
+    assert not ui.current_review()
+    if words == "Explain the keel.":
+        assert len(ui.chat.sent) == 1 and ui.chat.sent[0][0] == words
+    else:
+        assert not ui.chat.sent
+        if words == "Second":
+            assert "review changed" in ui.status.get()
+        if words in ("Stop listening.", "Privacy pause."):
+            assert tag.is_set() and ui.mode.current() == 0
+        assert (session != ui.session.id) == (words == "Privacy pause.")
+
+
 def native_preview(ui):
     fixture = Fixture(batch(SAVE), permissions=(allow(SAVE),))
     ui.send(spoken=PROMPT, native=fixture.prepare)
     wait(ui, lambda: ui.native_dialog)
-    ui.root.update_idletasks()  # Display the prompt before accepting fresh speech.
+    ui.acknowledge(
+        ui.pending_display
+    )  # Display the prompt before accepting fresh speech.
     assert ui.current_review() is ui.native_dialog
     return fixture
 
@@ -312,17 +591,13 @@ def test_save_once_label_never_writes_a_task_or_a_markdown_note(
         ui.listener.emit(tag, "onset", "")
         ui.listener.emit(tag, "voice", "Save once.")
         ui.tick()
-        assert (
-            not ui.native
-            and not ui.heard.get()
-            and not ui.editor.get("1.0", "end").strip()
-        )
+        assert not ui.native and not ui.heard.get() and not ui.editor.get().strip()
     else:
         if route in ("stale", "ordinary"):
             ui.cancel_request()
             if route == "ordinary":
                 legacy_preview(ui)
-        ui.editor.insert("end", "Save once")
+        ui.editor.set("Save once")
         if route in ("Save", "Find"):
             ui.send(route)
         elif route == "think":
@@ -335,7 +610,7 @@ def test_save_once_label_never_writes_a_task_or_a_markdown_note(
             assert (
                 ui.native is old and ui.native_dialog and not old.review.ready.is_set()
             )
-            button(ui, "Skip").invoke()
+            choose(ui, "Skip")
             finished(ui)
         elif ui.status.get().startswith("Working"):
             wait(ui, lambda: ui.status.get() == "Ready")
@@ -381,7 +656,7 @@ def test_actual_save_button_writes_only_the_reviewed_synthetic_task(
     )
     ui.send(spoken=PROMPT, native=fixture.prepare)
     wait(ui, lambda: ui.native_dialog)
-    button(ui, "Save once").invoke()
+    choose(ui, "Save once")
     assert finished(ui) == "The hull is ready."
     assert ui.native.outcomes == ("verified",) and len(fixture.records) == 1
     assert not ui.service.recall()["results"] and not list(
@@ -459,7 +734,7 @@ def test_polite_local_stops_after_native_interruption_never_disclose_history(
 def test_native_selection_cannot_reuse_or_forward_an_ordinary_decision(ui, words):
     legacy_preview(ui)
     fixture = Fixture(Reply(SECRET))
-    ui.editor.insert("end", words)
+    ui.editor.set(words)
     ui.send(native=fixture.prepare)
     assert not ui.current_review() and not ui.native
     # Submitting the stale decision again, even as a transcript, stays local.
@@ -471,15 +746,17 @@ def test_native_selection_cannot_reuse_or_forward_an_ordinary_decision(ui, words
 
 @pytest.mark.parametrize("draft", [False, True])
 def test_legacy_voice_decision_cannot_cross_to_a_native_preview(ui, draft):
-    pending = legacy_preview(ui)
+    legacy_preview(ui)
+    ui.acknowledge(ui.pending_display)
+    receipt = ui.displayed_review[0]
     ui.review.set(draft)
     ui.mode.current(2)
     tag = ui.listener.stop = Event()
     ui.voice_event(tag, "onset", "")
-    assert ui.recording_review is pending
+    assert ui.recording_review is receipt
     if draft:
         ui.voice_event(tag, "voice", "Yes, please.")
-        assert ui.heard_review is pending
+        assert ui.heard_review is receipt
     fixture = native_preview(ui)
     old, review = ui.native, ui.native.review
     if draft:
@@ -495,20 +772,22 @@ def test_legacy_voice_decision_cannot_cross_to_a_native_preview(ui, draft):
 
 def test_interrupted_native_decision_cannot_approve_a_later_legacy_prompt(ui):
     fixture = native_preview(ui)
-    old, dialog = ui.native, ui.native_dialog
+    old, receipt = ui.native, ui.displayed_review[0]
     ui.mode.current(2)
     tag = ui.listener.stop = Event()
     ui.voice_event(tag, "onset", "")
     assert old.turn.stopped.is_set() and not ui.native_dialog
-    assert ui.recording_review is dialog
+    assert ui.recording_review is receipt
     legacy_preview(ui)
     ui.voice_event(tag, "voice", "Yes, do it.")
     assert not ui.actions.pending and ui.speaker.speed == 1
     assert not fixture.invoked and not ui.chat.sent
     # A fresh reply to the same visible ordinary preview can still approve it.
-    pending = legacy_preview(ui)
+    legacy_preview(ui)
+    ui.acknowledge(ui.pending_display)
+    receipt = ui.displayed_review[0]
     ui.voice_event(tag, "onset", "")
-    assert ui.recording_review is pending
+    assert ui.recording_review is receipt
     ui.voice_event(tag, "voice", "Yes, do it.")
     wait(ui, lambda: ui.status.get() == "Ready")
     assert ui.speaker.speed == 0.9 and not fixture.invoked and not ui.chat.sent
@@ -523,13 +802,13 @@ def test_native_onset_keeps_the_replacement_utterance_and_consumes_decisions(
     ui, queued, words
 ):
     fixture = native_preview(ui)
-    old, dialog, epoch = ui.native, ui.native_dialog, ui.voice_epoch
+    old, receipt, epoch = ui.native, ui.displayed_review[0], ui.voice_epoch
     ui.mode.current(2)
     tag = ui.listener.stop = Event()
     ui.listener.emit(tag, "onset", "")
     if not queued:
         ui.tick()
-        assert old.turn.stopped.is_set() and ui.recording_review is dialog
+        assert old.turn.stopped.is_set() and ui.recording_review is receipt
         assert ui.voice_epoch is ui.recording_epoch is epoch
     ui.listener.emit(tag, "decoding", "")
     ui.listener.emit(tag, "voice", words)
@@ -579,7 +858,7 @@ def test_selected_trial_cannot_receive_an_existing_or_replaced_player_choice(
         ui.voice_event(tag, "voice", "Second.")
         ui.actions.players = PlayerChoice(time.monotonic() + 30, "skip", ("Other",))
     else:
-        ui.editor.insert("end", "Second.")
+        ui.editor.set("Second.")
     fixture = Fixture(Reply(SECRET))
     ui.send(native=fixture.prepare)
     assert not ui.native and not ui.actions.players
@@ -600,18 +879,18 @@ def test_player_draft_stays_local_after_native_replacement(
     ui.actions.players = PlayerChoice(time.monotonic() + 30, "pause", ("Second",))
     ui.display_review()
     if not early:
-        ui.root.update_idletasks()
+        ui.acknowledge(ui.pending_display)
     ui.review.set(route == "reviewed")
     ui.mode.current(2 if route == "reviewed" else 0)
     tag = ui.listener.stop = Event()
     ui.listener.emit(tag, "onset", "")
-    ui.root.update_idletasks()
+    ui.acknowledge(ui.pending_display)
     ui.listener.emit(tag, "decoding", "")
     ui.listener.emit(tag, "voice", "Second.")
     ui.tick()
     assert (ui.heard.get() if route == "reviewed" else ui.dictated) == "Second."
     captured = ui.heard_review if route == "reviewed" else ui.dictated_review
-    assert (captured is ui.actions.players) == (not early)
+    assert (captured is ui.displayed_review[0]) == (not early)
     fixture = native_preview(ui)
     old = ui.native
 
@@ -652,7 +931,7 @@ def test_damaged_recording_interrupts_trial_without_forwarding(
 def test_buffered_player_choice_does_not_cross_a_native_preview(ui):
     ui.actions.players = PlayerChoice(time.monotonic() + 30, "pause", ("Second",))
     ui.display_review()
-    ui.root.update_idletasks()
+    ui.acknowledge(ui.pending_display)
     ui.mode.current(2)
     tag = ui.listener.stop = Event()
     captured = time.monotonic()
@@ -692,7 +971,7 @@ def test_other_desktop_entries_retire_a_native_preview_without_using_the_reply(
     old, review = ui.native, ui.native.review
     monkeypatch.setattr(ui.coordinator, "begin", pytest.fail)
     monkeypatch.setattr(client_actions, "run_action", pytest.fail)
-    ui.editor.insert("end", "Yes, please.")
+    ui.editor.set("Yes, please.")
     if route in ("Save", "Find"):
         ui.send(route)
     elif route == "playback":
@@ -730,7 +1009,7 @@ def test_a_mixed_submission_replaces_the_preview_and_keeps_all_words(ui, prompt)
 def test_direct_full_submission_local_replay_and_switch_off(ui, monkeypatch):
     fixture = Fixture(Reply("A centreboard pivots."))
     prompt = "Save a note: paper boats. Explain why.\nActually, use a dinghy instead."
-    ui.editor.insert("end", prompt)
+    ui.editor.set(prompt)
     with monkeypatch.context() as m:
         for name in ("model_turn", "contextual_turn"):
             m.setattr(client_actions, name, pytest.fail)
@@ -895,18 +1174,12 @@ def discuss_correction(ui, words):
     ui.listener.emit(tag, "onset", "")
     ui.listener.emit(tag, "voice", "Please paws all.")
     ui.tick()
-    assert not ui.native and not dialog.winfo_exists()
+    assert not ui.native and not ui.native_dialog and dialog.ready.is_set()
     # The revoked prompt cannot authorise corrections to the replacement speech.
-    assert ui.heard_review is not ui.current_review()
+    assert ui.heard_review is not ui.displayed_review[0]
     assert ui.heard.get() == "Please paws all."
-    ui.heard.delete(0, "end")
-    ui.heard.insert(0, words)
-    next(
-        widget
-        for widget in ui.review_bar.winfo_children()
-        if widget.winfo_class() == "TButton" and widget.cget("text") == "Discuss"
-    ).invoke()
-    assert not ui.heard.get() and not ui.review_bar.winfo_manager()
+    ui.dispatch("draft", {"id": ui.draft_version, "text": words, "choice": "send"})
+    assert not ui.heard.get() and not ui.heard_origin
     assert len(fixture.sent) == 1 and not fixture.invoked
 
 
@@ -1175,12 +1448,42 @@ def test_no_disclosure_no_replay_and_no_duplicate_dispatch(ui):
     assert "Repeated" in ui.status.get()
 
 
-def button(ui, label):
-    return next(
-        widget
-        for widget in ui.native_dialog.winfo_children()
-        if widget.winfo_class() == "TButton" and widget.cget("text") == label
-    )
+def choose(ui, label):
+    ui.push_state()
+    task = ui.previous_state["taskReview"]
+    assert task and ui.native.review.preview.token not in task["text"]
+    assert ui.native.review.preview.title in task["text"]
+    ui.dispatch("shown", {"id": task["id"], "kind": "native"})
+    action = {"Save once": "yes", "Skip": "skip", "Cancel all": "cancel"}[label]
+    ui.dispatch("taskDecision", {"id": task["id"], "choice": action})
+
+
+def test_stale_or_unseen_task_decision_cannot_approve(ui):
+    fixture = Fixture(batch(SAVE), permissions=(allow(SAVE),))
+    ui.send(spoken=PROMPT, native=fixture.prepare)
+    wait(ui, lambda: ui.native_dialog)
+    ui.push_state()
+    version = ui.previous_state["taskReview"]["id"]
+    assert ui.previous_state["displayKind"] == "native"
+    for stale in (version, version + 1, True):
+        with pytest.raises(ValueError):
+            ui.dispatch("taskDecision", {"id": stale, "choice": "yes"})
+    ui.dispatch("shown", {"id": version, "kind": "answer"})
+    assert ui.pending_display == version
+    ui.dispatch("shown", {"id": version, "kind": "native"})
+    assert ui.pending_display is None
+    ui.dispatch("toolsBlur", {})
+    replacement = ui.pending_display
+    assert replacement > version
+    with pytest.raises(ValueError):
+        ui.dispatch("taskDecision", {"id": replacement, "choice": "yes"})
+    ui.dispatch("shown", {"id": replacement, "kind": "native"})
+    with pytest.raises(ValueError):
+        ui.dispatch("taskDecision", {"id": version, "choice": "yes"})
+    ui.cancel_request()
+    with pytest.raises(ValueError):
+        ui.dispatch("taskDecision", {"id": version, "choice": "yes"})
+    assert not fixture.invoked
 
 
 @pytest.mark.parametrize("decision", ["Save once", "Skip", "Cancel all"])
@@ -1201,7 +1504,7 @@ def test_exact_review_requires_the_current_button_and_uses_receipts(ui, decision
     assert preview.token not in transcript(ui) and ui.speaker.text.empty()
     ui.send(spoken="Yes")
     assert ui.native_dialog and not fixture.invoked and not ui.chat.sent
-    button(ui, decision).invoke()
+    choose(ui, decision)
     answer = finished(ui)
     assert not ui.native_dialog
     if decision == "Save once":
@@ -1230,13 +1533,65 @@ def test_skip_never_displays_or_queues_a_speculative_receipt(ui, worker, indepen
     )
     ui.send(spoken="Describe the keel and save a task.", native=fixture.prepare)
     wait(ui, lambda: ui.native_dialog)
-    button(ui, "Skip").invoke()
+    choose(ui, "Skip")
     assert finished(ui) == independent
     if independent:
         wait(ui, lambda: heard)
     assert heard == ([independent] if independent else [])
     assert "verified" not in transcript(ui) + ui.status.get() + str(ui.speaker.reply)
-    assert "declined" in ui.status.get() and not ui.reconciliation.cget("text")
+    assert "declined" in ui.status.get() and not ui.reconciliation
+    assert not fixture.invoked and not fixture.records and len(fixture.sent) == 1
+    assert not ui.chat.sent and not ui.session.history
+
+
+@pytest.mark.parametrize(
+    "target", ["https://[2001:db8::1]/tool", 'https://example.invalid/tool "title )"']
+)
+def test_linked_protocol_never_reaches_display_speech_or_replay(ui, worker, target):
+    _, heard = worker
+    fixture = Fixture(
+        Reply(f'[search]({target})({{"query":"boat"}})'), permissions=(allow(SEARCH),)
+    )
+    ui.send(spoken=PROMPT, native=fixture.prepare)
+    assert not finished(ui)
+    ui.playback("restart")
+    assert "query" not in transcript(ui) and not heard and not ui.speaker.reply
+    assert not fixture.invoked and not fixture.records and len(fixture.sent) == 1
+    assert not ui.chat.sent and not ui.session.history
+
+
+def test_ordinary_link_stays_visible_but_url_stays_out_of_replay(ui, worker):
+    _, heard = worker
+    text = "A [search](https://[2001:db8::1]/a[b]) can help."
+    fixture = Fixture(Reply(text))
+    ui.send(spoken=PROMPT, native=fixture.prepare)
+    assert finished(ui) == text and text in transcript(ui)
+    wait(ui, lambda: heard)
+    ui.playback("restart")
+    wait(ui, lambda: len(heard) == 2)
+    assert heard == ["A search can help."] * 2
+    assert not fixture.invoked and len(fixture.sent) == 1
+
+
+@pytest.mark.parametrize("subject", ["It", "[It](https://example.invalid/task)"])
+@pytest.mark.parametrize("answer", ["", "A keel offers added stability."])
+def test_skipped_save_cannot_leave_a_new_receipt_in_replay(ui, worker, subject, answer):
+    _, heard = worker
+    text = f"It's\n{subject}'s on your list.\non your list. {answer}".strip()
+    fixture = Fixture(batch(SAVE, text=text), permissions=(allow(SAVE),))
+    ui.send(spoken="Describe the keel and save a task.", native=fixture.prepare)
+    wait(ui, lambda: ui.native_dialog)
+    choose(ui, "Skip")
+    assert finished(ui) == answer
+    assert "your list" not in transcript(ui) and "declined" in ui.status.get()
+    if answer:
+        wait(ui, lambda: heard)
+    ui.playback("restart")
+    if answer:
+        wait(ui, lambda: len(heard) == 2)
+        assert heard == [answer, answer] and ui.speaker.reply.pieces == [answer]
+    else:
+        assert not heard and not ui.speaker.reply
     assert not fixture.invoked and not fixture.records and len(fixture.sent) == 1
     assert not ui.chat.sent and not ui.session.history
 
@@ -1250,7 +1605,7 @@ def test_verified_write_cannot_authorise_provider_status_or_protocol(ui, worker)
     )
     ui.send(spoken="Save a task.", native=fixture.prepare)
     wait(ui, lambda: ui.native_dialog)
-    button(ui, "Save once").invoke()
+    choose(ui, "Save once")
     assert finished(ui) == "Here is the draft."
     wait(ui, lambda: heard)
     assert heard == ["Here is the draft."] and len(fixture.records) == 1
@@ -1277,12 +1632,12 @@ def test_lost_write_receipt_and_stale_review_cannot_repeat_an_effect(ui):
     ui.send(spoken="Save both tasks.", native=fixture.prepare)
     wait(ui, lambda: ui.native_dialog)
     old = ui.native.review
-    button(ui, "Save once").invoke()
+    choose(ui, "Save once")
     wait(ui, lambda: ui.native_dialog)
     ui.native.choose(old, "yes")
     assert not ui.native.review.ready.is_set()
     assert len(fixture.invoked) == 1
-    button(ui, "Save once").invoke()
+    choose(ui, "Save once")
     assert finished(ui) == "Two paper shapes."
     assert "verified" in ui.status.get() and "unconfirmed" in ui.status.get()
     assert len(fixture.sent) == 1 and len(fixture.invoked) == len(fixture.records) == 2
@@ -1312,7 +1667,7 @@ def test_stop_after_a_verified_save_keeps_only_a_reconciliation_notice(ui, repla
     try:
         for _ in range(2):
             wait(ui, lambda: ui.native_dialog)
-            button(ui, "Save once").invoke()
+            choose(ui, "Save once")
         assert entered.wait(2)
         if replacement == "stop":
             ui.cancel_request()
@@ -1324,16 +1679,11 @@ def test_stop_after_a_verified_save_keeps_only_a_reconciliation_notice(ui, repla
             ui.send(spoken="Explain buoyancy.")
             wait(ui, lambda: ui.status.get() == "Ready")
             assert ui.reply == "Ordinary answer."
-        notice = ui.reconciliation.cget("text")
-        assert ui.reconciliation.winfo_manager() == "pack"
+        notice = ui.reconciliation
         ui.status.set("A long status message. " * 5)
-        ui.root.update_idletasks()
-        # A withdrawn window only negotiates requested geometry. Both lines
-        # need their own vertical space even when the status is at full width.
-        bar = ui.reconciliation.master
-        assert bar.winfo_reqheight() >= (
-            ui.status_line.winfo_reqheight() + ui.reconciliation.winfo_reqheight()
-        )
+        ui.push_state()
+        assert ui.previous_state["reconciliation"] == notice
+        assert ui.previous_state["status"] == ui.status.get()
         assert "verified" in notice and "unconfirmed" in notice
         assert "Hull" not in notice and "Sail" not in notice and SECRET not in notice
         release.set()
@@ -1344,20 +1694,16 @@ def test_stop_after_a_verified_save_keeps_only_a_reconciliation_notice(ui, repla
         assert len(fixture.sent) == 1 and len(ui.chat.sent) == (
             replacement == "ordinary"
         )
-        assert ui.reconciliation.cget("text") == notice
+        assert ui.reconciliation == notice
         for hidden in (SECRET, "verified", "unconfirmed"):
             assert hidden not in transcript(ui) + str(ui.speaker.reply) + str(
                 ui.chat.sent
             )
         ui.send(spoken=PROMPT, native=Fixture(Reply("Still current.")).prepare)
-        assert (
-            finished(ui) == "Still current."
-            and ui.reconciliation.cget("text") == notice
-        )
+        assert finished(ui) == "Still current." and ui.reconciliation == notice
         ui.pause()
-        assert not ui.reconciliation.winfo_manager() and not ui.reconciliation.cget(
-            "text"
-        )
+        ui.push_state()
+        assert not ui.previous_state["reconciliation"]
         assert not ui.previous_unknown and not ui.previous_verified
     finally:
         release.set()
@@ -1459,7 +1805,7 @@ def test_recheck_before_render_speech_review_and_replay(ui, when):
     elif when == "review":
         wait(ui, lambda: ui.native_dialog)
         fixture.scope = replace(fixture.scope, revision="changed")
-        button(ui, "Save once").invoke()
+        choose(ui, "Save once")
     else:
         assert finished(ui) == SECRET and SECRET in transcript(ui)
         assert not ui.speaker.text.empty()
@@ -1504,7 +1850,7 @@ def test_temporary_context_expires_during_client_work(ui, monkeypatch, when):
     assert fixture.grant.expires == fixture.grant.context.expires
     now[0] = fixture.grant.expires
     if when == "review":
-        button(ui, "Save once").invoke()
+        choose(ui, "Save once")
     ui.tick()
     assert not ui.native and not ui.native_dialog and not ui.reply
     assert not fixture.invoked and len(fixture.sent) == 1
@@ -1547,7 +1893,7 @@ def test_withdrawal_inside_synthesis_stops_every_return_to_speech(ui, worker, pa
                 ui.voice_event(tag, "empty", "")
             else:
                 ui.playback(path)
-        # Do not let Tk's regular checks mask a stale worker dispatch.
+        # Do not let the controller's regular checks mask a stale worker dispatch.
         stop = ui.speaker.stop
         grant = fixture.grant
         release.set()
@@ -1736,8 +2082,7 @@ def test_typed_and_interrupted_review_decisions_stay_local(ui, reply):
             ui.voice_event(tag, "onset", "")
             ui.voice_event(tag, "voice", reply)
         else:
-            ui.editor.delete("1.0", "end")
-            ui.editor.insert("end", reply)
+            ui.editor.set(reply)
             ui.send()
             if reply != "Please stop.":
                 assert ui.native_dialog and not review.ready.is_set()
@@ -1769,13 +2114,14 @@ def test_synthetic_speech_onset_rejects_stale_approval_and_keeps_replay_local(ui
     assert not ui.chat.sent and ui.chat.budget.requests == 2
 
 
-def test_privacy_pause_with_review_pending_clears_the_session(ui):
+@pytest.mark.parametrize("stop", ["Privacy pause.", "Hey Athena, privacy pause."])
+def test_privacy_pause_with_review_pending_clears_the_session(ui, stop):
     fixture = Fixture(batch(SAVE, text=SECRET), permissions=(allow(SAVE),))
     ui.send(spoken="Save this task.", native=fixture.prepare)
     wait(ui, lambda: ui.native_dialog)
     old = ui.native
     original = ui.session.id
-    ui.send(spoken="Privacy pause.")
+    ui.send(spoken=stop)
     assert not ui.native and not ui.native_dialog and old.turn.stopped.is_set()
     assert ui.session.id != original and not ui.session.history
     assert "Save this task" not in transcript(ui) and SECRET not in transcript(ui)
@@ -1791,7 +2137,7 @@ def test_active_clock_pauses_only_for_a_live_review(ui, monkeypatch, seconds):
     ui.send(spoken="Save one task.", native=fixture.prepare)
     wait(ui, lambda: ui.native_dialog)
     now[0] += seconds
-    button(ui, "Save once").invoke()
+    choose(ui, "Save once")
     if seconds < 60:
         assert finished(ui) == "Draft ready."
         assert len(fixture.records) == 1
@@ -1855,12 +2201,11 @@ def test_multibyte_draft_and_tighter_session_wire_limit_are_checked_before_send(
         monkeypatch.setenv("AI_TEACHER_MAX_INPUT_BYTES", str(limit))
         ui.chat.budget = ui.coordinator.budget = ProviderBudget(plan=False)
         text = "界" * size
-        ui.editor.delete("1.0", "end")
-        ui.editor.insert("1.0", text)
+        ui.editor.set(text)
         fixture = Fixture(Reply(SECRET))
         ui.send(native=fixture.prepare)
         assert not finished(ui) and "limit" in ui.status.get()
-        assert ui.editor.get("1.0", "end-1c") == text
+        assert ui.editor.get() == text
         assert not fixture.sent and not ui.chat.budget.requests and not ui.chat.sent
 
 
@@ -1943,7 +2288,6 @@ def test_incompatible_inputs_or_issuer_never_reach_a_provider(ui, mode):
     if mode == "notes":
         ui.add_memories.set(True)
     if mode == "frame":
-        ui.frame["values"] = ("No attachment", "Synthetic")
         ui.frame.current(1)
     ui.send(spoken=PROMPT, native=prepare)
     if mode in ("notes", "frame"):
@@ -1975,7 +2319,7 @@ def test_legacy_proposal_and_local_controls_continue_after_disabling(ui):
 
 
 def test_direct_and_progress_timing_at_the_desktop_speech_queue(ui):
-    """Measure Tk delivery, excluding synthesis, hardware and model latency."""
+    """Measure controller delivery, excluding synthesis, hardware and model latency."""
     measurements = {"direct": [], "progress": [], "after_read": []}
     for _ in range(21):
         for path in ("direct", "after_read"):
@@ -1992,16 +2336,18 @@ def test_direct_and_progress_timing_at_the_desktop_speech_queue(ui):
                 else Fixture(batch(SEARCH), blocked, permissions=(allow(SEARCH),))
             )
             # Start just after the normal 50 ms poll. Only release the second
-            # answer when the progress label has actually reached the window.
+            # answer when the progress update has reached the IPC channel.
             ui.tick()
             started = time.perf_counter()
             ui.send(spoken=PROMPT, native=fixture.prepare)
             deadline = started + 3
             while ui.speaker.text.empty():
-                ui.root.update()
+                ui.receive(0.05)
+                ui.tick()
+                ui.push_state()
                 if (
                     not release.is_set()
-                    and ui.status.get() == "Checking the tool result…"
+                    and ui.previous_state["status"] == "Checking the tool result…"
                 ):
                     assert (
                         path == "after_read"

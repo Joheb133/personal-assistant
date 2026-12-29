@@ -133,13 +133,13 @@ def run_action(ui, request, *, event_id=None, manual=False, lookup=None):
     ui.control_reply = True
     ui.reply = ""
     ui.status.set("Working…")
-    ui.speaker.begin_reply("Luna guide" if lookup else "Local action")
+    ui.speaker.begin_reply("Athena guide" if lookup else "Local action")
     state = copy(ui.actions)
     # prepare() can synchronously create a multi-action preview. It becomes
     # eligible for an answer only once the UI adopts the displayed result.
     ui.actions.pending = ui.actions.players = None
     if lookup:
-        ui.status.set("Checking Luna’s guide · up to two model requests")
+        ui.status.set("Checking Athena’s guide · up to two model requests")
         ui.run("Guide", lookup.stream(turn.stopped))
         return
     if isinstance(request, tuple) and request[0] == "media_control":
@@ -179,20 +179,13 @@ def show_result(ui, completed):
         and result.status == "done"
     ):
         ui.offer_id = state.offer
-        if state.offer:
-            ui.feedback_bar.grid()
-        else:
-            ui.feedback_bar.grid_remove()
         ui.weekly_id = state.weekly
         if state.weekly:
             card = result.data.get("weekly") or {}
             ui.weekly_title.set("Revisit · " + card.get("title", "")[:40])
-            ui.weekly_bar.grid()
-        else:
-            ui.weekly_bar.grid_remove()
     if result.name == "capture_memory" and result.status == "done" and completed.manual:
-        if ui.editor.get("1.0", "end").strip() == ui.action_text:
-            ui.editor.delete("1.0", "end")
+        if ui.editor.get().strip() == ui.action_text:
+            ui.editor.set("")
             ui.draft = None
         return "Saved " + result.data["ref"]
     return display_help(result, ui)

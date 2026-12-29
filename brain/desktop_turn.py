@@ -4,6 +4,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import date
+from itertools import chain
 from threading import Event, Thread
 from time import monotonic
 
@@ -76,11 +77,84 @@ _EFFECT = re.compile(
 )
 
 
-def _reject_protocol(text):
-    # A formatted name and its arguments can become a call when the speaker
-    # removes markup. Check both versions before making any text replayable.
-    if _PROTOCOL.search(text) or _PROTOCOL.search(spoken_text(text)):
-        raise PilotError("protocol_text")
+_LINK = re.compile(r"\[([^\[\]]*)\]\((\s*+)")
+_ANGLE = re.compile(r"<(?:\\.|[^\\<>\r\n])*+>")
+_CLOSE = re.compile(
+    r"""(?:\s++(?:"(?:\\.|[^"\\])*+"|'(?:\\.|[^'\\])*+'|\((?:\\.|[^()\\])*+\)))?\s*+\)"""
+)
+
+
+def _destination_ends(text):
+    """Index the first space or unmatched close after each bare destination."""
+    # Work backwards so even thousands of unfinished links share one scan.
+    # A balanced group jumps straight to the suffix after its closing bracket.
+    size = len(text)
+    ends = [size] * (size + 2)
+    for i in reversed(range(size)):
+        char = text[i]
+        if char == ")" or char.isspace():
+            ends[i] = i
+        elif char == "\\":
+            ends[i] = ends[i + 2]
+        elif char == "(":
+            close = ends[i + 1]
+            if close < size and text[close] == ")":
+                ends[i] = ends[close + 1]
+        else:
+            ends[i] = ends[i + 1]
+    return ends
+
+
+def _links(text):
+    """Locate complete inline links without consuming adjacent arguments."""
+    if "](" not in text:
+        return
+    ends = _destination_ends(text)
+    pos = 0
+    while link := _LINK.search(text, pos):
+        dest = link.end()
+        # A title can also follow an empty destination.
+        close = _CLOSE.match(text, link.start(2)) if link[2] else None
+        if not close:
+            angle = _ANGLE.match(text, dest)
+            close = _CLOSE.match(text, angle.end() if angle else ends[dest])
+        if close:
+            yield link.start(), close.end(), link[1]
+        pos = close.end() if close else dest
+
+
+def _link_labels(text):
+    pieces = []
+    attached = []
+    start = 0
+    for left, right, label in _links(text):
+        if left and (text[left - 1].isalnum() or text[left - 1] == "_"):
+            attached.append(len(pieces) + 1)
+        pieces.extend((text[start:left], label))
+        start = right
+    pieces.append(text[start:])
+    yield "".join(pieces)
+    # Also check a label as a separate word. A malformed prefix can run
+    # directly into "[search]" and hide its word boundary after formatting.
+    if attached:
+        for index in attached:
+            pieces[index] = " " + pieces[index]
+        yield "".join(pieces)
+
+
+def _discussion_forms(text):
+    """Validate original, formatted and spoken prose without changing delivery."""
+    yield text
+    # Speech deliberately hides URLs through whitespace, even past a link's
+    # closing parenthesis. Check visible text independently of that redaction.
+    for visible in _link_labels(text):
+        visible = visible.replace("**", "").replace("`", "")
+        visible = " ".join(visible.lstrip(" #*").split())
+        if visible != text:
+            yield visible
+    spoken = spoken_text(text.strip())
+    if spoken != text and spoken != visible:
+        yield spoken
 
 
 def _claims_effect(text):
@@ -95,30 +169,56 @@ def _claims_effect(text):
     return False
 
 
+_SENTENCE = re.compile(r"(?:(?<=[.!?])|(?<=[.!?]\*\*)|(?<=[.!?]`))(?=\s)")
+
+
+def _sentences(text, *, require_spoken_break=False):
+    # Punctuation inside a destination or title isn't a break in the answer.
+    start = pos = previous = 0
+    for left, right, _ in chain(_links(text), [(len(text), len(text), "")]):
+        for boundary in _SENTENCE.finditer(text, pos, left):
+            # URL redaction can also swallow a break. Check each fragment
+            # once, even when many consecutive breaks disappear in speech.
+            end = boundary.start()
+            if require_spoken_break:
+                fragment = text[previous:end]
+                previous = end
+                if not spoken_text(fragment).endswith((".", "!", "?")):
+                    continue
+            yield text[start:end]
+            start = end
+        pos = right
+    yield text[start:]
+
+
 def _discussion_only(reply):
     """Keep protocol out of prose and reserve effect reports for local receipts."""
-    _reject_protocol(reply.text)
+    if any(_PROTOCOL.search(form) for form in _discussion_forms(reply.text)):
+        raise PilotError("protocol_text")
     # A speculative completion alongside a typed call must never become Turn's
     # partial answer on Skip, denial, or a failed continuation. Keep independent
     # sentences and the original typed calls, still subject to full review.
-    parts = re.split(r"(?:(?<=[.!?])|(?<=[.!?]\*\*)|(?<=[.!?]`))(?=\s)", reply.text)
-    kept = []
-    for part in parts:
-        lines = []
+    lines = []
+    for part in _sentences(reply.text):
         for line in part.splitlines(keepends=True):
-            spoken = spoken_text(line.strip())
-            if _claims_effect(line) or (spoken != line and _claims_effect(spoken)):
+            if any(_claims_effect(form) for form in _discussion_forms(line)):
                 continue
             lines.append(line)
-        # A soft line break can split a single claim across two phrases.
-        sentence = "".join(lines)
-        if len(lines) > 1 and _claims_effect(spoken_text(sentence.strip())):
-            continue
-        kept.append(sentence)
-    text = "".join(kept).strip()
-    if text != reply.text:
-        # Removing a claim may have brought a tool name next to its arguments.
-        _reject_protocol(text)
+    # A removed line may have contained the sentence boundary. Repartition
+    # once after all line removals so claims across new soft breaks stay out.
+    text = "".join(
+        sentence
+        for sentence in _sentences("".join(lines), require_spoken_break=True)
+        if not any(_claims_effect(form) for form in _discussion_forms(sentence))
+    ).strip()
+    # Check the final joins too. If formatting still forms a claim, keep
+    # only the typed proposals rather than repeatedly rewriting the answer.
+    for form in _discussion_forms(text):
+        if _PROTOCOL.search(form):
+            raise PilotError("protocol_text")
+        if any(_claims_effect(part) for part in _SENTENCE.split(form)):
+            text = ""
+            break
     if not text and not reply.calls:
         raise PilotError("invalid_response")
     return replace(reply, text=text)
@@ -237,7 +337,7 @@ def _status(result, error):
 
 
 class DesktopTurn:
-    """One worker. Tk owns delivery, playback, cancellation and review decisions."""
+    """One worker. The controller owns delivery, playback, cancellation and review decisions."""
 
     def __init__(self, turn, budget):
         self.turn = turn
@@ -270,7 +370,7 @@ class DesktopTurn:
         return verified, self._approved > verified
 
     def can_play(self):
-        """A speech worker can retire the answer but never interact with Tk."""
+        """A speech worker can retire the answer but never interact with the renderer."""
         return not self.invalid() and not self.turn.stopped.is_set()
 
     def invalid(self):
@@ -299,7 +399,7 @@ class DesktopTurn:
         return ""
 
     def choose(self, review, choice):
-        # Tk callbacks are bound to an individual preview. An earlier button,
+        # Controller choices are bound to an individual preview. An earlier button,
         # transcript, nearby voice or another turn cannot approve this one.
         if review is self.review and not review.ready.is_set() and not self.invalid():
             if choice == "yes":

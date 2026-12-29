@@ -23,8 +23,15 @@ from brain.inventory import TOOLS
         "`Created a task.`",
         "### **Created** a task.",
         "I [created](https://example.invalid/tasks) a task.",
+        "[It](https://example.invalid/task)'s on your list.",
         "The **task** is\non your list.",
         "The task is\r\nnow on your list.",
+        "It's\nIt's on your list.\non your list.",
+        "It's\n[It](https://example.invalid/task)'s on your list.\non your list.",
+        "[It](https://[2001:db8::1]/task)'s\nTask saved.\non your list.",
+        "It's\nTask saved.\n🔔on your list.",
+        "[It's](https://example.invalid/task)... Task saved. on your list.",
+        """It's\n[It](https://example.invalid/task "A. B")'s on your list.\non your list.""",
     ],
 )
 def test_discard_claims_without_losing_typed_proposals_or_independent_answers(claim):
@@ -64,10 +71,41 @@ def test_tool_syntax_cannot_become_display_or_playback_text(name):
         f'**{name}**({{"query":"boat"}})',
         f'{{"name":"`{name}`"}}',
         f'[{name}](https://example.invalid/tool)({{"query":"boat"}})',
+        f'**[{name}](https://example.invalid/tool_(v(2)))**({{"query":"boat"}})',
+        rf'[{name}](https://example.invalid/a\)b)({{"query":"boat"}})',
+        f'[{name}](<https://example.invalid/a)b>)({{"query":"boat"}})',
         f'{name}\nTask saved.\n({{"query":"boat"}})',
     ):
         with pytest.raises(PilotError, match="protocol_text"):
             _discussion_only(Reply(text))
+
+
+def test_removing_a_claim_cannot_join_a_formatted_tool_name_to_arguments():
+    text = '[se](https://example.invalid/tool)arch\nTask saved.\n({"query":"boat"})'
+    with pytest.raises(PilotError, match="protocol_text"):
+        _discussion_only(Reply(text))
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "https://[2001:db8::1]/tool",
+        'https://example.invalid/tool "title ) here"',
+        "https://example.invalid/tool 'title ( here'",
+        r'https://example.invalid/a[b]_(v(2)) "quoted \" ) here"',
+        r"<https://[2001:db8::1]/a)b> (title \) here)",
+        '  <https://example.invalid/a b>\n"title [x] )"  ',
+        ' "title ) here"',
+    ],
+)
+def test_link_targets_cannot_hide_adjacent_arguments(target):
+    with pytest.raises(PilotError, match="protocol_text"):
+        _discussion_only(Reply(f'[se]({target})arch({{"query":"boat"}})'))
+
+
+def test_protocol_visible_only_after_speech_cleanup_is_still_rejected():
+    with pytest.raises(PilotError, match="protocol_text"):
+        _discussion_only(Reply('search🔔({"query":"boat"})'))
 
 
 @pytest.mark.parametrize(
@@ -80,16 +118,32 @@ def test_tool_syntax_cannot_become_display_or_playback_text(name):
         "Which task should we discuss?",
         "A **keel** improves stability. Use `boat` as a variable.",
         "[Keels](https://example.invalid/boats) help a boat stay upright.",
+        "A [search](https://example.invalid/tool) (such as binary search) can help.",
+        'A [search](https://[2001:db8::1]/a[b] "title ) here") (for example) can help.',
+        "It's\nuseful to keep a spare sail\non your list.",
+        "I like boats. A keel offers added stability.",
     ],
 )
 def test_ordinary_discussion_remains_available(text):
     assert _discussion_only(Reply(text)).text == text
 
 
-def test_unterminated_markup_does_not_hide_a_later_link_or_call():
-    prefix = "[" * 32_000
-    with pytest.raises(PilotError, match="protocol_text"):
-        _discussion_only(
-            Reply(prefix + ' [search](https://example.invalid/tool)({"query":"boat"})')
-        )
+@pytest.mark.parametrize(
+    "prefix",
+    ["[" * 32_000, "[x](https://a/" * 2_000, '[x](a "' * 4_500, "[x](a" * 6_400],
+    ids=["labels", "destinations", "titles", "attached"],
+)
+def test_unterminated_markup_does_not_hide_a_later_link_or_call(prefix):
+    for separator in (" ", ""):
+        call = '[search](https://example.invalid/tool)({"query":"boat"})'
+        with pytest.raises(PilotError, match="protocol_text"):
+            _discussion_only(Reply(prefix + separator + call))
     assert _discussion_only(Reply(prefix + " A keel.")).text == prefix + " A keel."
+
+
+def test_many_removals_preserve_the_surrounding_sentences():
+    claims = "It's\nTask saved.\non your list. " * 1_000
+    text = f"A keel stabilises the boat. {claims}A rudder steers it."
+    assert _discussion_only(Reply(text)).text == (
+        "A keel stabilises the boat. A rudder steers it."
+    )

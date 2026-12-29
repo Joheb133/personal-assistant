@@ -1,8 +1,8 @@
-# Where Jarvis is going
+# Where Athena is going
 
 [Vision](VISION.md) · [Architecture](ARCHITECTURE.md) · [System requirements](SPEC.md) · [What works today](STATUS.md) · [Live backlog](https://github.com/Joheb133/personal-assistant/issues)
 
-**Success means a new goal can often be solved with the tools Jarvis already has.** A learner should be able to ask for a project that practises an idea from yesterday without waiting for someone to add that command. A new source of evidence, application privilege or kind of real-world effect can still require engineering.
+**Success means a new goal can often be solved with the tools Athena already has.** A learner should be able to ask for a project that practises an idea from yesterday without waiting for someone to add that command. A new source of evidence, application privilege or kind of real-world effect can still require engineering.
 
 ## Teaching comes first
 

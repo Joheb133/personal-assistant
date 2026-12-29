@@ -49,7 +49,7 @@ _QUOTED = re.compile(
     r"""["“”„«»‘「」『』\x60]|(?<!\w)['’]|['’](?!\w)|^\s*(?:>|~~~)"""
     r"|^\s*(?:assistant|system|user|tutor|source|article|transcript|quote|excerpt|speaker)\s*:"
     r"|\b(?:according to|(?:the )?(?:source|article|book|text|video|tutor|author|"
-    r"teacher|speaker|model|lecture|transcript|course|note|passage|assistant|luna|jarvis|"
+    r"teacher|speaker|model|lecture|transcript|course|note|passage|assistant|athena|luna|jarvis|"
     r"they|you|he|she) (?:says?|said|wrote|claims?|states?|argues?|suggests?|reads?|explains?|told me))\b",
     re.IGNORECASE | re.MULTILINE,
 )

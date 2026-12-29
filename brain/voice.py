@@ -7,14 +7,19 @@ import re
 import time
 from collections import deque
 from concurrent.futures import Future
+from contextlib import ExitStack
 from pathlib import Path
 from queue import Empty, Full, Queue
 from threading import Event, Lock, Thread
 from urllib.request import urlopen
 
 from . import speech_models
+from .identity import without_address
 from .playback import Reply
 from .spoken_draft import SpokenDraft
+from .turbo import spellings
+from .turbo_assets import NAME as TURBO
+from .turbo_assets import TurboError
 
 VOICES = {
     "Heart (US)": "af_heart",
@@ -24,7 +29,7 @@ VOICES = {
     "George (UK)": "bm_george",
 }
 DEFAULT_VOICE = next(iter(VOICES))
-RECOGNIZERS = ("Automatic", "Whisper")
+RECOGNIZERS = ("Automatic", "Whisper", TURBO)
 DEFAULT_WAKE = "Hey Jarvis"
 ROOT = Path(__file__).resolve().parents[1] / "data" / "voice"
 KOKORO = "thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
@@ -93,9 +98,14 @@ def synthesizer():
     return Kokoro.from_session(session, str(ROOT / "voices-v1.0.bin"))
 
 
-def wake_detector(phrase=DEFAULT_WAKE):
+def wake_detector(phrase=DEFAULT_WAKE, *, experimental=False):
     if wake_name(phrase) != DEFAULT_WAKE:
-        return PhraseGate(phrase)
+        gate = PhraseGate(phrase)
+        if experimental and gate.phrase in ("athena", "hey athena"):
+            from . import athena_wake
+
+            gate.verifier = athena_wake.load(ROOT)
+        return gate
 
     from openwakeword import Model
 
@@ -129,18 +139,176 @@ _DECORATION = re.compile(
 )
 
 
+_URL_STARTS = ("http://", "https://", "ftp://", "www.")
+_URL = re.compile(
+    r"(?P<markdown>\]\(<?)?(?:" + "|".join(map(re.escape, _URL_STARTS)) + r")\S*",
+    re.IGNORECASE,
+)
+_URL_PREFIXES = sorted(
+    {
+        (marker + scheme)[:n]
+        for marker in ("", "](", "](<")
+        for scheme in _URL_STARTS
+        for n in range(1, len(marker + scheme))
+    },
+    key=len,
+    reverse=True,
+)
+
+
+def _speech_links(text, final=True):
+    """Hide web destinations before any phrase or length split.
+
+    Carry only a possible scheme or a synthetic scheme for an ongoing URL.
+    No matter how long the destination gets, its contents never enter replay.
+    """
+    carry = ""
+
+    def replace(match):
+        nonlocal carry
+        markdown = match["markdown"]
+        # A URL can contain parentheses and punctuation. Consume through
+        # whitespace, preserving only punctuation after a Markdown close.
+        close = re.search(r"\)[.!?,;:]?$", match[0]) if markdown else None
+        if not final and match.end() == len(text):
+            carry = (
+                ("](" if markdown else "") + "https://" + (close[0] if close else "")
+            )
+            return ""
+        if markdown:
+            return "]()" + (close[0][1:] if close else "")
+        return "link"
+
+    text = _URL.sub(replace, text)
+    if not final and not carry:
+        suffix = text[-len(_URL_PREFIXES[0]) :].lower()
+        for prefix in _URL_PREFIXES:
+            if suffix.endswith(prefix):
+                return text[: -len(prefix)], text[-len(prefix) :]
+    return text, carry
+
+
 def spoken_text(piece):
     """Keep punctuation and math, omit visual decorations from the audio only."""
+    piece, _ = _speech_links(piece)
     # A new opening bracket starts a fresh candidate. Don't scan the entire
     # remaining answer for every unmatched bracket in a malformed link.
-    piece = re.sub(r"\[([^\[\]]+)\]\(https?://[^)\[]+\)", r"\1", piece)
-    piece = re.sub(r"https?://\S+", "link", piece)
+    piece = re.sub(r"\[([^\[\]]+)\]\(\)", r"\1", piece)
     piece = _DECORATION.sub(" ", piece).replace("**", "").replace("`", "")
     return " ".join(piece.lstrip(" #*").split())
 
 
-def _phrase(text, final, *, opening=False):
+_OPENING = re.compile(
+    # Require a consequence. An additive "and" can introduce a restriction
+    # even after several apparently neutral words.
+    r"(?P<head>[a-z]+(?: [a-z]+){2,11})[,;] +"
+    r"(?=[a-z ]{14})(?=(?P<tail>(?:[a-z]+ ){4}))"
+    r"(?:so (?:the|a|an|we|you|it|they|this|each|both|your|our) "
+    r"|which (?:means|makes|lets|gives|keeps) )[a-z]",
+    re.IGNORECASE | re.ASCII,
+)
+
+
+def _opening_clause(text):
+    """Prefer a missed opportunity over speaking a list or dependent clause."""
+    match = _OPENING.match(text, endpos=100)
+    if not match:
+        return None
+    head = match["head"].lower()
+    n = match.end("head") + 1
+    # Leave enough speech for the next clip to render. Use the same
+    # lookahead even if the provider sends an entire paragraph in one go.
+    if n < 20 or re.search(r"\b(?:only|except|unless|not|if)\b", match["tail"].lower()):
+        return None
+    if re.search(
+        r"\b(?:if|when|unless|although|whether|because|while|where|who|which)\b", head
+    ):
+        return None
+    if re.search(
+        r" (?:a|an|the|of|to|for|in|on|at|with|than|that|and|or|not|is|are|can|will)$",
+        head,
+    ):
+        return None
+    if not re.match(
+        r"(?:the|a|an|this|these|it|we|you|they|each|both|your|our) "
+        r"|[a-z]{3,} [a-z]{3,}s ",
+        head,
+    ):
+        return None
+    if not re.search(
+        r" (?:is|are|was|were|has|have|can|will|takes?|means?|makes?|keeps?|"
+        r"saves?|stores?|uses?|needs?|gives?|moves?|contains?|travels?|pulls?) "
+        r"| (?:doubles|halves|changes|increases|decreases|rises|falls|grows|shrinks|stops|works)$",
+        head,
+    ):
+        return None
+    return n
+
+
+def _ends_in_label(prefix):
+    """Distinguish a lesson label from a phrase introducing someone's name."""
+    label = re.search(
+        r"(?i)\b(option|choice|column|row|point|part|step|variable|side)[ \t]+[a-z]\.$",
+        prefix,
+    )
+    if not label:
+        return False
+    # "Mark point A." and "Call the missing side X." end a sentence.
+    # "At this point" and "On the other side" can introduce spaced initials.
+    before = prefix[: label.start()].lower().split()
+    if not before:
+        return True
+    if label[1].lower() == "point":
+        return before[-1] not in {"this", "that", "which", "one", "some", "no", "any"}
+    if label[1].lower() == "side":
+        return before[-1] not in {"this", "that", "other", "either", "each"}
+    return True
+
+
+def _sentence_end(text, start, final):
+    stops = re.compile(r"[.!?](?:[\"’”)]*)(?=\s|$)|\n")
+    for match in stops.finditer(text, start, 171):
+        end = match.end()
+        if end > 170:
+            break
+        prefix = text[:end]
+        if re.search(r"(?i)\b(?:mr|mrs|ms|dr|prof|etc|vs|[a-z]\.[a-z])\.$", prefix):
+            continue
+        if prefix.count("`") % 2:
+            continue
+        bracket = prefix.rfind("[")
+        if bracket > prefix.rfind("]"):
+            # Balanced parentheses in a label such as [How does f(x) work?]
+            # leave it open. An unmatched ')' can close an interval like [0, 1).
+            label = prefix[bracket:]
+            if label.count(")") <= label.count("("):
+                continue
+        if re.search(r"\b[A-Z]\.$", prefix):
+            if (final or end < len(text)) and _ends_in_label(prefix):
+                return end
+            # Wait for the space in "J. J. Thomson" to distinguish a second
+            # initial from the start of a dotted abbreviation like "U.S.".
+            tail = text[end : end + 16].lstrip(" \t")
+            if not final and (not tail or re.fullmatch(r"[A-Z]\.?", tail)):
+                break
+            if re.match(r"[A-Z]\.(?:[ \t]|$)", tail) or (
+                re.search(r"\b[A-Z]\.[ \t]+[A-Z]\.$", prefix)
+                and re.match(r"[A-Z]", tail)
+            ):
+                continue
+        # A delta can stop inside a decimal or dotted abbreviation.
+        if not final and end == len(text) and re.search(r"(?:\d|\b[a-zA-Z])\.$", text):
+            break
+        return end
+    return None
+
+
+def _phrase(text, final, *, opening=False, following=False):
     """Split streamed answers and short asides at the same speech boundaries."""
+    if opening:
+        text = text.lstrip(" \t")
+    if opening and (n := _opening_clause(text)):
+        return spoken_text(text[:n]), text[n:].lstrip(" \t")
     # Keep a short lead-in and its explanation in the same synthesis call.
     # Otherwise "Yes. The Romans..." gets two unrelated intonations.
     prefix = (
@@ -152,13 +320,20 @@ def _phrase(text, final, *, opening=False):
         if opening
         else None
     )
-    match = re.compile(r"[.!?](?:[\"’”)]*)(?=\s|$)|\n").search(
-        text, prefix.end() if prefix else 0
-    )
-    if match and match.end() <= 170:
-        if not final and match.end() == len(text) and re.search(r"\d\.$", text):
-            return None  # The next token may be the fractional part of a number.
-        n = match.end()
+    end = _sentence_end(text, prefix.end() if prefix else 0, final)
+    # Don't wait up to 170 characters after a short opening. On a long
+    # continuation take one natural break, leaving later sentences alone.
+    if following and len(text) > 54 and (end is None or end > 54):
+        # Choose the first such break with room on both sides. Don't cut
+        # into markup or numbers, or change the choice on a large delta.
+        boundary = re.match(
+            r"[a-zA-Z ]{30,60}?(?= (?:at|in|on|with|from|for|and) )(?=[a-zA-Z ]{14})",
+            text,
+        )
+        if boundary:
+            end = boundary.end()
+    if end:
+        n = end
     elif len(text) > 170:
         n = text.rfind(" ", 60, 170)
         if n < 0:
@@ -209,8 +384,12 @@ class Speaker:
         self.audio = Queue(3)
         self.stop = Event()
         self.pending = ""
+        self._link_prefix = ""
         self.last_phrase = ""
-        self.started = False
+        self._queue_lock = Lock()
+        # Idle synthesis has no queue entry for microphone calibration to see.
+        self.preparation_lock = Lock()
+        self._worker_for = None
         self.progress = []
         self._progress_lock = Lock()
         self.marker = None
@@ -231,17 +410,20 @@ class Speaker:
         self.paragraph = False
 
     def begin_reply(self, topic, *, waiting_cue=False, plan=None, can_play=None):
-        self.topic = topic
+        self._retry_startup()
+        self.topic, _ = _speech_links(topic)
         self.recording = Reply(
-            topic, paced=bool(plan and plan.paced), can_play=can_play
+            self.topic, paced=bool(plan and plan.paced), can_play=can_play
         )
         self.paragraph = False
-        self.pending = self.last_phrase = ""
+        self.pending = self.last_phrase = self._link_prefix = ""
         self.paused = False
         self._suspended = None
         self._audible = True
         if waiting_cue:
             self._start()
+            if self.stop.is_set():
+                return
             Thread(
                 target=self._waiting_cue, args=(self.stop, self.recording), daemon=True
             ).start()
@@ -262,10 +444,13 @@ class Speaker:
         data = np.concatenate(
             [envelope * np.sin(2 * np.pi * f * t) for f in (440, 554)]
         ).astype("float32")
-        try:
-            self.audio.put_nowait((stop, data, rate, self._WAIT, None, reply, 0))
-        except Full:
-            pass
+        with self._queue_lock:
+            if stop.is_set() or self.closed.is_set():
+                return
+            try:
+                self.audio.put_nowait((stop, data, rate, self._WAIT, None, reply, 0))
+            except Full:
+                pass
 
     def suspend(self):
         """Stop the device at speech onset. Keep recording the current answer."""
@@ -296,12 +481,12 @@ class Speaker:
     def aside(self, text):
         """Speak a separate short answer without overwriting the main stream."""
         self.suspend()
+        text, _ = _speech_links(text)
         while text:
             piece, text = _phrase(text, True)
             if piece and any(c.isalnum() for c in piece):
-                self._start()
                 try:
-                    self.text.put_nowait((self.stop, piece, None, 0))
+                    self._enqueue((self.stop, piece, None, 0))
                 except Full:
                     self.error("Side answer too long. Read the rest as text.")
                     return
@@ -326,6 +511,15 @@ class Speaker:
             )
             + "\n"
         )
+
+    def playback_pending(self):
+        # A dequeued item stays unfinished until the next stage owns it or
+        # it is discarded. Check in pipeline order so a handoff can't hide it.
+        for stage in (self.text, self.audio):
+            with stage.mutex:
+                if stage.unfinished_tasks:
+                    return True
+        return self.speaking.is_set()
 
     def replay(self, command):
         if command == "pause":
@@ -364,42 +558,83 @@ class Speaker:
             reply.cursor = first
             reply.release(first, command)
             end = min(end, reply.boundary or end)
-        self._start()
         # Local excerpts do not advance the cursor, but keep the same guard.
         stop = self._clip_stop(reply)
         for i in range(first, end):
-            self.text.put_nowait(
-                (stop, reply.pieces[i], None if self.paused else reply, i)
-            )
+            self._enqueue((stop, reply.pieces[i], None if self.paused else reply, i))
         if self.paused:
             return "Local repeat. Resume to continue."
         return "Say “go on” or “read the rest”." if reply.held else "Local playback."
 
+    @property
+    def started(self):
+        return self._worker_for is not None
+
+    def _retry_startup(self):
+        # A fresh request may retry a failed load. Never unmute the remaining
+        # tokens of an interrupted stream, or revive its old stop event.
+        with self._queue_lock:
+            if not self.started and self.stop.is_set() and self.recording is None:
+                self.stop = Event()
+
     def _start(self):
-        if not self.started:
-            self.started = True
-            Thread(target=self._render, daemon=True).start()
+        with self._queue_lock:
+            if self.closed.is_set() or self.stop.is_set():
+                return
+            # One worker serves successive replies. Remember who most recently
+            # asked for it in case the original startup attempt fails.
+            launch = not self.started
+            owner = self.stop
+            self._worker_for = owner
+        if not launch:
+            return
+        while owner is not None:
+            try:
+                Thread(target=self._render, args=(owner,), daemon=True).start()
+                return
+            except Exception:  # noqa: BLE001 - the worker never took ownership
+                owner = self._startup_failed(owner)
+
+    def _startup_failed(self, owner):
+        """Retire a failed worker, or retry for a newer request made during startup."""
+        with self._queue_lock:
+            if owner is not self.stop and self._worker_for is self.stop:
+                return self.stop
+            self._worker_for = None
+            if owner is not self.stop:
+                return None
+            owner.set()
+            self._discard_queued()
+        self.error("Kokoro unavailable. Check local voice setup.")
+        return None
+
+    def _enqueue(self, job):
+        owner = self.stop
+        self._start()
+        # Startup can fail before the first put. Either the worker drains
+        # this job on failure, or we see its stop and never enqueue it.
+        with self._queue_lock:
+            if not owner.is_set() and not self.closed.is_set():
+                self.text.put_nowait(job)
 
     def warm(self):
         """Enabling read-aloud also prepares the fixed local presence reply."""
-        self._start()
+        self._retry_startup()
         try:
-            self.text.put_nowait((self.stop, self._PREPARE_PRESENCE, None, 0))
+            self._enqueue((self.stop, self._PREPARE_PRESENCE, None, 0))
         except Full:
             pass
 
     def wake_cue(self, *, prepare=False):
         """Prepare silently on mode selection, then play once per detection."""
-        self._start()
+        self._retry_startup()
         try:
-            self.text.put_nowait(
-                (self.stop, self._PREPARE if prepare else self._ACK, None, 0)
-            )
+            self._enqueue((self.stop, self._PREPARE if prepare else self._ACK, None, 0))
         except Full:
             pass  # A speculative cue should never displace a spoken answer.
 
     def cancel(self):
-        if self.recording and self.pending.strip():
+        if self.recording and (self.pending.strip() or self._link_prefix):
             self.feed("", True, silent=True)
         self._stop_audio()
         self.recording = None
@@ -407,6 +642,7 @@ class Speaker:
         self._audible = False
         self._suspended = None
         self.pending = ""
+        self._link_prefix = ""
         self.last_phrase = ""
 
     def _stop_audio(self):
@@ -422,11 +658,16 @@ class Speaker:
             }
         self.topic = ""
         self.progress = []
-        self.stop = Event()
+        with self._queue_lock:
+            self.stop = Event()
+            self._discard_queued()
+
+    def _discard_queued(self):
         for q in (self.text, self.audio):
             while True:
                 try:
                     q.get_nowait()
+                    q.task_done()
                 except Empty:
                     break
 
@@ -451,7 +692,8 @@ class Speaker:
         )
 
     def feed(self, part, final=False, *, silent=False):
-        self.pending += part
+        safe, self._link_prefix = _speech_links(self._link_prefix + part, final)
+        self.pending += safe
         if self.recording and silent:
             self._audible = False
         while self.pending:
@@ -459,10 +701,12 @@ class Speaker:
                 self.paragraph = True
                 self.pending = self.pending.lstrip()
                 continue
+            pieces = self.recording.pieces if self.recording else ()
             fragment = _phrase(
                 self.pending,
                 final,
-                opening=bool(self.recording and not self.recording.pieces),
+                opening=self.recording is not None and not pieces,
+                following=len(pieces) == 1 and pieces[0].endswith((",", ";")),
             )
             if fragment is None:
                 break
@@ -489,9 +733,8 @@ class Speaker:
                     continue
                 if track and track.held:
                     continue
-                self._start()
                 try:
-                    self.text.put_nowait((self._clip_stop(track), piece, track, index))
+                    self._enqueue((self._clip_stop(track), piece, track, index))
                 except Full:
                     self.stop.set()
                     self.error("Speech paused. Use Resume.")
@@ -523,34 +766,38 @@ class Speaker:
             self._voice_key(voice, speed),
         ):
             return
+        if not self.preparation_lock.acquire(blocking=False):
+            return
         try:
             clip = model.create(reply.pieces[index], voice, speed=1.05 * speed)
             reply.prepared = (index, self._voice_key(voice, speed), clip)
         except Exception:  # noqa: BLE001 - normal playback can retry on demand
             reply.prepared = (index, self._voice_key(voice, speed), None)
+        finally:
+            self.preparation_lock.release()
 
-    def _render(self):
-        model = None
+    def _render(self, owner):
+        while not self.closed.is_set():
+            try:
+                model = self.factory()
+                Thread(target=self._play, daemon=True).start()
+                break
+            except Exception:  # noqa: BLE001 - isolate local device and native model failures
+                owner = self._startup_failed(owner)
+                if owner is None:
+                    return
         cue = None
         presence = None
         cached_voice = None
         while not self.closed.is_set():
             try:
-                if model is None:
-                    model = self.factory()
-                    Thread(target=self._play, daemon=True).start()
                 stop, piece, track, index = self.text.get(timeout=0.25)
             except Empty:
                 self._prepare_next(model)
                 continue
-            except Exception:  # noqa: BLE001 - isolate local device and native model failures
-                self.started = False
-                self.stop.set()
-                self.error("Kokoro unavailable. Check local voice setup.")
-                return
-            if stop.is_set():
-                continue
             try:
+                if stop.is_set():
+                    continue
                 voice = self.voice
                 if voice != cached_voice:
                     cue = presence = None
@@ -590,6 +837,8 @@ class Speaker:
                 if not stop.is_set() and piece is not self._PREPARE_PRESENCE:
                     stop.set()
                     self.error("Speech synthesis paused. Try Resume or Repeat last.")
+            finally:
+                self.text.task_done()
 
     def _play(self):
         while not self.closed.is_set():
@@ -599,9 +848,10 @@ class Speaker:
                 )
             except Empty:
                 continue
-            if stop.is_set():
-                continue
-            if piece is self._WAIT and (track is not self.recording or track.pieces):
+            if stop.is_set() or (
+                piece is self._WAIT and (track is not self.recording or track.pieces)
+            ):
+                self.audio.task_done()
                 continue
             try:
                 self.speaking.set()
@@ -632,6 +882,7 @@ class Speaker:
                     )
             finally:
                 self.speaking.clear()
+                self.audio.task_done()
 
 
 PAUSES = {"Quick": 21, "Natural": 45, "Relaxed": 80}
@@ -652,7 +903,7 @@ def _pause_blocks(pause, text):
         return limit
     # Whisper can add punctuation in the middle of a thought. A question
     # mark on its own is not reliable enough to submit a partial transcript.
-    phrase = re.sub(r"^(?:hey )?jarvis[, ]+", "", phrase)
+    phrase = without_address(phrase)
     if re.fullmatch(
         r"(?:are you there|can you hear me|are you listening|what time is it(?: now)?|"
         r"what(?:'s| is) the time|what day is it|what(?:'s| is) today's date|"
@@ -876,6 +1127,8 @@ def save_audio(
     recognizer = options["recognizer"] if recognizer is None else recognizer
     if voice not in VOICES or recognizer not in RECOGNIZERS:
         raise ValueError("Choose an available voice and recognizer.")
+    if recognizer == TURBO:
+        speech_models.require_turbo()
     pause = options["pause"] if pause is None else pause
     if pause not in PAUSES:
         raise ValueError("Choose Quick, Natural or Relaxed.")
@@ -1034,6 +1287,7 @@ class PhraseGate:
 
     def __init__(self, phrase):
         self.phrase = wake_name(phrase).casefold()
+        self.verifier = None
         self.reset()
 
     def reset(self):
@@ -1050,7 +1304,33 @@ class PhraseGate:
             " " not in self.phrase and heard == "hey " + self.phrase
         )
 
-    def push(self, block, decode):
+    def matches_clip(self, pcm, words):
+        """Check a complete local candidate, independently of listener timing."""
+        if len(pcm) % 2 or not 6400 <= len(pcm) < 180 * 640:
+            return False
+        if self.matches(words):
+            return True
+        if self.verifier is None:
+            return False
+        # Text can veto an acoustic hit. Never accept a spelling variant
+        # on its own, extra words or a missing explicitly configured "Hey".
+        heard = " ".join(re.findall(r"\w+", words.casefold()))
+        if not re.fullmatch(r"(?:hey )?a[a-z]{1,5}[ei]na", heard):
+            return False
+        # A similar vowel pattern alone also admits distinct names like Atina.
+        if "th" not in heard and "s" not in heard:
+            return False
+        hey = heard.startswith("hey ")
+        if self.phrase != "athena" and not (hey and self.phrase == "hey athena"):
+            return False
+        try:
+            return self.verifier(pcm, hey)
+        except Exception:  # noqa: BLE001 - optional local inference
+            self.verifier = None
+            return False
+
+    def push(self, block, check):
+        """Check submits an endpoint and returns a future with a boolean decision."""
         gate = self.endpoint
         event = gate.push(block)
         if self.pending is not None:
@@ -1059,12 +1339,12 @@ class PhraseGate:
             if gate.voiced or block.captured_at == _UNKNOWN_START:
                 self.deadline = _UNKNOWN_START
             if self.pending.done():
-                words = self.pending.result()
+                matched = self.pending.result()
                 self.pending = None
                 if (
                     self.deadline != _UNKNOWN_START
                     and block.captured_at <= self.deadline
-                    and self.matches(words)
+                    and matched is True
                 ):
                     at = self.started
                     self.reset()
@@ -1079,11 +1359,12 @@ class PhraseGate:
         # Never match the tail of a long utterance or a damaged recording.
         if (
             isinstance(event, bytes)
+            and len(event) < 180 * 640
             and not self.rejected
             and block.captured_at != _UNKNOWN_START
             and self.pending is None
         ):
-            self.pending = decode(event)
+            self.pending = check(event)
             self.deadline = block.captured_at + 3
         return None
 
@@ -1104,20 +1385,7 @@ class Listener:
 
     def set_terms(self, terms):
         """Set learner-approved microphone spelling hints for this session."""
-        if (
-            not isinstance(terms, list)
-            or len(terms) > 8
-            or any(
-                not isinstance(term, str)
-                or not re.fullmatch(r"[\w #+.'’\-]{1,32}", term)
-                or not any(c.isalpha() for c in term)
-                for term in terms
-            )
-        ):
-            raise ValueError(
-                "Use up to eight short names or terms, 32 characters each."
-            )
-        self.engine.hotwords = ", ".join(dict.fromkeys(terms)) or None
+        self.engine.hotwords = spellings(terms)
 
     def cancel(self):
         self.stop.set()
@@ -1140,7 +1408,7 @@ class Listener:
         try:
             import sounddevice as sd
 
-            with self.lock:
+            with self.lock, ExitStack() as session:
                 if stop.is_set():
                     return
                 try:
@@ -1171,7 +1439,23 @@ class Listener:
                         if not stop.is_set():
                             self.engine.prepare()
 
-                Thread(target=prepare, daemon=True).start()
+                # Check explicit Turbo before opening the device. Retire this
+                # context before a new session can select another recognizer.
+                if prefs.get("recognizer") == TURBO:
+                    with self.decode_lock:
+                        if stop.is_set():
+                            return
+                        self.engine.turbo = speech_models.load_turbo(stop=stop)
+
+                    def release():
+                        with self.decode_lock:
+                            self.engine.close_turbo()
+
+                    session.callback(release)
+                    if stop.is_set():
+                        return
+                else:
+                    Thread(target=prepare, daemon=True).start()
                 buffer = MicBuffer()
                 with sd.RawInputStream(
                     callback=buffer.receive,
@@ -1197,16 +1481,25 @@ class Listener:
                         detector,
                         stop,
                     )
+        except TurboError as exc:
+            send("failed", str(exc))
         except Exception:  # noqa: BLE001 - isolate local device and native model failures
             send(
                 "failed",
                 "Voice unavailable. Check microphone permissions, default input and local models.",
             )
 
-    def _decode(self, result, pcm, stop):
+    def _decode(self, result, pcm, stop, wake_gate=None):
         try:
             with self.decode_lock:
-                result.set_result("" if stop.is_set() else self.engine.words(pcm))
+                words = "" if stop.is_set() else self.engine.words(pcm)
+                if wake_gate is None:
+                    result.set_result(words)
+                else:
+                    # Wake audio and its transcript stay in this worker.
+                    result.set_result(
+                        not stop.is_set() and wake_gate.matches_clip(pcm, words)
+                    )
         except Exception as exc:  # noqa: BLE001 - propagate to listener thread
             result.set_exception(exc)
 
@@ -1239,7 +1532,10 @@ class Listener:
 
         def decode(pcm):
             future = Future()
-            Thread(target=self._decode, args=(future, pcm, stop), daemon=True).start()
+            args = (future, pcm, stop)
+            if not armed:
+                args += (detector,)
+            Thread(target=self._decode, args=args, daemon=True).start()
             return future
 
         def publish(result):

@@ -122,9 +122,11 @@ Simple rules can miss paraphrases or misread a confidence statement. Keep labels
 
 ## 15. Share the Windows teaching session across two views
 
-**28 December 2026.** The [study room](LIVE.md#luna-study-room) uses Electron for layout, voice controls and live counters. A Python controller still owns the vault, provider credentials, speech and one-use reviews. Keeping the same controller lets specialist windows use the existing consent checks. The cost is a Chromium runtime and a hidden Tk window. The classic launcher remains usable without Node or Electron.
+**Superseded by [decision 18](#18-use-electron-for-the-windows-interface) on 29 December 2026.**
 
-The sandboxed renderer loads bundled assets from an allowlist, has no direct Node or network access and uses a narrow preload interface. The host resolves short-lived lesson selections locally. A speech decision requires the current proposal to become visible in a focused room or the classic review. No HTTP listener or new browser registration is needed. Revisit the split if maintaining hidden widgets starts to constrain the teaching workflow.
+**28 December 2026.** The original [study room](LIVE.md#athena-study-room) used Electron for layout, voice controls and live counters. A Python controller owned the vault, provider credentials, speech and one-use reviews. Keeping the same controller let specialist windows reuse consent checks. The cost was a Chromium runtime and a hidden Tk window. The classic launcher still worked without Node or Electron.
+
+The sandboxed renderer loaded bundled assets from an allowlist and used a narrow preload interface without direct Node or network access. The host resolved short-lived lesson selections locally. A speech decision required the current proposal to become visible in a focused room or the classic review. This avoided a new HTTP listener or browser registration.
 
 ## 16. Let the discussion model select app documentation
 
@@ -135,6 +137,18 @@ Explicit local searches and live status controls remain available without infere
 ## 17. Recognise editable wake phrases locally
 
 **29 December 2026.** The installed openWakeWord model recognises “Hey Jarvis”. Renaming a label cannot change what it detects. Keep that detector for the default. For editable phrases, compare a short, complete utterance with the saved phrase using the microphone's local recogniser. This lets a learner change the phrase immediately without collecting training examples. The comparison costs more CPU and adds a pause before the cue. Revisit dedicated wake models if headset trials show frequent misses, false starts or excessive idle load.
+
+**Athena comparison · 29 December 2026.** Keep exact local recognition for live custom phrases. A [synthetic trial](research/athena-wake.md) recovered some missed calls with a whole-utterance acoustic classifier. It also exposed false wakes on similar names. Allow an explicit offline comparison only. Reconsider live use after independent speech and room trials show a useful gain without added false activations.
+
+## 18. Use Electron for the Windows interface
+
+**29 December 2026.** [Decision 15](#15-share-the-windows-teaching-session-across-two-views) kept a second interface for settings, lesson history and approvals. Switching windows complicated focus checks and clearing pending work. Even controller tests depended on a window system. Keep one [Electron room](LIVE.md#athena-study-room) for those controls and run Python without widgets. This preserves the existing service and consent boundaries. The separate model shortcut opens the same picker with a settings-only host so an unavailable provider cannot prevent changing the default.
+
+The desktop now requires Electron. Missing assets lead to setup instructions. Study Along and MCP remain independent. Keep renderer access limited to bundled assets and explicit commands. Require a current, visible review in the focused room before accepting a spoken decision. Exercise the controller headlessly and run [renderer checks offscreen](SIMULATION.md#hidden-desktop-checks) without taking desktop focus. A hidden test cannot establish that a real user saw or approved a prompt.
+
+## Optional Vulkan microphone transcription
+
+**29 December 2026.** Keep Automatic as the default. In the [synthetic comparison](VOICE-TRIALS.md#whisper-large-v3-turbo), Turbo with learner-supplied vocabulary handled several technical terms better. The extra download, GPU memory and startup check warrant a separate choice. Isolate the pinned whisper.cpp library in a hidden worker so native failures can end listening without closing the room. Keep one context per listening session and release it on stop. This trades startup time for predictable GPU release.
 
 ## Maintaining the record
 

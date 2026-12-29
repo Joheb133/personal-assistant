@@ -771,7 +771,17 @@ def test_lesson_templates_check_their_limits_without_reading_or_saving(
 def test_side_example_checks_the_quick_payload_and_current_playback(
     library, monkeypatch
 ):
-    ui, d, account = _desktop_with_limit(library, monkeypatch, True, 2048)
+    # Leave room for one recent word in the actual quick prompt, independent
+    # of the length of the assistant introduction.
+    example = next(spec.example for spec in CONTROLS if spec.name == "side")
+    kind, query = coordinator.command(example)
+    plan = coordinator.task_plan(kind, query, Conversation())
+    quick = PlanChat(Mock(), "fixture", "main", quick="quick").overview()
+    playback = coordinator.Coordinator(lambda _: None)
+    playback.recent = "tide"
+    prompt = coordinator.task_prompt(kind, plan, playback.context(None))
+    limit = len(quick.prepare_turn(prompt, (), None, plan))
+    ui, d, account = _desktop_with_limit(library, monkeypatch, True, limit)
     ui.chat.quick = "quick"
     account.selected_models.return_value = ("main", "quick")
     assert _options(d)["side"]["available"]
@@ -961,23 +971,18 @@ def test_study_choices_follow_invitation_and_local_controls_survive_signout(
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="optional Windows desktop")
-def test_desktop_live_checks_and_buttons_need_no_provider(
-    library, desktop, monkeypatch
-):
-    import tkinter as tk
+def test_desktop_live_checks_and_buttons_need_no_provider(library, monkeypatch):
 
     from brain.live import Client
 
     account = Mock()
     account.selected_models.return_value = ("main", "quick")
     chat = PlanChat(account, "fixture", "main", quick="quick")
-    root = tk.Toplevel(desktop)
-    root.withdraw()
     monkeypatch.setattr(windows, "media_available", lambda: False)
     monkeypatch.setattr(windows, "foreground", Mock(side_effect=AssertionError))
     enumerate_windows = Mock(side_effect=AssertionError("unexpected window access"))
     monkeypatch.setattr("brain.live.windows", enumerate_windows)
-    ui = Client(root, library, chat, [])
+    ui = Client(library, chat, [])
     monkeypatch.setattr(ui.listener, "start", Mock())
     monkeypatch.setattr(ui.speaker, "warm", Mock())
     monkeypatch.setattr(ui.speaker, "wake_cue", Mock())
@@ -987,7 +992,7 @@ def test_desktop_live_checks_and_buttons_need_no_provider(
         deadline = time.monotonic() + 4
         while ui.status.get() != "Ready":
             assert time.monotonic() < deadline, ui.status.get()
-            root.update()
+            ui.tick()
             time.sleep(0.005)
         return ui.reply
 
@@ -1026,7 +1031,7 @@ def test_desktop_live_checks_and_buttons_need_no_provider(
         assert not ui.speak.get()
         assert "local speech output" in say("Read your answers aloud")
         ui.actions.available["capture_memory"] = lambda: False
-        ui.editor.insert("1.0", "Private draft")
+        ui.editor.set("Private draft")
         ui.send("Save")
         denied = wait()
         assert denied == say("Save a note: Private draft")

@@ -77,6 +77,40 @@ The full paced run with the shared listener, both clients and the playback fix p
 
 Five ordinary course replies reached the silent output in a median 1,270 ms and a p95 of 1,294 ms. Three held replies took a median 1,337 ms and a p95 of 1,338 ms from the last word. These measurements include recognition and synthesis with fixed tutor replies. The [Chromium exercise](STUDY.md#reproduce-the-checks) separately checks live model responses and the pause and return commands. Neither run measures a physical headset.
 
+### Whisper Large v3 Turbo
+
+On 29 December 2026 the [desktop worker](../brain/turbo_native.py) reproduced all 78 prompted outputs from a synthetic whisper.cpp Vulkan trial on a Windows RX 9070 XT. The initial prompt was the same for every clip, with eight terms including SQLite and ONNX Runtime. Clearing it on the same loaded model reproduced the unprompted output on all 30 clips where the raw text differed.
+
+In the original benchmark, normalised word error fell from 3.80% to 3.13% with hints. Clean wake phrases matched in 7 of 12 cases either way. One noisy wake result got worse. Peak dedicated GPU memory was 1,954 MiB. These isolated clips do not measure physical microphone accuracy, false activation, echo or end-to-end response time.
+
 ### Optional human samples
 
 With permission to use a recording, add `--fixtures PATH` to a real voice trial. Choose a directory of 1–12 paired WAV and UTF-8 text files, such as `clip01.wav` and `clip01.txt`. Each WAV must contain one 0.2–30 second mono 16 kHz, 16-bit PCM utterance and stay under 1 MB. Each reference transcript is limited to 4,096 bytes and 200 words. The worker scores recognition only. It never submits these utterances as commands. The report excludes audio, transcripts and original filenames. Temporary copies are removed with the sandbox.
+
+## Streamed openings
+
+On 29 December 2026 the [read-aloud queue](../brain/voice.py) was compared with `e846392` on a Ryzen 7 9700X. Both used the same warm full Kokoro model on CPU, Heart at 1.05× and 24 kHz. Each pair streamed the same synthetic answer through `Speaker.feed`, alternating order between pairs. A silent sink received complete clips in memory. The joined text matched each answer. Every clip had at least ten active 10 ms frames above −50 dBFS.
+
+Times in milliseconds start at the stream clock, before the first delta. Ready means the first clip reached the sink. The margin is the least time left before a playing clip would end when the next arrived, assuming instant playback. A negative margin predicts a gap.
+
+| Delivery | Pairs | Previous median ready | New median ready | Minimum new margin |
+| --- | ---: | ---: | ---: | ---: |
+| 72 chars at 60 chars/s | 5 | 1835 | 967 | 526 |
+| 72 chars at 160 chars/s | 5 | 1092 | 562 | 725 |
+| 72 chars in one batch | 3 | 634 | 301 | 707 |
+| 72 chars, uneven | 3 | 1747 | 770 | 419 |
+| 139 chars at 60 chars/s | 3 | 3559 | 1002 | 483 |
+| Cache, uneven | 3 | 1955 | 1352 | 1168 |
+| Pressure, uneven | 3 | 1889 | 896 | 529 |
+| “But only if” at 60 chars/s | 2 | 1536 | 1565 | One clip |
+| 72 chars at 60 chars/s, 1 s stall | 2 | 2855 | 962 | -475 |
+
+The 72-character sentence was “The distance doubles, so the trip takes twice as long at the same speed.” With four characters per delta, the [opening rule](../tests/test_streaming_speech.py) waited for 40 characters and sent “The distance doubles,” to Kokoro. Its first active frame started 40 ms into the clip. A separate prototype that released the same clause after 24 characters gave median readiness of 620 and 371 ms at 60 and 160 characters/s. It knew the sentence in advance. The streaming rule waits for four complete words of a likely consequence and at least 14 characters after the break. It leaves “and” attached because a later qualification can change the claim.
+
+The uneven 72-character run cycled through 3, 13, 1, 6, 17, 2 and 9 characters at 85 characters/s with a 250 ms pause after character 40. Two other uneven runs at 80 characters/s explained caching and gas pressure with 220 and 300 ms pauses. The stall added one second after character 40 to the regular 60 characters/s run. The 139-character version extended the trip through the mountains and queued a second clip before the sentence ended.
+
+**Coverage beyond the timing examples.** A separate silent test replayed 36 synthetic explanations across caching, computing, maths, astronomy, conversational pauses and lists. It counted the input characters received before the first phrase was available. All 36 retained their spoken words with one, four or 17 characters per delta, uneven delivery and a single batch. Five started earlier in each streamed condition. With four-character deltas those five saved 11–43 characters, median 27. The median across all 36 was zero. One maths answer waited one extra delta at widths one and four to distinguish “x.” from a dotted abbreviation. A space restored the sentence boundary. Single-batch delivery had no text wait to save.
+
+The [regressions](../tests/test_streaming_speech.py) also cover replay after a variable, option letter or half-open interval, a qualification arriving after “and it holds”, and long web links crossing the phrase limit. The speech filter recognises HTTP, HTTPS, FTP and www. prefixes, consumes the destination up to whitespace and keeps only bounded state between deltas. It can omit punctuation or text attached to a link without a space.
+
+These are small, warm samples. A long provider stall or a continuation without a useful break can exhaust the first clip. The English rules can miss a good opening or misread a later qualification. Live generation, device buffering, listening quality and perceived pauses remain untested.

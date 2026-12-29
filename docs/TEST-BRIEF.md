@@ -12,15 +12,15 @@ For a short trial, try the headset examples below with a topic you know. For the
 
 ## 1. Test the briefing and your own voice · 3 minutes
 
-Double-click **[Try Assistant.cmd](../Try%20Assistant.cmd)**. Check for **Temporary vault** in the study room or **PRACTICE** in classic controls. These desktop notes disappear on close.
+Double-click **[Try Assistant.cmd](../Try%20Assistant.cmd)**. Check for **Temporary vault** in the [Athena study room](LIVE.md#athena-study-room). These desktop notes disappear on close. Saved audio device and voice choices are shared.
 
 1. Ask “Give me a briefing”. You should get one reading-tracker reminder. Say “Remind me next week” or “Drop the weekly reminder”. Request another briefing. The reminder should stay gone. “Suggest an experiment” should connect the Chinese Room to a two-player puzzle. Would you actually try it?
-2. Open **Classic controls** if you are in the study room. In **Advanced → Session spellings**, enter `John Searle, backpropagation` and click **Apply**. Enable **Review speech** and close Advanced. Turn on **Read aloud**. Select **Hey Jarvis**, wait for the mic, say “Hey Jarvis”, then wait for **Listening**. Ask “How would John Searle describe understanding?”
-3. Check **I heard**, change one word and choose **Discuss**. Expect one reply to the edited question. Review turns the mic off. Close the practice window before testing the browser.
+2. In **Settings → Audio settings → Conversation**, enter `John Searle, backpropagation` under **Session spellings** and choose **Apply conversation settings**. Close the dialog with ×. Enable **Review speech** and **Read aloud** under **Voice**. Select the mode named for your wake phrase, click the microphone and say the phrase alone. Wait for “Yes?” and ask “How would John Searle describe understanding?”
+3. Check **Voice draft**, change one word and choose **Send**. With a tutor model, expect one reply to the edited question. Review turns the mic off. Close the practice window before testing the browser.
 
 ### Compare the voices and timing
 
-The temporary trial needs portable Ollama for model answers. If the study room reports **No tutor model**, you can still try a reminder or a lesson preview. For your selected ChatGPT model, open **[Start Assistant.cmd](../Start%20Assistant.cmd)** and check the model name below the question box or in the classic title. Turn on **Read aloud** and choose **Jarvis + follow-ups**. In the study room click the microphone to start. Try these with headphones.
+The temporary trial needs portable Ollama for model answers. If the study room reports **No tutor model**, you can still try a reminder or a lesson preview. For your selected ChatGPT model, open **[Start Assistant.cmd](../Start%20Assistant.cmd)** and check the model name below the question box. Turn on **Read aloud** and choose the mode ending in **+ follow-ups**. In the study room click the microphone to start. Try these with headphones.
 
 1. Ask “Are sirens from Greek mythology?” Interrupt with “Wait, do Romans have a mythology?” Listen for a direct reply. If it hears “iron”, try “No, I said siren.” Check for an extra spoken acknowledgement or a clipped first consonant.
 2. Ask “How does compound interest work?” If it pauses before the example, say “Go on”. Try “Repeat the last sentence” and then “Read the rest” on a longer answer. In **Audio settings**, compare voices using **Save and test output**. Re-enable the mic after saving.
@@ -45,11 +45,11 @@ Expect a reply in the panel with a source and uncertainty. If it stays blank, re
 
 ## 4. Check your boundaries · 2 minutes
 
-Open **Start Assistant.cmd** for the regular vault. Try “Find my notes about…” with a vague description of an idea you know is there. Was the right note easy to identify? While looking at a harmless diagram, say “Watch this window”, then “What just happened?” Verify the proposed evidence and destination. Use “Stop following” to discard it or “Use this once” to discuss it. Press **Esc** in the assistant. Check that the attachment and microphone clear. Stop testing if you see unrelated content, the wrong window or capture continuing after stop. [Windows instructions and limitations](WINDOWS.md)
+Open **Start Assistant.cmd** for the regular vault. Try “Find my notes about…” with a vague description of an idea you know is there. Was the right note easy to identify? While looking at a harmless diagram, say “Watch this window”, then “What just happened?” Focus Athena and scroll through the proposed evidence. Verify the destination. Use “Stop following” to discard it or “Use this once” to discuss it. Press **Esc** in the assistant. Check that the attachment and microphone clear. Stop testing if you see unrelated content, the wrong window or capture continuing after stop. [Windows instructions and limitations](WINDOWS.md)
 
 ## During normal use
 
-- **Speed.** Compare two short text-only voice questions with **Preload on speech** off and on. On desktop the switch is under **Advanced**. In Study Along it is under **More options**. Preloading applies only to local discussion. Leave at least 75 seconds idle before each pair. Use the same question and turn off review. Judge the delay from finishing the question to hearing speech and any stutter in your normal apps. Leave preload off if it gets in the way.
+- **Speed.** Compare two short text-only voice questions with **Preload on speech** off and on. On desktop change the switch under **Audio settings → Conversation** and choose **Apply conversation settings**. In Study Along it is under **More options**. Preloading applies only to local discussion. Leave at least 75 seconds idle before each pair. Use the same question and turn off review. Judge the delay from finishing the question to hearing speech and any stutter in your normal apps. Leave preload off if it gets in the way.
 - **Long sessions.** During a real course, check a late timestamp, a rewind and a diagram. Notice lag, memory growth and whether the assistant admits missing context. Try a wiki selection and return to it another day. No need to sit through five hours for this test.
 - **After a week.** Ask for a briefing in your regular vault. Look for one relevant unfinished item, or none if nothing qualifies. Did it lead to action? Did a dismissed idea or dropped reminder reappear? A chapter duration needs actual player data.
 
