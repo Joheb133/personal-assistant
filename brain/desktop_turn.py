@@ -76,10 +76,39 @@ _EFFECT = re.compile(
 )
 
 
+def _link_label(match):
+    """Keep the label and everything after the matching close, including arguments."""
+    label, tail = match.groups()
+    depth = 1
+    # Escapes and angle-bracketed destinations can contain literal parentheses.
+    for token in re.finditer(r"\\.|<[^<>]*>|[()]", tail):
+        if token[0] == "(":
+            depth += 1
+        elif token[0] == ")":
+            depth -= 1
+            if not depth:
+                return label + tail[token.end() :]
+    return match[0]
+
+
+def _discussion_forms(text):
+    """Validate original, formatted and spoken prose without changing delivery."""
+    yield text
+    # Speech deliberately hides URLs through whitespace, even past a link's
+    # closing parenthesis. Check visible text independently of that redaction.
+    # Stop at the next '[' so malformed links cannot hide later ones or force rescans.
+    visible = re.sub(r"\[([^\[\]]+)\]\(([^\[]*)", _link_label, text)
+    visible = visible.replace("**", "").replace("`", "")
+    visible = " ".join(visible.lstrip(" #*").split())
+    if visible != text:
+        yield visible
+    spoken = spoken_text(text.strip())
+    if spoken != text and spoken != visible:
+        yield spoken
+
+
 def _reject_protocol(text):
-    # A formatted name and its arguments can become a call when the speaker
-    # removes markup. Check both versions before making any text replayable.
-    if _PROTOCOL.search(text) or _PROTOCOL.search(spoken_text(text)):
+    if any(_PROTOCOL.search(form) for form in _discussion_forms(text)):
         raise PilotError("protocol_text")
 
 
@@ -106,13 +135,14 @@ def _discussion_only(reply):
     for part in parts:
         lines = []
         for line in part.splitlines(keepends=True):
-            spoken = spoken_text(line.strip())
-            if _claims_effect(line) or (spoken != line and _claims_effect(spoken)):
+            if any(_claims_effect(form) for form in _discussion_forms(line)):
                 continue
             lines.append(line)
         # A soft line break can split a single claim across two phrases.
         sentence = "".join(lines)
-        if len(lines) > 1 and _claims_effect(spoken_text(sentence.strip())):
+        if len(lines) > 1 and any(
+            _claims_effect(form) for form in _discussion_forms(sentence)
+        ):
             continue
         kept.append(sentence)
     text = "".join(kept).strip()
