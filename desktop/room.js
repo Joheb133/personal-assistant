@@ -311,18 +311,15 @@ window.onresize = () => {
   acknowledgeVisible();
 };
 
+const lessonHistory = setupLessonHistory();
 let category = "task",
   debounce,
-  libraryRequest,
-  subject,
-  preview;
+  libraryRequest;
 function forgetLessons() {
   clearTimeout(debounce);
-  libraryRequest = subject = preview = null;
-  $("lesson").close();
-  $("material").textContent = "";
+  libraryRequest = null;
+  lessonHistory.dismiss();
   $("subjects").replaceChildren();
-  $("share").checked = false;
   perform("forgetPreview");
 }
 function library() {
@@ -353,50 +350,20 @@ function subjects(packet) {
   for (const item of packet.items) {
     const row = make("button", "setting");
     const title = make("span", "", item.title);
-    const date = new Date(item.date);
-    if (!isNaN(date))
-      title.append(make("small", "", date.toLocaleDateString(undefined, { dateStyle: "medium" })));
+    const date = new Date(item.until || item.date);
+    const label = isNaN(date) ? "" : date.toLocaleDateString(undefined, { dateStyle: "medium" });
+    const details = [item.until ? "Due " + label : label, item.suffix].filter(Boolean).join(" · ");
+    title.append(make("small", "", details));
     row.append(glyph("book-open"), title, glyph("chevron-right"));
-    row.onclick = () => {
-      subject = item.id;
-      perform("preview", { id: subject });
-    };
+    row.onclick = () => lessonHistory.open(item.id);
     group.append(row);
   }
   list.append(group);
-}
-function showLesson(packet) {
-  if (packet.subject !== subject || page !== "lessons") return;
-  preview = packet.id;
-  $("material").textContent = packet.text;
-  $("share").checked = false;
-  $("sharing").hidden = !host.model;
-  $("sharing").querySelector("span").textContent = host.cloud
-    ? "Share this lesson with ChatGPT for the opening"
-    : "Use the local model for the opening";
-  $("questions").checked = !!packet.questions;
-  $("questions").parentElement.hidden = true;
-  $("share").onchange = () => {
-    $("questions").parentElement.hidden = !$("share").checked || !packet.questions;
-  };
-  $("lesson").showModal();
 }
 $("query").oninput = () => {
   forgetLessons();
   debounce = setTimeout(library, 200);
 };
-$("begin").onclick = () => {
-  const share = $("share").checked;
-  perform("begin", { id: preview, share, questions: share && $("questions").checked });
-  visit("home");
-};
-$("lesson").onclose = () => {
-  $("material").textContent = "";
-  $("share").onchange = null;
-  preview = subject = null;
-  acknowledgeVisible();
-};
-
 const number = (n) => (Number.isFinite(n) ? n.toLocaleString("en-US") : "—");
 function renderUsage(packet) {
   usage = packet;
@@ -516,6 +483,7 @@ function renderState(packet) {
   $("reconciliation").hidden = !packet.reconciliation;
   $("reconciliation").textContent = packet.reconciliation || "";
   $("taskReview").querySelector('[data-decision="yes"]').disabled = !!packet.display;
+  lessonHistory.status(packet);
   if (packet.wakePhrase && packet.wakePhrase !== prior.wakePhrase) {
     const phrase = packet.wakePhrase;
     $("wakeCurrent").textContent = (host?.practice ? "This practice session only · " : "Current · ") + phrase;
@@ -636,7 +604,9 @@ window.room.onEvent((packet) => {
       subjects(packet);
       break;
     case "preview":
-      showLesson(packet);
+    case "lessonClosed":
+    case "lessonError":
+      lessonHistory.receive(packet);
       break;
     case "dictated": {
       const field = $("question");

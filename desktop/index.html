@@ -8,6 +8,8 @@
     <link rel="stylesheet" href="room.css" />
     <link rel="stylesheet" href="models.css" />
     <script defer src="models.js"></script>
+    <link rel="stylesheet" href="history.css" />
+    <script defer src="history.js"></script>
     <script defer src="room.js"></script>
   </head>
   <body>
@@ -47,7 +49,9 @@
         </button>
         <nav aria-label="Workspace">
           <button data-page="home" data-icon="orbit" aria-current="page">Study room</button>
-          <button data-page="lessons" data-icon="library-big">My lessons</button>
+          <button data-page="lessons" data-icon="library-big">
+            My lessons<small id="reminderBadge" hidden>Review task</small>
+          </button>
           <button data-page="usage" data-icon="chart-no-axes-column">Usage</button>
         </nav>
         <div class="divide"></div>
@@ -220,7 +224,7 @@
                 <button id="include" data-icon="notebook">Include related notes</button>
                 <button data-mode="Save" data-icon="notebook-pen">Save to vault</button>
                 <button data-mode="Find" data-icon="search">Find in vault</button>
-                <button data-classic="lessons" data-icon="book-marked">Review lesson evidence</button>
+                <button data-evidence data-icon="book-marked">Review lesson evidence</button>
               </div>
             </div>
             <div class="footline">
@@ -231,7 +235,11 @@
         <section id="lessons" class="page subpage" hidden>
           <div class="inner">
             <h2>My lessons</h2>
-            <p>Pick up a saved subject. Review the details before sharing them with your tutor.</p>
+            <p>Choose a subject to preview a lesson, review its history or add discussion excerpts.</p>
+            <button id="manageEvidence" data-evidence data-icon="book-marked">
+              <span>Manage lesson evidence<small id="lessonMode"></small></span>
+              <i data-icon="chevron-right"></i>
+            </button>
             <label class="search" data-icon="search"
               ><input
                 type="search"
@@ -244,10 +252,10 @@
               <button data-kind="task" aria-pressed="true">Tasks</button
               ><button data-kind="interest">Interests</button><button data-kind="note">Notes</button>
             </div>
+            <p id="lessonInterrupt" hidden>
+              Opening a review stops the current reply and cancels pending approvals.
+            </p>
             <div id="subjects"></div>
-            <button class="subtle" data-classic="lessons" data-icon="book-marked">
-              Manage lesson evidence
-            </button>
           </div>
         </section>
         <section id="usage" class="page subpage" hidden>
@@ -321,7 +329,7 @@
                 <span>Audio settings<small>Microphone, speakers, voice and recognition</small></span
                 ><i data-icon="arrow-up-right"></i>
               </button>
-              <button class="setting" data-classic="lessons" data-icon="book-marked">
+              <button class="setting" data-evidence data-icon="book-marked">
                 <span>Learning history<small>Review, correct or withdraw saved explanations</small></span
                 ><i data-icon="arrow-up-right"></i>
               </button>
@@ -482,16 +490,38 @@
         <button id="modelEnable" class="primary" aria-describedby="modelSharing modelBilling">Test and use</button>
       </div>
     </dialog>
-    <dialog id="lesson">
-      <div class="row">
-        <h3>Review lesson</h3>
-        <button class="icon" data-icon="x" data-close="lesson" aria-label="Close preview"></button>
+    <dialog id="lesson" aria-labelledby="lessonHeading">
+      <header class="row">
+        <h3 id="lessonHeading" tabindex="-1">Review lesson</h3>
+        <button class="icon" data-icon="x" id="closeLesson" aria-label="Close lesson review"></button>
+      </header>
+      <div id="lessonScroll">
+        <div id="lessonContent"></div>
+        <div id="lessonPreview" hidden>
+          <div id="material" tabindex="0"></div>
+          <div id="lessonActions"></div>
+          <div id="opening">
+            <label class="option" id="sharing"><input type="checkbox" id="share" /><span></span></label>
+            <label class="option">
+              <input type="checkbox" id="questions" />Allow a follow-up question
+            </label>
+            <p>
+              Starting adds this subject to your study agenda without grading it.
+              <span id="localOpening">Leave sharing off to open locally.</span>
+            </p>
+            <button class="primary" id="begin">Start lesson</button>
+          </div>
+        </div>
       </div>
-      <div id="material"></div>
-      <label class="option" id="sharing"><input type="checkbox" id="share" /><span></span></label>
-      <label class="option"><input type="checkbox" id="questions" />Include a practice question</label>
-      <p>Starting adds this subject to your study agenda. No grade is recorded.</p>
-      <button class="primary" id="begin">Start lesson</button>
+      <div id="lessonNotice" role="status"></div>
+    </dialog>
+    <dialog id="lessonConfirm" aria-labelledby="confirmHeading" aria-describedby="confirmScope">
+      <h3 id="confirmHeading"></h3>
+      <p id="confirmScope"></p>
+      <div class="row">
+        <button class="subtle" id="cancelLessonChange" autofocus>Cancel</button>
+        <button class="primary" id="applyLessonChange"></button>
+      </div>
     </dialog>
     <dialog id="taskReview" aria-labelledby="taskHeading">
       <h3 id="taskHeading">Review one task · Local trial</h3>

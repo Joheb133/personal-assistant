@@ -130,8 +130,11 @@ def test_lesson_is_local_until_explicit_one_use_choice(room, monkeypatch):
     assert set(item) == {"id", "title", "date"}
     with pytest.raises(ValueError):
         client.select_subject({"id": "personal:guess"})
-    client.select_subject(item)
-    key = events[-1][1]["id"]
+    client.dispatch("preview", {**item, "request": 4})
+    preview = events[-1][1]
+    assert preview["view"] == "preview" and preview["request"] == 4
+    key = preview["id"]
+    assert client.lesson_panel.token == key
     opening = Mock()
     monkeypatch.setattr(client, "start_lesson", opening)
     data = {"id": key, "questions": True, "share": False}
@@ -140,10 +143,47 @@ def test_lesson_is_local_until_explicit_one_use_choice(room, monkeypatch):
     opening.assert_not_called()
     client.begin(data)
     assert opening.call_args.args[1:] == (False, True)
+    assert client.lesson_panel is None and not client.subjects
+    assert events[-1] == ("lessonClosed", {"request": 4})
     with pytest.raises(ValueError):
         client.begin(data)
     opening.assert_called_once()
     client.chat._stream.assert_not_called()
+
+
+def test_evidence_errors_and_closed_panels_are_bound_to_the_review(room):
+    client, events = room
+    client.dispatch("preview", {"options": True, "request": 11})
+    options = events[-1][1]
+    assert options["view"] == "options" and not options["reminder"]
+    client.dispatch(
+        "evidence", {"id": options["id"], "action": "mode", "mode": "pilot"}
+    )
+    changed = events[-1][1]
+    assert changed["previous"] == options["id"] and changed["id"] != options["id"]
+    client.dispatch("evidence", {"id": options["id"], "action": "close"})
+    assert events[-1][0] == "lessonError" and events[-1][1]["id"] == options["id"]
+    assert client.lesson_panel.token == changed["id"]
+    client.push_state()
+    assert (
+        events[-1][1]["lessonMode"] == "pilot" and not events[-1][1]["lessonReminder"]
+    )
+    client.dispatch("forgetPreview", {})
+    assert events[-1] == ("lessonClosed", {"request": 11})
+    assert client.lesson_panel is None
+    client.chat._stream.assert_not_called()
+
+
+def test_model_results_are_delivered_even_if_room_state_is_unchanged(room):
+    client, events = room
+    client.practice = False
+    client.model_settings = Mock()
+    client.model_settings.poll.side_effect = [None, {"message": "Updated"}]
+    client.dispatch("models", {"command": "refresh"})
+    client.model_settings.start.assert_called_once_with({"command": "refresh"})
+    client.push_state()
+    client.push_state()
+    assert events[-1] == ("models", {"message": "Updated"})
 
 
 def test_pause_revokes_previews_and_clears_drafts(room):

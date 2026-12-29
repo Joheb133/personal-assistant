@@ -1,7 +1,6 @@
 """Next-day lessons use a selected task and approved, attributed source excerpts."""
 
 import json
-import os
 import time
 from pathlib import Path
 from threading import Event
@@ -296,12 +295,9 @@ def test_idle_focus_is_a_supported_passage(lib):
     assert load(lib, task["ref"]).material()["learner_explanation"] == EXAMPLE
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows desktop")
 def test_panel_selects_a_submitted_exchange_and_opens_once_in_a_fresh_client(
-    lib, desktop, monkeypatch
+    lib, monkeypatch
 ):
-    import tkinter as tk
-
     from brain.live import Client
 
     model = LocalChat("fake")
@@ -317,42 +313,29 @@ def test_panel_selects_a_submitted_exchange_and_opens_once_in_a_fresh_client(
     monkeypatch.setattr(model, "_stream", answer)
 
     def open_client():
-        window = tk.Toplevel(desktop)
-        window.geometry("+10000+10000")
-        client = Client(window, lib, model, [])
-        window.update()
-        return client
+        monkeypatch.setenv("AI_TEACHER_PRACTICE", "1")
+        monkeypatch.setenv("AI_TEACHER_VOICE_WARMUP", "0")
+        return Client(lib, model, [])
 
     def wait():
         deadline = time.monotonic() + 6
         while client.status.get() != "Ready":
             assert time.monotonic() < deadline, client.status.get()
-            client.root.update()
+            client.tick()
             time.sleep(0.01)
 
     def choose():
         client.lessons()
         panel = client.lesson_panel
-        assert not panel.share.get()
-        assert panel.start.instate(["disabled"])
-        panel.chooser.current(
-            next(i for i, t in enumerate(panel.tasks) if t["ref"] == ref)
-        )
-        panel.select()
-        return panel
-
-    def highlight(widget, phrase, key):
-        start = widget.search(phrase, "1.0", exact=True)
-        assert start
-        widget.tag_remove("sel", "1.0", "end")
-        widget.tag_add("sel", start, f"{start}+{len(phrase)}c")
-        panel.pick(key)
-        assert panel.selected[key] == phrase
+        with pytest.raises(ValueError):
+            panel.begin(None, True, True)
+        row = next(t for t in lib.lesson_tasks() if t["ref"] == ref)
+        return panel, panel.open(row["ref"])
 
     client = open_client()
     try:
         submitted = f"{EXAMPLE} {QUESTION}\n\nI want to {TASK} tomorrow, can you add that to my vault as a task?"
-        client.editor.insert("end", submitted)
+        client.editor.set(submitted)
         client.submit_text()
         wait()
         assert FEEDBACK in client.reply and "tomorrow" in client.reply
@@ -360,16 +343,26 @@ def test_panel_selects_a_submitted_exchange_and_opens_once_in_a_fresh_client(
         wait()
         ref = client.actions.focus["ref"]
         assert not load(lib, ref).checkpoint
-        client.editor.insert("end", "Unsent draft from the editor")
-        panel = choose()
-        panel.attach.invoke()
-        assert "Unsent draft" not in panel.words.get("1.0", "end")
-        assert "tomorrow" not in panel.feedback.get("1.0", "end")
-        highlight(panel.words, EXAMPLE, "reasoning")
-        highlight(panel.words, QUESTION, "question")
-        highlight(panel.feedback, FEEDBACK, "feedback")
-        panel.edit("save")
-        assert EXAMPLE in panel.preview.get("1.0", "end"), panel.message.get()
+        client.editor.set("Unsent draft from the editor")
+        panel, preview = choose()
+        review = panel.handle({"id": preview["id"], "action": "review"})
+        assert "Unsent draft" not in review["words"]
+        assert "tomorrow" not in review["tutor"]
+        assert EXAMPLE in review["words"] and QUESTION in review["words"]
+        assert FEEDBACK in review["tutor"]
+        updated = panel.handle(
+            {
+                "id": review["id"],
+                "action": "save",
+                "update": "save",
+                "selection": {
+                    "reasoning": EXAMPLE,
+                    "question": QUESTION,
+                    "feedback": FEEDBACK,
+                },
+            }
+        )
+        assert EXAMPLE in updated["text"]
         assert len(calls) == 1 and not lib.get_briefing()["study"]
         client.pause()
         assert not client.lesson_exchange and not client.lesson_panel
@@ -385,24 +378,20 @@ def test_panel_selects_a_submitted_exchange_and_opens_once_in_a_fresh_client(
         )
         client.add_memories.set(True)
         client.conversation.session["questions"] = False
-        panel = choose()
-        assert panel.attach.instate(["disabled"])
-        assert panel.check.instate(["disabled"])
-        panel.start.invoke()
+        panel, preview = choose()
+        assert not preview["attach"] and not preview["questions"]
+        panel.begin(preview["id"], False, False)
         wait()
         assert "Local preview" in client.reply and len(calls) == 1
-        panel = choose()
-        panel.permission.invoke()
-        panel.chooser.current(
-            next(i for i, t in enumerate(panel.tasks) if t["ref"] == other["ref"])
-        )
-        panel.select()
-        assert not panel.share.get() and not panel.item.checkpoint
+        panel, preview = choose()
+        other_preview = panel.open(other["ref"])
+        assert other_preview["id"] != preview["id"] and not panel.item.checkpoint
+        with pytest.raises(ValueError):
+            panel.begin(preview["id"], True, True)
         panel.close()
-        panel = choose()
-        panel.permission.invoke()
+        panel, preview = choose()
         with patch.object(lib, "recall", side_effect=AssertionError):
-            panel.start.invoke()
+            panel.begin(preview["id"], True, True)
             wait()
         assert client.reply.strip() == "The press stays fixed."
         assert len(calls) == 2

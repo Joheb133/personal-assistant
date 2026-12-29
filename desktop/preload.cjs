@@ -17,6 +17,7 @@ const commands = new Set([
   "playback",
   "library",
   "preview",
+  "evidence",
   "begin",
   "usage",
   "taskDecision",

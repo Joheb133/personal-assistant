@@ -126,6 +126,7 @@ async function smoke() {
       await click("#new");
       await click("#confirmNew");
       await wait("#welcome");
+      await require("./history-smoke.cjs")(page, simulate, capture);
       // Exercise plan-only states without selecting an account or making a request.
       await simulate({
         event: "ready",
