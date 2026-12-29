@@ -237,7 +237,7 @@ def _status(result, error):
 
 
 class DesktopTurn:
-    """One worker. Tk owns delivery, playback, cancellation and review decisions."""
+    """One worker. The controller owns delivery, playback, cancellation and review decisions."""
 
     def __init__(self, turn, budget):
         self.turn = turn
@@ -270,7 +270,7 @@ class DesktopTurn:
         return verified, self._approved > verified
 
     def can_play(self):
-        """A speech worker can retire the answer but never interact with Tk."""
+        """A speech worker can retire the answer but never interact with the renderer."""
         return not self.invalid() and not self.turn.stopped.is_set()
 
     def invalid(self):
@@ -299,7 +299,7 @@ class DesktopTurn:
         return ""
 
     def choose(self, review, choice):
-        # Tk callbacks are bound to an individual preview. An earlier button,
+        # Controller choices are bound to an individual preview. An earlier button,
         # transcript, nearby voice or another turn cannot approve this one.
         if review is self.review and not review.ready.is_set() and not self.invalid():
             if choice == "yes":

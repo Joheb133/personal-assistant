@@ -99,6 +99,7 @@
             </div>
           </div>
           <div id="composeArea" class="inner">
+            <div class="notice" role="status" id="reconciliation" hidden></div>
             <div class="notice" id="side" hidden>
               <p></p>
               <button id="backAnswer">Back to answer</button><button id="dismissSide">Dismiss</button>
@@ -122,6 +123,13 @@
                 data-icon="play"
                 title="Resume speech"
                 aria-label="Resume speech"
+              ></button>
+              <button
+                data-play="restart"
+                class="icon"
+                data-icon="skip-back"
+                title="Restart answer"
+                aria-label="Restart answer"
               ></button>
               <button
                 data-play="last 1"
@@ -206,6 +214,7 @@
                 ></button>
               </div>
               <div id="actionList" class="floating" hidden>
+                <button id="dictate" data-icon="mic">Dictate into draft</button>
                 <button id="include" data-icon="notebook">Include related notes</button>
                 <button data-mode="Save" data-icon="notebook-pen">Save to vault</button>
                 <button data-mode="Find" data-icon="search">Find in vault</button>
@@ -250,7 +259,7 @@
             </div>
             <div id="requests"></div>
             <p id="quota"></p>
-            <button id="usageNative" class="subtle" data-classic="usage" data-icon="external-link">
+            <button id="usageNative" class="subtle" data-icon="external-link">
               Manage plan usage
             </button>
           </div>
@@ -430,6 +439,15 @@
       <label class="option"><input type="checkbox" id="questions" />Include a practice question</label>
       <p>Starting adds this subject to your study agenda. No grade is recorded.</p>
       <button class="primary" id="begin">Start lesson</button>
+    </dialog>
+    <dialog id="taskReview" aria-labelledby="taskHeading">
+      <h3 id="taskHeading">Review one task · Local trial</h3>
+      <p id="taskPreview"></p>
+      <div class="row">
+        <button data-decision="cancel" autofocus>Cancel all</button>
+        <button data-decision="skip">Skip</button>
+        <button class="primary" data-decision="yes" disabled>Save once</button>
+      </div>
     </dialog>
     <dialog id="fresh">
       <h3>Start a new session?</h3>

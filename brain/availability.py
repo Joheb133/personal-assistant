@@ -57,7 +57,7 @@ STEPS = {
 
 
 def session_checks(ui, client):
-    """Use client state only. No Tk calls on workers or probing devices, notes or networks."""
+    """Use client state only. Avoid probing devices, notes or networks."""
     study = client == "study"
     cloud = ui.cloud if study else ui.chat if ui.cloud else None
     checks = {

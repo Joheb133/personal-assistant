@@ -75,6 +75,9 @@ function newSession() {
 }
 function reset() {
   for (const dialog of all("dialog[open]")) dialog.close();
+  $("taskPreview").textContent = "";
+  $("reconciliation").textContent = "";
+  $("reconciliation").hidden = true;
   forgetLessons();
   clearMessages();
   for (const id of ["question", "draft", "query"]) $(id).value = "";
@@ -101,7 +104,7 @@ function updateComposer() {
     Save: "Write something to remember…",
     Find: "Search your vault…",
   }[mode];
-  $("quickVoice").hidden = !discuss;
+  $("quickVoice").hidden = !discuss && !state.dictating;
   const blocked = state.private || state.memoryPaused;
   $("related").disabled = !!blocked;
   $("include").disabled = !!blocked;
@@ -111,7 +114,8 @@ function updateComposer() {
   );
   $("withNotes").hidden = !discuss || !state.related;
   $("model").hidden = !discuss;
-  $("send").disabled = !ready || !!pending || !$("question").value.trim();
+  $("dictate").disabled = !ready || !!pending || !!state.dictating;
+  $("send").disabled = !ready || !!pending || !!state.dictating || !$("question").value.trim();
   $("send").title = mode === "Discuss" ? "Send (Enter)" : mode + " (Enter)";
   $("disclosure").textContent = !host
     ? ""
@@ -208,7 +212,7 @@ function clearMessages() {
   $("timeline").hidden = $("waiting").hidden = true;
   $("welcome").hidden = false;
 }
-function message({ event, text, clear }) {
+function message({ event, text, clear, native }) {
   if (clear) clearMessages();
   if (!text) return;
   const question = event === "question";
@@ -244,7 +248,12 @@ function message({ event, text, clear }) {
     entry.append(content);
     while (log.childElementCount > 100) log.firstChild.remove();
   }
-  if (!question) currentAnswer.append(text);
+  if (!question) {
+    if (native) {
+      const excerpt = make("span", "nativeReply", text);
+      currentAnswer.append(excerpt);
+    } else currentAnswer.append(text);
+  }
   if (follow) scroll.scrollTop = scroll.scrollHeight;
   acknowledgeVisible();
 }
@@ -252,7 +261,25 @@ function message({ event, text, clear }) {
 // A spoken approval is valid only after the learner could see the proposal.
 let checking = false;
 function acknowledgeVisible() {
-  if (checking || !state.display || !currentAnswer) return;
+  if (!state.display) return;
+  if (state.displayKind === "native") {
+    const id = state.display;
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        if (
+          id === state.display &&
+          id === state.taskReview?.id &&
+          $("taskReview").matches(":modal") &&
+          $("taskReview").contains(document.activeElement) &&
+          document.hasFocus() &&
+          !document.hidden
+        )
+          perform("shown", { id });
+      }),
+    );
+    return;
+  }
+  if (checking || state.displayKind !== "answer" || !currentAnswer) return;
   checking = true;
   const id = state.display;
   requestAnimationFrame(() =>
@@ -268,7 +295,7 @@ function acknowledgeVisible() {
         document.body.classList.contains("panel")
       )
         return;
-      if (id !== state.display) return acknowledgeVisible();
+      if (id !== state.display || state.displayKind !== "answer") return acknowledgeVisible();
       const text = currentAnswer.getBoundingClientRect();
       const viewport = $("scroll").getBoundingClientRect();
       if (text.height && text.bottom > viewport.top && text.bottom <= viewport.bottom + 1)
@@ -463,9 +490,32 @@ $("copyUsage").onclick = async () => {
   }
 };
 
+function renderTaskReview(task) {
+  const dialog = $("taskReview");
+  if (!task) {
+    if (dialog.open) dialog.close();
+    $("taskPreview").textContent = "";
+    return;
+  }
+  if (task.id !== state.taskReview?.id) {
+    $("taskPreview").textContent = task.text;
+    $("taskPreview").scrollTop = 0;
+    const id = task.id;
+    for (const button of dialog.querySelectorAll("[data-decision]")) {
+      button.onclick = () => perform("taskDecision", { id, choice: button.dataset.decision });
+    }
+    if (!dialog.open) dialog.showModal();
+    dialog.querySelector("[autofocus]").focus();
+  }
+}
+
 function renderState(packet) {
   const prior = state;
+  renderTaskReview(packet.taskReview);
   state = packet;
+  $("reconciliation").hidden = !packet.reconciliation;
+  $("reconciliation").textContent = packet.reconciliation || "";
+  $("taskReview").querySelector('[data-decision="yes"]').disabled = !!packet.display;
   if (packet.wakePhrase && packet.wakePhrase !== prior.wakePhrase) {
     const phrase = packet.wakePhrase;
     $("wakeCurrent").textContent = (host?.practice ? "This practice session only · " : "Current · ") + phrase;
@@ -480,6 +530,8 @@ function renderState(packet) {
   $("orb").setAttribute("aria-label", listening ? "Stop listening" : "Start listening");
   $("orb").style.setProperty("--halo", Math.min(20, packet.level / 4) + "px");
   $("quickVoice").classList.toggle("active", listening);
+  $("quickVoice").title = listening ? "Stop microphone" : "Start listening";
+  $("quickVoice").setAttribute("aria-label", $("quickVoice").title);
   $("micStatus").textContent = packet.mic;
   $("speak").checked = packet.read;
   $("review").checked = packet.review;
@@ -554,8 +606,15 @@ window.room.onEvent((packet) => {
     case "ready":
       connected(packet);
       break;
-    case "returned":
-      if (page === "lessons") library();
+    case "retireNative":
+      for (const excerpt of all(".nativeReply")) {
+        const content = excerpt.parentElement;
+        excerpt.remove();
+        if (!content.textContent) {
+          content.parentElement.remove();
+          if (currentAnswer === content) currentAnswer = null;
+        }
+      }
       break;
     case "state":
       renderState(packet);
@@ -576,6 +635,14 @@ window.room.onEvent((packet) => {
     case "preview":
       showLesson(packet);
       break;
+    case "dictated": {
+      const field = $("question");
+      field.value = [field.value.trim(), packet.text].filter(Boolean).join(" ");
+      visit("home");
+      field.focus();
+      fit();
+      break;
+    }
     case "submitted":
       if (pending && pending.id === packet.id) {
         if (pending.text === $("question").value && pending.mode === mode) {
@@ -598,18 +665,18 @@ window.room.onEvent((packet) => {
       $("connection").textContent = "Disconnected";
       $("micStatus").textContent = "Disconnected";
       for (const control of all("button,textarea,select,input")) control.disabled = true;
-      notice("Luna disconnected. Reopen Start Assistant or use Start Classic.", true);
+      notice("Athena disconnected. Check the launcher for errors, then reopen Start Assistant.", true);
       break;
   }
 });
 
 for (const el of all("[data-page]")) el.onclick = () => visit(el.dataset.page);
 for (const el of all("[data-mode]")) el.onclick = () => selectMode(el.dataset.mode);
-for (const el of all("[data-classic]"))
-  el.onclick = () => {
-    menu(false);
-    perform("classic", { tool: el.dataset.classic });
-  };
+$("dictate").onclick = () => {
+  menu(false);
+  perform("dictate", { text: $("question").value });
+};
+$("usageNative").onclick = () => perform("usage");
 for (const el of all("[data-kind]"))
   el.onclick = () => {
     category = el.dataset.kind;

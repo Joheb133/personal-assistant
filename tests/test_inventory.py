@@ -961,23 +961,18 @@ def test_study_choices_follow_invitation_and_local_controls_survive_signout(
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="optional Windows desktop")
-def test_desktop_live_checks_and_buttons_need_no_provider(
-    library, desktop, monkeypatch
-):
-    import tkinter as tk
+def test_desktop_live_checks_and_buttons_need_no_provider(library, monkeypatch):
 
     from brain.live import Client
 
     account = Mock()
     account.selected_models.return_value = ("main", "quick")
     chat = PlanChat(account, "fixture", "main", quick="quick")
-    root = tk.Toplevel(desktop)
-    root.withdraw()
     monkeypatch.setattr(windows, "media_available", lambda: False)
     monkeypatch.setattr(windows, "foreground", Mock(side_effect=AssertionError))
     enumerate_windows = Mock(side_effect=AssertionError("unexpected window access"))
     monkeypatch.setattr("brain.live.windows", enumerate_windows)
-    ui = Client(root, library, chat, [])
+    ui = Client(library, chat, [])
     monkeypatch.setattr(ui.listener, "start", Mock())
     monkeypatch.setattr(ui.speaker, "warm", Mock())
     monkeypatch.setattr(ui.speaker, "wake_cue", Mock())
@@ -987,7 +982,7 @@ def test_desktop_live_checks_and_buttons_need_no_provider(
         deadline = time.monotonic() + 4
         while ui.status.get() != "Ready":
             assert time.monotonic() < deadline, ui.status.get()
-            root.update()
+            ui.tick()
             time.sleep(0.005)
         return ui.reply
 
@@ -1026,7 +1021,7 @@ def test_desktop_live_checks_and_buttons_need_no_provider(
         assert not ui.speak.get()
         assert "local speech output" in say("Read your answers aloud")
         ui.actions.available["capture_memory"] = lambda: False
-        ui.editor.insert("1.0", "Private draft")
+        ui.editor.set("Private draft")
         ui.send("Save")
         denied = wait()
         assert denied == say("Save a note: Private draft")
