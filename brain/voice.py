@@ -245,6 +245,26 @@ def _opening_clause(text):
     return n
 
 
+def _ends_in_label(prefix):
+    """Distinguish a lesson label from a phrase introducing someone's name."""
+    label = re.search(
+        r"(?i)\b(option|choice|column|row|point|part|step|variable|side)[ \t]+[a-z]\.$",
+        prefix,
+    )
+    if not label:
+        return False
+    # "Mark point A." and "Call the missing side X." end a sentence.
+    # "At this point" and "On the other side" can introduce spaced initials.
+    before = prefix[: label.start()].lower().split()
+    if not before:
+        return True
+    if label[1].lower() == "point":
+        return before[-1] not in {"this", "that", "which", "one", "some", "no", "any"}
+    if label[1].lower() == "side":
+        return before[-1] not in {"this", "that", "other", "either", "each"}
+    return True
+
+
 def _sentence_end(text, start, final):
     stops = re.compile(r"[.!?](?:[\"’”)]*)(?=\s|$)|\n")
     for match in stops.finditer(text, start, 171):
@@ -263,13 +283,8 @@ def _sentence_end(text, start, final):
             label = prefix[bracket:]
             if label.count(")") <= label.count("("):
                 continue
-        # Only strong label cues override a run of initials. Words like
-        # "point" also end ordinary phrases ("At this point J. J. Thomson…").
         if re.search(r"\b[A-Z]\.$", prefix):
-            if (final or end < len(text)) and re.search(
-                r"(?i)\b(?:option|choice|column|row|variable|side)[ \t]+[a-z]\.$",
-                prefix,
-            ):
+            if (final or end < len(text)) and _ends_in_label(prefix):
                 return end
             # Wait for the space in "J. J. Thomson" to distinguish a second
             # initial from the start of a dotted abbreviation like "U.S.".

@@ -177,6 +177,9 @@ def test_qualification_cannot_be_repeated_as_an_unqualified_answer(
         ("The answer is option B.", "J. J. Thomson discovered the electron."),
         ("Call the missing side X.", "U.S. measurements use a different scale."),
         ("Call the missing side X.", "J. J. Thomson discovered the electron."),
+        ("Begin with part A.", "J. J. Thomson discovered the electron."),
+        ("Begin with step A.", "J. J. Thomson discovered the electron."),
+        ("Mark point A.", "J. J. Thomson discovered the electron."),
         ("Put the value in column A.", "J. R. R. Tolkien comes next."),
     ],
 )
@@ -218,6 +221,10 @@ def test_math_endings_preserve_paragraph_pause_and_sentence_replay(
         (
             "At this point J. J. Thomson proposed his model.",
             "At this point J. J. Thomson proposed his model.",
+        ),
+        (
+            "On the other side J. J. Thomson argued for particles.",
+            "On the other side J. J. Thomson argued for particles.",
         ),
         (
             "Read [How does f(x) work?](https://example.invalid/SYNTHETICEND) for details.",
