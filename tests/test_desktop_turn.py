@@ -280,6 +280,156 @@ def legacy_preview(ui):
     return ui.actions.pending
 
 
+def deletion_preview(ui):
+    note = ui.service.capture_memory("Disposable paper boat")
+    ui.actions.focus = note
+    ui.send(spoken="Forget that note.")
+    wait(ui, lambda: ui.pending_display)
+    ui.dispatch("shown", {"id": ui.pending_display, "kind": "answer"})
+    assert ui.actions.pending and ui.displayed_review[2]
+    return note["ref"]
+
+
+@pytest.mark.parametrize(
+    "timing",
+    ["blurred", "refocused", "queued", "unseen", "buffered", "backlog", "held"],
+)
+def test_late_yes_cannot_delete_a_note_after_blur(stored_ui, timing):
+    ui = stored_ui
+    ref = deletion_preview(ui)
+    ui.mode.current(2)
+    tag = ui.listener.stop = Event()
+    if timing not in ("unseen", "buffered"):
+        ui.listener.emit(tag, "onset", "")
+        if timing == "held":
+            ui.listener.emit(tag, "holding", "")
+        if timing != "queued":
+            ui.tick()
+    if timing == "backlog":
+        for _ in range(13):
+            ui.inbox.put(("review", {"on": False}))
+        ui.inbox.put(("toolsBlur", {}))
+        ui.receive()
+    else:
+        ui.dispatch("toolsBlur", {})
+    if timing == "unseen":
+        ui.listener.emit(tag, "onset", "")
+    if timing not in ("blurred", "backlog"):
+        ui.dispatch("shown", {"id": ui.pending_display, "kind": "answer"})
+    if timing == "buffered":
+        ui.listener.onset_at = ui.displayed_review[2]
+        ui.listener.emit(tag, "onset", "")
+    if timing == "held":
+        ui.listener.emit(tag, "resumed", "")
+    ui.listener.emit(tag, "voice", "Yes.")
+    ui.tick()
+    wait(ui, lambda: ui.running_turn is None)
+    assert ui.service.read_memory(ref)
+    assert "review changed" in ui.status.get() and not ui.chat.sent
+
+
+@pytest.mark.parametrize("typed", [False, True])
+def test_fresh_reply_after_refocus_can_delete_only_the_reviewed_note(stored_ui, typed):
+    ui = stored_ui
+    ref = deletion_preview(ui)
+    old = ui.review_version
+    ui.dispatch("answerHidden" if typed else "toolsBlur", {"id": old})
+    ui.push_state()
+    assert ui.previous_state["reviewId"] is None and ui.pending_display > old
+    yes = {"mode": "Discuss", "text": "Yes"}
+    ui.editor.set("Yes")
+    ui.submit_text()
+    assert ui.actions.pending and "fresh reply" in ui.status.get()
+    with pytest.raises(ValueError):
+        ui.dispatch("send", {**yes, "reviewId": ui.pending_display})
+    ui.dispatch("shown", {"id": ui.pending_display, "kind": "answer"})
+    ui.dispatch("answerHidden", {"id": old})
+    ui.push_state()
+    version = ui.previous_state["reviewId"]
+    assert version > old
+    for stale in (old, None, True):
+        with pytest.raises(ValueError):
+            ui.dispatch("send", {**yes, "reviewId": stale})
+    assert ui.service.read_memory(ref)
+    if typed:
+        ui.dispatch("send", {**yes, "reviewId": version})
+    else:
+        ui.mode.current(2)
+        tag = ui.listener.stop = Event()
+        ui.listener.emit(tag, "onset", "")
+        ui.listener.emit(tag, "voice", "Yes.")
+        ui.tick()
+    wait(ui, lambda: ui.running_turn is None)
+    with pytest.raises(KeyError):
+        ui.service.read_memory(ref)
+    assert not ui.current_review() and not ui.chat.sent
+
+
+@pytest.mark.parametrize("route", ["reviewed", "dictated", "continued"])
+def test_speech_edit_cannot_recover_approval_after_refocus(
+    stored_ui, monkeypatch, route
+):
+    ui = stored_ui
+    ref = deletion_preview(ui)
+    ui.mode.current(0 if route == "dictated" else 2)
+    ui.review.set(True)
+    tag = ui.listener.stop = Event()
+    ui.listener.emit(tag, "onset", "")
+    ui.listener.emit(tag, "voice", "Yesterday")
+    ui.tick()
+    ui.dispatch("toolsBlur", {})
+    ui.acknowledge(ui.pending_display)
+    if route == "dictated":
+        ui.dispatch(
+            "send", {"mode": "Discuss", "text": "Yes", "reviewId": ui.review_version}
+        )
+    else:
+        if route == "continued":
+            monkeypatch.setattr(ui.listener, "start", lambda mode: None)
+            ui.append_heard()
+            tag = ui.listener.stop = Event()
+            ui.listener.emit(tag, "onset", "")
+            ui.listener.emit(tag, "voice", "please")
+            ui.tick()
+            assert ui.heard.get() == "Yesterday please"
+        ui.dispatch("draft", {"choice": "send", "id": ui.draft_version, "text": "Yes"})
+    assert "review changed" in ui.status.get() and not ui.chat.sent
+    assert ui.service.read_memory(ref)
+
+
+@pytest.mark.parametrize(
+    "words",
+    ["Second", "Explain the keel.", "Stop listening.", "Privacy pause.", "Cancel."],
+)
+def test_focus_loss_keeps_player_choice_local_and_allows_other_speech(
+    ui, words, monkeypatch
+):
+    monkeypatch.setattr("brain.windows.media_result", unavailable)
+    ui.actions.players = PlayerChoice(time.monotonic() + 30, "pause", ("Second",))
+    ui.display_review()
+    ui.acknowledge(ui.pending_display)
+    ui.mode.current(2)
+    tag = ui.listener.stop = Event()
+    session = ui.session.id
+    ui.listener.emit(tag, "onset", "")
+    ui.tick()
+    ui.dispatch("toolsBlur", {})
+    ui.acknowledge(ui.pending_display)
+    ui.listener.emit(tag, "voice", words)
+    ui.tick()
+    wait(ui, lambda: ui.running_turn is None)
+    assert not ui.current_review()
+    if words == "Explain the keel.":
+        assert len(ui.chat.sent) == 1 and ui.chat.sent[0][0] == words
+    else:
+        assert not ui.chat.sent
+        if words == "Second":
+            assert "review changed" in ui.status.get()
+        if words in ("Stop listening.", "Privacy pause."):
+            assert tag.is_set() and ui.mode.current() == 0
+        assert (session != ui.session.id) == (words == "Privacy pause.")
+
+
 def native_preview(ui):
     fixture = Fixture(batch(SAVE), permissions=(allow(SAVE),))
     ui.send(spoken=PROMPT, native=fixture.prepare)
@@ -474,15 +624,17 @@ def test_native_selection_cannot_reuse_or_forward_an_ordinary_decision(ui, words
 
 @pytest.mark.parametrize("draft", [False, True])
 def test_legacy_voice_decision_cannot_cross_to_a_native_preview(ui, draft):
-    pending = legacy_preview(ui)
+    legacy_preview(ui)
+    ui.acknowledge(ui.pending_display)
+    receipt = ui.displayed_review[0]
     ui.review.set(draft)
     ui.mode.current(2)
     tag = ui.listener.stop = Event()
     ui.voice_event(tag, "onset", "")
-    assert ui.recording_review is pending
+    assert ui.recording_review is receipt
     if draft:
         ui.voice_event(tag, "voice", "Yes, please.")
-        assert ui.heard_review is pending
+        assert ui.heard_review is receipt
     fixture = native_preview(ui)
     old, review = ui.native, ui.native.review
     if draft:
@@ -498,20 +650,22 @@ def test_legacy_voice_decision_cannot_cross_to_a_native_preview(ui, draft):
 
 def test_interrupted_native_decision_cannot_approve_a_later_legacy_prompt(ui):
     fixture = native_preview(ui)
-    old, dialog = ui.native, ui.native_dialog
+    old, receipt = ui.native, ui.displayed_review[0]
     ui.mode.current(2)
     tag = ui.listener.stop = Event()
     ui.voice_event(tag, "onset", "")
     assert old.turn.stopped.is_set() and not ui.native_dialog
-    assert ui.recording_review is dialog
+    assert ui.recording_review is receipt
     legacy_preview(ui)
     ui.voice_event(tag, "voice", "Yes, do it.")
     assert not ui.actions.pending and ui.speaker.speed == 1
     assert not fixture.invoked and not ui.chat.sent
     # A fresh reply to the same visible ordinary preview can still approve it.
-    pending = legacy_preview(ui)
+    legacy_preview(ui)
+    ui.acknowledge(ui.pending_display)
+    receipt = ui.displayed_review[0]
     ui.voice_event(tag, "onset", "")
-    assert ui.recording_review is pending
+    assert ui.recording_review is receipt
     ui.voice_event(tag, "voice", "Yes, do it.")
     wait(ui, lambda: ui.status.get() == "Ready")
     assert ui.speaker.speed == 0.9 and not fixture.invoked and not ui.chat.sent
@@ -526,13 +680,13 @@ def test_native_onset_keeps_the_replacement_utterance_and_consumes_decisions(
     ui, queued, words
 ):
     fixture = native_preview(ui)
-    old, dialog, epoch = ui.native, ui.native_dialog, ui.voice_epoch
+    old, receipt, epoch = ui.native, ui.displayed_review[0], ui.voice_epoch
     ui.mode.current(2)
     tag = ui.listener.stop = Event()
     ui.listener.emit(tag, "onset", "")
     if not queued:
         ui.tick()
-        assert old.turn.stopped.is_set() and ui.recording_review is dialog
+        assert old.turn.stopped.is_set() and ui.recording_review is receipt
         assert ui.voice_epoch is ui.recording_epoch is epoch
     ui.listener.emit(tag, "decoding", "")
     ui.listener.emit(tag, "voice", words)
@@ -614,7 +768,7 @@ def test_player_draft_stays_local_after_native_replacement(
     ui.tick()
     assert (ui.heard.get() if route == "reviewed" else ui.dictated) == "Second."
     captured = ui.heard_review if route == "reviewed" else ui.dictated_review
-    assert (captured is ui.actions.players) == (not early)
+    assert (captured is ui.displayed_review[0]) == (not early)
     fixture = native_preview(ui)
     old = ui.native
 
@@ -900,7 +1054,7 @@ def discuss_correction(ui, words):
     ui.tick()
     assert not ui.native and not ui.native_dialog and dialog.ready.is_set()
     # The revoked prompt cannot authorise corrections to the replacement speech.
-    assert ui.heard_review is not ui.current_review()
+    assert ui.heard_review is not ui.displayed_review[0]
     assert ui.heard.get() == "Please paws all."
     ui.dispatch("draft", {"id": ui.draft_version, "text": words, "choice": "send"})
     assert not ui.heard.get() and not ui.heard_origin
@@ -1196,6 +1350,14 @@ def test_stale_or_unseen_task_decision_cannot_approve(ui):
     assert ui.pending_display == version
     ui.dispatch("shown", {"id": version, "kind": "native"})
     assert ui.pending_display is None
+    ui.dispatch("toolsBlur", {})
+    replacement = ui.pending_display
+    assert replacement > version
+    with pytest.raises(ValueError):
+        ui.dispatch("taskDecision", {"id": replacement, "choice": "yes"})
+    ui.dispatch("shown", {"id": replacement, "kind": "native"})
+    with pytest.raises(ValueError):
+        ui.dispatch("taskDecision", {"id": version, "choice": "yes"})
     ui.cancel_request()
     with pytest.raises(ValueError):
         ui.dispatch("taskDecision", {"id": version, "choice": "yes"})

@@ -76,8 +76,8 @@ class _SpeechOrigin:
 
 
 @dataclass(frozen=True, eq=False)
-class _Unconfirmed:
-    """Keep local reply vocabulary without the identity of an active prompt."""
+class _ReviewToken:
+    """Unique per display. Retain only player vocabulary for stale local replies."""
 
     players: frozenset[PlayerChoice]
 
@@ -86,7 +86,7 @@ def _player_choices(*prompts):
     for prompt in prompts:
         if isinstance(prompt, PlayerChoice):
             yield prompt
-        elif isinstance(prompt, _Unconfirmed):
+        elif isinstance(prompt, _ReviewToken):
             yield from prompt.players
 
 
@@ -95,7 +95,7 @@ def _shared_review(first, second):
     # second dictation can confer authority on words from a different prompt.
     if first is second:
         return first
-    return _Unconfirmed(frozenset(_player_choices(first, second)))
+    return _ReviewToken(frozenset(_player_choices(first, second)))
 
 
 def _desktop_decision(text, *prompts):
@@ -546,9 +546,10 @@ class Client:
         if len(text) > QUESTION_CHARS:
             self.status.set("Shorten the draft before continuing.")
             return
+        review = self.heard_review
         self.discard_heard()
         self.listen()
-        self.append_draft = (text, origin)
+        self.append_draft = (text, origin, review)
         self.status.set("Continue speaking · review before sending")
 
     def discard_review(self):
@@ -572,7 +573,7 @@ class Client:
         self.clear_displayed_review()
         if review is None:
             return
-        token = review if isinstance(review, PlayerChoice) else object()
+        token = _ReviewToken(frozenset(_player_choices(review)))
         self.review_version += 1
         self.displayed_review = (token, review, None)
         self.pending_display = self.review_version
@@ -589,6 +590,11 @@ class Client:
             self.displayed_review = (token, review, time.monotonic())
             self.pending_display = None
 
+    def acknowledged_version(self):
+        _, shown, when = self.displayed_review
+        if shown is not None and shown is self.current_review() and when is not None:
+            return self.review_version
+
     def clear_displayed_review(self):
         self.pending_display = None
         _, prompt, _ = self.displayed_review
@@ -599,13 +605,39 @@ class Client:
             self.retired_players[prompt.options] = (time.monotonic(), prompt)
         self.displayed_review = (None, None, 0)
 
-    def stale_decision(self, text, review):
+    def speech_review(self, captured=None):
+        """Return the exact receipt or an unmatchable token for an unseen prompt."""
+        token, shown, when = self.displayed_review
         current = self.current_review()
+        if (
+            shown is current
+            and when is not None
+            and (captured is None or captured > when)
+        ):
+            return token
+        return _ReviewToken(frozenset(_player_choices(shown, current)))
+
+    def stale_decision(self, text, review):
+        current = self.speech_review()
         if review is current or not _desktop_decision(text, review, current):
             return False
         self.discard_review()
         self.status.set("The review changed. Ask again for a new prompt.")
         return True
+
+    def needs_approval(self, text):
+        current = self.current_review()
+        if current is None or control_phrase(text) in (
+            *MIC_STOPS,
+            *PRIVACY_STOPS,
+            *BACKGROUND_STOPS,
+        ):
+            return False
+        if isinstance(current, PlayerChoice):
+            return current.match(text) is not None
+        return review_reply(text) in ("approve", "skip") or text.casefold().strip(
+            ".!? "
+        ) in (*SCREEN_APPROVALS, *SEARCH_APPROVALS)
 
     def submit_heard(self):
         text = self.heard.get().strip()
@@ -1004,7 +1036,7 @@ class Client:
             if displayed_at is None or (
                 captured is not None and captured <= displayed_at
             ):
-                origin = _Unconfirmed(frozenset(_player_choices(origin)))
+                origin = _ReviewToken(frozenset(_player_choices(origin)))
         self.voice_events.put((tag, key, text, epoch, origin, captured))
 
     def voice_event(self, tag, key, text, epoch=None, origin=None, captured=None):
@@ -1055,8 +1087,9 @@ class Client:
                 }[text]
             )
         elif key == "onset":
-            current = self.current_review()
-            token, shown, _ = self.displayed_review
+            current = self.speech_review(captured)
+            if epoch is None:
+                origin = current
             if captured is not None and self.retired_players:
                 # Audio arrives in order. A newer recording cannot be the
                 # answer to an already closed player prompt.
@@ -1067,15 +1100,9 @@ class Client:
                 }
                 if self.retired_players:
                     prompts = (p for _, p in self.retired_players.values())
-                    origin = _Unconfirmed(frozenset(_player_choices(origin, *prompts)))
-            # Direct UI events have no queue delay. For listener events even
-            # an absent prompt at onset is binding, never infer it later.
-            if epoch is None or (origin is token and shown is current):
-                self.recording_review = current
-            else:
-                self.recording_review = _Unconfirmed(
-                    frozenset(_player_choices(origin, current))
-                )
+                    origin = _ReviewToken(frozenset(_player_choices(origin, *prompts)))
+            # A queued absence is binding too. Never infer consent at delivery.
+            self.recording_review = _shared_review(origin, current)
             started = captured if captured is not None else time.monotonic()
             self.recording_origin = (
                 self.append_draft[1]
@@ -1125,7 +1152,7 @@ class Client:
         elif key in ("voice", "parked"):
             interrupted = self.native_onset is tag
             self.native_onset = None
-            review = _shared_review(self.recording_review, self.current_review())
+            review = _shared_review(self.recording_review, self.speech_review())
             self.recording_review = None
             origin, self.recording_origin = self.recording_origin, None
             append, self.append_draft = self.append_draft, None
@@ -1143,6 +1170,7 @@ class Client:
                 return
             if append:
                 text = (append[0] + " " + text).strip()
+                review = _shared_review(append[2], review)
             if len(text) > RECOVERY_CHARS:
                 self.stop_and_cancel()
                 self.status.set("Speech too long to recover. Nothing sent.")
@@ -1152,7 +1180,7 @@ class Client:
                 self.review_voice(
                     text,
                     origin,
-                    _Unconfirmed(frozenset(_player_choices(review))),
+                    _ReviewToken(frozenset(_player_choices(review))),
                     f"Shorten to {QUESTION_CHARS:,} characters. Nothing sent."
                     if len(text) > QUESTION_CHARS
                     else "Draft paused · mic off. Continue speaking, edit, discuss or discard.",
@@ -1284,6 +1312,16 @@ class Client:
             return
         key = control_phrase(text)
         if action == "Discuss" and self.immediate_control(key):
+            return
+        if (
+            action == "Discuss"
+            and native is None
+            and not self.native
+            and (self.actions.pending or self.actions.players)
+            and self.needs_approval(text)
+            and self.acknowledged_version() is None
+        ):
+            self.status.set("Check the current preview and enter a fresh reply.")
             return
         if not spoken and self.dictated and self.dictated_origin:
             if not self.valid_speech(self.dictated_origin):
@@ -1778,7 +1816,7 @@ class Client:
                     _, text, origin = self.voice_submission
                     if self.valid_speech(origin):
                         self.review_voice(
-                            text, origin, _Unconfirmed(frozenset()), str(part)
+                            text, origin, _ReviewToken(frozenset()), str(part)
                         )
                 self.voice_submission = None
             elif turn is None:

@@ -26,6 +26,7 @@ const commands = new Set([
   "taskDecision",
   "models",
   "shown",
+  "answerHidden",
   "briefing",
   "dismissSide",
   "feedback",

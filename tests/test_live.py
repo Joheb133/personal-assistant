@@ -495,6 +495,7 @@ def test_conversation_controls_without_buttons(tmp_path, monkeypatch):
             assert time.monotonic() < deadline, client.status.get()
             client.tick()
             time.sleep(0.005)
+        client.acknowledge(client.pending_display)
         return client.reply
 
     try:

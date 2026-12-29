@@ -189,6 +189,22 @@ async function smoke() {
       await simulate({ event: "retireNative" });
       await get(".nativeReply").waitFor({ state: "detached" });
       const base = { event: "state", status: "Ready", mode: "off", mic: "Microphone off", level: 0 };
+      // Simulate an existing receipt with the compact session panel covering
+      // the answer. Observe renderer IPC without giving the window focus.
+      await simulate({ event: "answer", text: "Disposable preview" });
+      await click("#tools");
+      await wait("#session");
+      await app.evaluate(({ ipcMain }) => {
+        globalThis.reviewEvents = [];
+        ipcMain.on("room:action", (_, { action, data }) => {
+          if (action === "shown" || action === "answerHidden") globalThis.reviewEvents.push([action, data.id]);
+        });
+      });
+      await simulate({ ...base, displayKind: "answer", reviewId: 99 });
+      await simulate({ ...base, displayKind: "answer", display: 100 });
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.deepEqual(await app.evaluate(() => globalThis.reviewEvents), [["answerHidden", 99]]);
+      await click("#tools");
       await simulate({
         ...base,
         display: 101,

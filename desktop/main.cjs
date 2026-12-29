@@ -174,8 +174,12 @@ app
     });
     window.removeMenu();
     if (!modelsOnly) {
-      window.on("blur", () => command({ action: "toolsBlur", data: {} }));
-      const stopCapture = () => command({ action: "tools", data: { op: "close" } });
+      const revoke = () => command({ action: "toolsBlur", data: {} });
+      window.on("blur", revoke);
+      const stopCapture = () => {
+        revoke();
+        command({ action: "tools", data: { op: "close" } });
+      };
       window.on("minimize", stopCapture);
       window.on("hide", stopCapture);
     }
@@ -203,11 +207,16 @@ app
       if (modelsOnly && packet.action !== "models") return;
       const guardedTool =
         packet.action === "tools" && !["open", "close", "cancel", "stop", "dismiss"].includes(packet.data?.op);
-      if (
-        (packet.action === "shown" || packet.action === "taskDecision" || guardedTool) &&
-        (!window.isVisible() || window.isMinimized() || !window.isFocused())
-      )
-        return;
+      if (!modelsOnly && (!window.isVisible() || window.isMinimized() || !window.isFocused())) {
+        if (packet.action === "shown" || packet.action === "taskDecision" || guardedTool) return;
+        // Keep local stops and ordinary text available. Revoke before any
+        // possible approval even if the native blur notification is late.
+        if (
+          (packet.action === "send" && packet.data?.reviewId != null) ||
+          (packet.action === "draft" && packet.data?.choice === "send")
+        )
+          command({ action: "toolsBlur", data: {} });
+      }
       command(packet);
     });
     if (!hiddenSmoke) window.once("ready-to-show", () => window.show());

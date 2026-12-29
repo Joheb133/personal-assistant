@@ -696,7 +696,7 @@ def test_task_buttons_reject_dictated_choices_after_the_prompt_is_gone(
     ui.mode.current(0)
     ui.voice_event(tag, "onset", "")
     ui.voice_event(tag, "voice", "Second.")
-    assert ui.dictated == "Second." and ui.dictated_review is ui.actions.players
+    assert ui.dictated == "Second." and ui.dictated_review is ui.displayed_review[0]
     if replace:
         ref = _deletion(app)
     else:

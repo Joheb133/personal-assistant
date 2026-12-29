@@ -423,6 +423,7 @@ def test_existing_review_never_keeps_excerpts_or_leaves_duplicate_offer(
     submit(client)
     wait(client)
     assert client.lesson_exchange.reminder() and client.actions.pending
+    client.acknowledge(client.pending_display)
     client.send(spoken=decision)
     wait(client)
     assert not client.lesson_exchange.reminder()
@@ -616,6 +617,7 @@ def test_no_stale_echo_or_playback_after_note_withdrawal(ui, lib, how):
         send_local(client, "Find my notes about windmills")
         send_local(client, "Forget that note")
         assert client.actions.pending
+        client.acknowledge(client.pending_display)
         send_local(client, "yes")
         assert not client.session.history and not client.actions.focus
     elif how == "other":

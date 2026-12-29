@@ -339,6 +339,7 @@ def test_panel_selects_a_submitted_exchange_and_opens_once_in_a_fresh_client(
         client.submit_text()
         wait()
         assert FEEDBACK in client.reply and "tomorrow" in client.reply
+        client.acknowledge(client.pending_display)
         client.send(spoken="yes")
         wait()
         ref = client.actions.focus["ref"]

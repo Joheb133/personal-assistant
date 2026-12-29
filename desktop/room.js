@@ -17,6 +17,7 @@ let page = "home",
   ready = false;
 let timer,
   pending,
+  typedReview,
   sequence = 0,
   lastDraft,
   usage,
@@ -85,6 +86,7 @@ function reset() {
   $("kind").value = "note";
   category = "task";
   pending = null;
+  typedReview = null;
   lastDraft = null;
   notice("");
   selectMode("Discuss");
@@ -141,7 +143,7 @@ function fit() {
 }
 function submit() {
   if ($("send").disabled || state.draft) return;
-  pending = { id: ++sequence, text: $("question").value, mode, kind: $("kind").value };
+  pending = { id: ++sequence, text: $("question").value, mode, kind: $("kind").value, reviewId: typedReview };
   perform("send", pending);
   updateComposer();
 }
@@ -260,8 +262,36 @@ function message({ event, text, clear, native }) {
 }
 
 // A spoken approval is valid only after the learner could see the proposal.
-let checking = false;
+let checking = false,
+  shownAnswer,
+  hiddenAnswer;
+function answerVisible() {
+  if (
+    !currentAnswer ||
+    page !== "home" ||
+    document.hidden ||
+    !document.hasFocus() ||
+    document.querySelector("dialog[open]") ||
+    document.body.classList.contains("panel")
+  )
+    return false;
+  const text = currentAnswer.getBoundingClientRect();
+  const viewport = $("scroll").getBoundingClientRect();
+  return text.height && text.bottom > viewport.top && text.bottom <= viewport.bottom + 1;
+}
 function acknowledgeVisible() {
+  // The host may still be processing "shown" when a panel covers the answer.
+  const answerId = state.reviewId || state.display;
+  if (
+    state.displayKind === "answer" &&
+    answerId &&
+    hiddenAnswer !== answerId &&
+    (state.reviewId || shownAnswer === answerId) &&
+    !answerVisible()
+  ) {
+    hiddenAnswer = answerId;
+    perform("answerHidden", { id: answerId });
+  }
   if (!state.display) return;
   if (state.displayKind === "native") {
     const id = state.display;
@@ -287,26 +317,19 @@ function acknowledgeVisible() {
   requestAnimationFrame(() =>
     requestAnimationFrame(() => {
       checking = false;
-      if (
-        !currentAnswer ||
-        !state.display ||
-        page !== "home" ||
-        document.hidden ||
-        !document.hasFocus() ||
-        document.querySelector("dialog[open]") ||
-        document.body.classList.contains("panel")
-      )
-        return;
       if (id !== state.display || state.displayKind !== "answer") return acknowledgeVisible();
-      const text = currentAnswer.getBoundingClientRect();
-      const viewport = $("scroll").getBoundingClientRect();
-      if (text.height && text.bottom > viewport.top && text.bottom <= viewport.bottom + 1)
-        perform("shown", { id, kind: "answer" });
+      if (!answerVisible() || hiddenAnswer === id) return;
+      shownAnswer = id;
+      perform("shown", { id, kind: "answer" });
     }),
   );
 }
 window.addEventListener("focus", acknowledgeVisible);
 document.addEventListener("visibilitychange", acknowledgeVisible);
+const surfaces = new MutationObserver(acknowledgeVisible);
+for (const el of [document.body, $("home"), ...all("dialog")])
+  surfaces.observe(el, { attributeFilter: ["class", "open", "hidden"] });
+new ResizeObserver(acknowledgeVisible).observe($("scroll"));
 $("scroll").onscroll = acknowledgeVisible;
 window.onresize = () => {
   fit();
@@ -614,6 +637,7 @@ window.room.onEvent((packet) => {
       break;
     case "dictated": {
       const field = $("question");
+      typedReview = state.reviewId;
       field.value = [field.value.trim(), packet.text].filter(Boolean).join(" ");
       visit("home");
       field.focus();
@@ -719,7 +743,10 @@ $("tools").onclick = () => {
 $("actions").onclick = () => menu($("actionList").hidden);
 $("new").onclick = newSession;
 $("send").onclick = submit;
-$("question").oninput = fit;
+$("question").oninput = () => {
+  typedReview = state.reviewId;
+  fit();
+};
 $("question").onkeydown = (event) => {
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
     event.preventDefault();

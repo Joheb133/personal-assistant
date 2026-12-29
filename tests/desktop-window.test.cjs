@@ -92,10 +92,10 @@ test("regular launches show on ready and require both visibility and focus for s
   assert.deepEqual(commands, ["shown", "taskDecision", "tools"]);
   win.emit("blur");
   win.emit("minimize");
-  assert.deepEqual(commands.slice(3), ["toolsBlur", "tools"]);
+  assert.deepEqual(commands.slice(3), ["toolsBlur", "toolsBlur", "tools"]);
   win.destroyed = true;
   send("pause");
-  assert.equal(commands.length, 5);
+  assert.equal(commands.length, 6);
 });
 
 test("late capture updates stop capture even after the room is destroyed", async () => {
@@ -105,7 +105,18 @@ test("late capture updates stop capture even after the room is destroyed", async
   win.destroyed = true;
   win.isVisible = () => assert.fail("queried a destroyed window");
   host.stdout.write(JSON.stringify({ event: "tools", active: true }) + "\n");
-  assert.deepEqual(commands, ["tools", "tools"]);
+  assert.deepEqual(commands, ["toolsBlur", "tools", "tools"]);
+});
+
+test("unfocused text and draft submissions revoke approval before dispatch", async () => {
+  const { win, send, commands } = await launch();
+  win.emit("ready-to-show");
+  send("send", { text: "Yes", reviewId: 5 });
+  send("draft", { choice: "send", text: "Yes" });
+  send("draft", { choice: "discard" });
+  send("interrupt");
+  send("pause");
+  assert.deepEqual(commands, ["toolsBlur", "send", "toolsBlur", "draft", "draft", "interrupt", "pause"]);
 });
 
 test("the standalone model picker never forwards room commands on blur or minimise", async () => {

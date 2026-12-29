@@ -51,8 +51,7 @@ class RoomTools:
 
     def blurred(self):
         ui = self.ui
-        # Replace the actual review identity too. An utterance already being
-        # transcribed or held as a draft must not survive the loss of focus.
+        # Reissue the display receipt even when the underlying action survives.
         if ui.lookup_window is not None:
             ui.edit_lookup(ui.lookup_window)
         elif ui.context.pending:
@@ -73,9 +72,7 @@ class RoomTools:
             self.panel = uuid4().hex
         frame = ui.frame.current() - 1
         state = {
-            "reviewed": ui.review_version
-            if ui.displayed_review[2] is not None and ui.displayed_review[1] is not None
-            else None,
+            "reviewed": ui.acknowledged_version(),
             "enabled": enabled,
             "panel": self.panel,
             "screen": ui.screen.get(),

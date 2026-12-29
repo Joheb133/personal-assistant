@@ -283,9 +283,26 @@ def test_room_acknowledgement_is_bound_to_surface_and_focus(room, monkeypatch, k
         assert client.pending_display == version
     client.dispatch("shown", {"id": version, "kind": kind})
     assert client.pending_display is None
+    client.mode.current(2)
+    tag = client.listener.stop = Event()
+    client.listener.emit(tag, "onset", "")
+    client.tick()
     client.dispatch("toolsBlur", {})
     client.dispatch("shown", {"id": version, "kind": kind})
     assert client.pending_display > version and client.displayed_review[2] is None
+    client.dispatch("shown", {"id": client.pending_display, "kind": kind})
+    client.task = Mock()
+    client.run = Mock()
+    words = {
+        "answer": "Yes",
+        "lookup": "Approve this search",
+        "context": "Use this once",
+    }
+    client.listener.emit(tag, "voice", words[kind])
+    client.tick()
+    assert "review changed" in client.status.get() and not client.current_review()
+    client.task.assert_not_called()
+    client.run.assert_not_called()
     client.chat._stream.assert_not_called()
 
 

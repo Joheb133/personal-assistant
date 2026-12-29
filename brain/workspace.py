@@ -129,11 +129,7 @@ class Workspace(Client):
 
     def display_kind(self):
         review = self.displayed_review[1]
-        if (
-            not self.pending_display
-            or review is None
-            or review is not self.current_review()
-        ):
+        if review is None or review is not self.current_review():
             return None
         if review is self.native_dialog:
             return "native"
@@ -192,6 +188,7 @@ class Workspace(Client):
             "draftId": self.draft_version,
             "display": self.pending_display,
             "displayKind": self.display_kind(),
+            "reviewId": self.acknowledged_version(),
             "taskReview": task,
             "reconciliation": self.reconciliation,
             "offer": bool(self.offer_id),
@@ -277,6 +274,13 @@ class Workspace(Client):
             raise ValueError("Choose an action and enter some text.")
         if self.heard_origin or self.dictating:
             raise ValueError("Finish or discard the spoken draft first.")
+        version = data.get("reviewId")
+        if (
+            mode == "Discuss"
+            and self.needs_approval(text)
+            and (type(version) is not int or version != self.acknowledged_version())
+        ):
+            raise ValueError("Check the current preview and enter a fresh reply.")
         if mode == "Save":
             kind = data.get("kind")
             if kind not in SAVE_KINDS:
@@ -353,6 +357,13 @@ class Workspace(Client):
             self.room_tools.dispatch(data)
         elif action == "toolsBlur":
             self.room_tools.blurred()
+        elif action == "answerHidden":
+            if (
+                type(data.get("id")) is int
+                and data["id"] == self.review_version
+                and self.display_kind() == "answer"
+            ):
+                self.room_tools.blurred()
         elif action == "notes":
             self.add_memories.set(
                 _flag(data) and not (self.actions.private or self.memory_paused)
@@ -413,9 +424,18 @@ class Workspace(Client):
             if handler:
                 handler()
 
-    def receive(self, timeout=0):
+    def voice_event(self, tag, key, text, *args, **kwargs):
+        # A blur may already be waiting behind the previous IPC batch. Apply
+        # that bounded snapshot before a transcript can consume a receipt.
+        if key in ("voice", "parked"):
+            self.receive(limit=self.inbox.qsize())
+            if self.closed:
+                return
+        super().voice_event(tag, key, text, *args, **kwargs)
+
+    def receive(self, timeout=0, *, limit=12):
         """Bound each batch so sustained input cannot starve expiry or cancellation."""
-        for index in range(12):
+        for index in range(limit):
             try:
                 packet = self.inbox.get(timeout=timeout if index == 0 else 0)
             except Empty:
