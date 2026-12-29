@@ -14,6 +14,7 @@ from .lesson import SUBJECTS
 from .live import Client
 from .model_settings import ModelSettings
 from .room_audio import AUDIO_COMMANDS, audio_command
+from .room_tools import RoomTools
 from .spoken_draft import QUESTION_CHARS, RECOVERY_CHARS
 from .voice import save_wake, wake_name
 
@@ -84,6 +85,7 @@ class Workspace(Client):
         self.previous_state = None
         self.last_usage = -1
         self.model_settings = ModelSettings()
+        self.room_tools = RoomTools(self)
         self.subjects = {}
         super().__init__(*args)
         self.inbox = Queue(maxsize=64)
@@ -113,6 +115,7 @@ class Workspace(Client):
         self.draft_version += 1
 
     def pause(self):
+        self.room_tools.reset()
         self.forget_preview()
         self.previous_state = None
         super().pause()
@@ -123,6 +126,22 @@ class Workspace(Client):
         self.attached = False
         self.previous_state = None
         super().close()
+
+    def display_kind(self):
+        review = self.displayed_review[1]
+        if (
+            not self.pending_display
+            or review is None
+            or review is not self.current_review()
+        ):
+            return None
+        if review is self.native_dialog:
+            return "native"
+        if review is self.lookup_review:
+            return "lookup"
+        if review is self.context.dialog:
+            return "context"
+        return "answer"
 
     def push_state(self):
         if result := self.model_settings.poll():
@@ -170,22 +189,13 @@ class Workspace(Client):
             "draft": draft,
             "draftId": self.draft_version,
             "display": self.pending_display,
-            "displayKind": (
-                None
-                if not self.pending_display
-                else "native"
-                if review
-                else "lookup"
-                if self.lookup_window is not None
-                else "context"
-                if self.context.dialog
-                else "answer"
-            ),
+            "displayKind": self.display_kind(),
             "taskReview": task,
             "reconciliation": self.reconciliation,
             "offer": bool(self.offer_id),
             "weekly": self.weekly_title.get() if self.weekly_id else "",
         }
+        self.room_tools.push(publish)
         if state != self.previous_state:
             publish("state", **state)
             self.previous_state = state
@@ -338,12 +348,17 @@ class Workspace(Client):
             self.toggle_speech()
         elif action == "review":
             self.review.set(_flag(data))
+        elif action == "tools":
+            self.room_tools.dispatch(data)
+        elif action == "toolsBlur":
+            self.room_tools.blurred()
         elif action == "notes":
             self.add_memories.set(
                 _flag(data) and not (self.actions.private or self.memory_paused)
             )
         elif action == "shown":
-            self.acknowledge(data.get("id"))
+            if (kind := self.display_kind()) and data.get("kind") == kind:
+                self.acknowledge(data.get("id"))
         elif action == "taskDecision":
             self.choose_native(data.get("id"), data.get("choice"))
         elif action == "usage" and self.plan_usage:

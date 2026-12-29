@@ -73,7 +73,7 @@ def test_bad_command_closes_the_channel(invalid):
 @pytest.mark.parametrize("room", ["Blue Moon"], indirect=True)
 def test_room_opens_with_saved_phrase_and_persists_edits(room):
     client, events = room
-    assert events[1][1]["wakePhrase"] == "Blue Moon"
+    assert client.previous_state["wakePhrase"] == "Blue Moon"
     assert client.mode.current() == 0
     client.dispatch("wakePhrase", {"phrase": "Athena"})
     client.push_state()
@@ -102,7 +102,7 @@ def test_room_wake_setting_is_shared_only_outside_practice(room):
 
 def test_room_rejects_bad_commands_and_never_opens_the_microphone_on_load(room):
     client, events = room
-    assert events[0][1]["practice"] and events[1][1]["mode"] == "off"
+    assert events[0][1]["practice"] and client.previous_state["mode"] == "off"
     client.listener.start.assert_not_called()
     for action, data in [
         ("microphone", {"mode": "always"}),
@@ -118,7 +118,7 @@ def test_room_rejects_bad_commands_and_never_opens_the_microphone_on_load(room):
     client.dispatch("pause", {})
     client.push_state()
     assert events[-1][1]["mode"] == "off"
-    assert events[-2][0] == "reset"
+    assert [event for event, _ in events[-3:]] == ["reset", "tools", "state"]
     client.chat._stream.assert_not_called()
 
 
@@ -250,10 +250,50 @@ def test_only_the_current_rendered_prompt_can_enable_a_spoken_answer(room, monke
     assert client.displayed_review == (None, None, 0)
 
 
+@pytest.mark.parametrize("kind", ["answer", "lookup", "context"])
+def test_room_acknowledgement_is_bound_to_surface_and_focus(room, monkeypatch, kind):
+    from brain import research, windows
+    from brain.live_session import Window
+
+    client, events = room
+    if kind == "lookup":
+        monkeypatch.setattr(research, "available", lambda: True)
+        client.review_lookup("Moon")
+    elif kind == "context":
+        client.context.enabled = True
+        window = Window(7, 42, "fixture.exe", "Private title")
+        monkeypatch.setattr(windows, "identify", lambda *_: window)
+        client.session.select(window)
+        client.session.store_frame(
+            client.session.window, client.session.clock(), b"fake"
+        )
+        client.refresh_frames()
+        client.context.snapshot_ready(client.frame_ids[-1], "Which moon?")
+    else:
+        client.actions.pending = object()
+        client.display_review()
+    client.push_state()
+    version = client.pending_display
+    assert version and client.previous_state["displayKind"] == kind
+    if kind != "answer":
+        packet = next(data for event, data in events if event == "toolReview")
+        assert packet["kind"] == kind and packet["id"] == version
+    for other in {"lookup", "answer", "context", "native", None} - {kind}:
+        client.dispatch("shown", {"id": version, "kind": other})
+        assert client.pending_display == version
+    client.dispatch("shown", {"id": version, "kind": kind})
+    assert client.pending_display is None
+    client.dispatch("toolsBlur", {})
+    client.dispatch("shown", {"id": version, "kind": kind})
+    assert client.pending_display > version and client.displayed_review[2] is None
+    client.chat._stream.assert_not_called()
+
+
 def test_room_stays_attached_during_capture_and_reviews_then_clears_on_eof(room):
     from brain.live_session import Window
 
     client, events = room
+    client.context.enabled = True
     client.session.select(Window(7, 42, "fixture.exe", "Private title"))
     client.session.store_frame(
         client.session.window, client.session.clock(), b"private"
@@ -486,7 +526,7 @@ def test_host_process_runs_without_gui_and_exits_on_eof(tmp_path):
     )
     packets = [json.loads(line) for line in result.stdout.splitlines()]
     assert packets[0]["event"] == "ready" and packets[0]["practice"]
-    assert packets[1]["mode"] == "off"
+    assert next(p for p in packets if p["event"] == "state")["mode"] == "off"
     assert any(p["event"] == "reset" for p in packets)
     assert not result.stderr
 

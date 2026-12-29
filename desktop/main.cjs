@@ -19,6 +19,8 @@ const routes = new Map([
   ["history.css", "text/css"],
   ["audio.css", "text/css"],
   ["audio.js", "text/javascript"],
+  ["tools.js", "text/javascript"],
+  ["tools.css", "text/css"],
   ["night.svg", "image/svg+xml"],
   ["mark.svg", "image/svg+xml"],
   ["base.css", "text/css"],
@@ -61,7 +63,13 @@ let window,
   closing = false,
   started = false;
 function publish(packet) {
-  if (!closing && window && !window.isDestroyed()) window.webContents.send("room:event", packet);
+  if (closing) return;
+  const destroyed = !window || window.isDestroyed();
+  if (packet.event === "tools" && packet.active && (destroyed || !window.isVisible() || window.isMinimized())) {
+    command({ action: "tools", data: { op: "close" } });
+    return;
+  }
+  if (!destroyed) window.webContents.send("room:event", packet);
 }
 function command(packet) {
   if (host?.stdin.writable) host.stdin.write(JSON.stringify(packet) + "\n");
@@ -147,6 +155,12 @@ app
       },
     });
     window.removeMenu();
+    if (!modelsOnly) {
+      window.on("blur", () => command({ action: "toolsBlur", data: {} }));
+      const stopCapture = () => command({ action: "tools", data: { op: "close" } });
+      window.on("minimize", stopCapture);
+      window.on("hide", stopCapture);
+    }
     const contents = window.webContents;
     contents.setWindowOpenHandler(() => ({ action: "deny" }));
     contents.on("will-navigate", (event) => event.preventDefault());
@@ -155,6 +169,7 @@ app
     ipcMain.on("room:action", (event, packet) => {
       if (
         closing ||
+        window.isDestroyed() ||
         event.sender !== contents ||
         !event.senderFrame ||
         event.senderFrame !== contents.mainFrame ||
@@ -168,8 +183,10 @@ app
       }
       if (packet.action === "ready") return startHost();
       if (modelsOnly && packet.action !== "models") return;
+      const guardedTool =
+        packet.action === "tools" && !["open", "close", "cancel", "stop", "dismiss"].includes(packet.data?.op);
       if (
-        (packet.action === "shown" || packet.action === "taskDecision") &&
+        (packet.action === "shown" || packet.action === "taskDecision" || guardedTool) &&
         (!window.isVisible() || window.isMinimized() || !window.isFocused())
       )
         return;

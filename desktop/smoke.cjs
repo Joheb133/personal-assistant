@@ -69,6 +69,7 @@ async function smoke() {
       );
       await capture("start");
       await audioSmoke(page, temp, capture);
+      await require("./tools-smoke.cjs")(page, simulate);
       await click("#collapse");
       await get("#rail").waitFor({ state: "hidden" });
       await click("#collapse");

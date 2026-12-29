@@ -46,6 +46,7 @@ function menu(show) {
   $("actions").setAttribute("aria-expanded", String(show));
 }
 function visit(name) {
+  if (name !== "home") closeTools();
   menu(false);
   document.body.classList.remove("panel");
   if (page === "lessons" && name !== page) forgetLessons();
@@ -268,13 +269,14 @@ function acknowledgeVisible() {
       requestAnimationFrame(() => {
         if (
           id === state.display &&
+          state.displayKind === "native" &&
           id === state.taskReview?.id &&
           $("taskReview").matches(":modal") &&
           $("taskReview").contains(document.activeElement) &&
           document.hasFocus() &&
           !document.hidden
         )
-          perform("shown", { id });
+          perform("shown", { id, kind: "native" });
       }),
     );
     return;
@@ -299,7 +301,7 @@ function acknowledgeVisible() {
       const text = currentAnswer.getBoundingClientRect();
       const viewport = $("scroll").getBoundingClientRect();
       if (text.height && text.bottom > viewport.top && text.bottom <= viewport.bottom + 1)
-        perform("shown", { id });
+        perform("shown", { id, kind: "answer" });
     }),
   );
 }
@@ -743,6 +745,7 @@ document.addEventListener("keydown", (event) => {
     else if (event.code === "KeyN") newSession();
   }
 });
+installTools();
 shuffle();
 fit();
 perform("ready");

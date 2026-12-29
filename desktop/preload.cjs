@@ -30,6 +30,7 @@ const commands = new Set([
   "dismissSide",
   "feedback",
   "weekly",
+  "tools",
   "background",
   "forgetPreview",
 ]);

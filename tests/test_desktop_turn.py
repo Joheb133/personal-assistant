@@ -1177,7 +1177,7 @@ def choose(ui, label):
     task = ui.previous_state["taskReview"]
     assert task and ui.native.review.preview.token not in task["text"]
     assert ui.native.review.preview.title in task["text"]
-    ui.dispatch("shown", {"id": task["id"]})
+    ui.dispatch("shown", {"id": task["id"], "kind": "native"})
     action = {"Save once": "yes", "Skip": "skip", "Cancel all": "cancel"}[label]
     ui.dispatch("taskDecision", {"id": task["id"], "choice": action})
 
@@ -1192,7 +1192,10 @@ def test_stale_or_unseen_task_decision_cannot_approve(ui):
     for stale in (version, version + 1, True):
         with pytest.raises(ValueError):
             ui.dispatch("taskDecision", {"id": stale, "choice": "yes"})
-    ui.dispatch("shown", {"id": version})
+    ui.dispatch("shown", {"id": version, "kind": "answer"})
+    assert ui.pending_display == version
+    ui.dispatch("shown", {"id": version, "kind": "native"})
+    assert ui.pending_display is None
     ui.cancel_request()
     with pytest.raises(ValueError):
         ui.dispatch("taskDecision", {"id": version, "choice": "yes"})
