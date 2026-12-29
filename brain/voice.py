@@ -263,13 +263,19 @@ def _sentence_end(text, start, final):
             label = prefix[bracket:]
             if label.count(")") <= label.count("("):
                 continue
-        # Keep a run of initials with the name. A single option letter still
-        # ends a sentence once the next word rules out another initial.
+        # A labelled letter ends the sentence even if a name follows.
         if re.search(r"\b[A-Z]\.$", prefix):
+            if (final or end < len(text)) and re.search(
+                r"(?i)\b(?:option|choice|column|row|point|part|step|variable)[ \t]+[a-z]\.$",
+                prefix,
+            ):
+                return end
+            # Wait for the space in "J. J. Thomson" to distinguish a second
+            # initial from the start of a dotted abbreviation like "U.S.".
             tail = text[end : end + 16].lstrip(" \t")
-            if not final and (not tail or re.fullmatch(r"[A-Z]", tail)):
+            if not final and (not tail or re.fullmatch(r"[A-Z]\.?", tail)):
                 break
-            if re.match(r"[A-Z]\.", tail) or (
+            if re.match(r"[A-Z]\.(?:[ \t]|$)", tail) or (
                 re.search(r"\b[A-Z]\.[ \t]+[A-Z]\.$", prefix)
                 and re.match(r"[A-Z]", tail)
             ):

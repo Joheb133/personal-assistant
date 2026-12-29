@@ -166,19 +166,23 @@ def test_qualification_cannot_be_repeated_as_an_unqualified_answer(
 
 @pytest.mark.parametrize("widths", WIDTHS)
 @pytest.mark.parametrize(
-    "first",
+    "first, second",
     [
-        "Call the missing side x.",
-        "The answer is option B.",
-        "Put the value in column A.",
-        "Choose a point in [0, 1).",
+        ("Call the missing side x.", "Use the two lengths you know."),
+        ("The answer is option B.", "Use the two lengths you know."),
+        ("Put the value in column A.", "Use the two lengths you know."),
+        ("Choose a point in [0, 1).", "Use the two lengths you know."),
+        ("The answer is option B.", "U.S. measurements use a different scale."),
+        ("The answer is option B.", "E.g., try converting inches to feet."),
+        ("The answer is option B.", "J. J. Thomson discovered the electron."),
+        ("Call the missing side X.", "U.S. measurements use a different scale."),
+        ("Put the value in column A.", "J. R. R. Tolkien comes next."),
     ],
 )
 def test_math_endings_preserve_paragraph_pause_and_sentence_replay(
-    speech, widths, first
+    speech, widths, first, second
 ):
     speaker, clips, _ = speech
-    second = "Use the two lengths you know."
     for separator in ("\n\n", " "):
         speaker.begin_reply("math", plan=SimpleNamespace(paced=True))
         for part in deltas(first + separator + second, widths):
