@@ -105,6 +105,13 @@ class Workspace(Client):
     def connect(self):
         # Avoid holding a buffered stdin lock during interpreter shutdown.
         reader = os.fdopen(os.dup(sys.stdin.fileno()), "rb")
+        if sys.platform == "win32":
+            # The duplicate is the sole command reader. A pending read on
+            # the Windows standard input pipe can stall native imports (NumPy)
+            # until another command arrives. Keep the pipe off standard input
+            # so the reader can still sleep indefinitely between commands.
+            with open(os.devnull, "rb") as empty:
+                os.dup2(empty.fileno(), sys.stdin.fileno(), inheritable=False)
         Thread(target=read_commands, args=(reader, self.inbox), daemon=True).start()
 
     def emit(self, event, **fields):
