@@ -4,7 +4,9 @@ The current release is a personal assistant with a T3 MCP interface, a Windows c
 
 ## Handoff for the next session
 
-**Integrated Windows verification · 29 December 2026.** At `1a3640d`, 2,579 Python tests, 72 JavaScript tests, 25 scripted cases and both hidden Electron checks passed. Ruff, dependencies and 662 documentation links passed. Optional Pydantic AI, semantic retrieval and two native Windows fixtures were skipped. Local Node was 26.13.1 and CI uses 24. Tests used disposable data and simulated audio. Physical playback, microphones and live providers remain untested. This run predates the Whisper Base permission check at `18ea3d6`.
+**Integrated Windows verification · 29 December 2026.** At `1a3640d`, 2,579 Python tests, 72 JavaScript tests, 25 scripted cases and both hidden Electron checks passed. Ruff, dependencies and 662 documentation links passed. Optional Pydantic AI, semantic retrieval and two native Windows fixtures were skipped. Local Node was 26.13.1 and CI uses 24. Tests used disposable data and simulated audio. Physical playback, microphones and live providers remain untested.
+
+**Whisper Base cancellation · 29 December 2026.** The follow-up at `18ea3d6` rechecks permission after Whisper loads. All 216 targeted tests passed. Five simulated cancellations or output failures during loading previously let transcription start. All five now prevent both transcription and the following Turbo load. Normal audio and spelling hints reached the model unchanged. These checks cover starting inference. A local call already in progress may finish after cancellation and its result is discarded.
 
 **Private speech comparison · 29 December 2026.** [Compare speech](LIVE.md#voice-modes) waits for pending decisions, model verification and playback. Stop keeps the clip for comparison and Cancel discards it, even when the controller stalls. Results go only to the original Electron pipe. Simulated tests confirmed that preparing a paused lesson and comparing a recording cannot overlap. Speech startup failures now release queued work and allow a fresh attempt.
 
