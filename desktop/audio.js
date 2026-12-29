@@ -32,6 +32,10 @@ function installAudioSettings() {
           <option value="Natural">Natural · adaptive</option>
           <option value="Relaxed">Relaxed · 1.6 s</option>
         </select></label>
+        <div class="audioWide" id="turboSetup" hidden>
+          <button type="button" class="subtle" id="turboAction"></button>
+          <small id="turboStatus" role="status"></small>
+        </div>
         <div class="audioWide">
           <label for="audioWake">Wake phrase</label>
           <div class="wakeRow">
@@ -48,7 +52,7 @@ function installAudioSettings() {
         <input id="audioTerms" type="text" maxlength="512" placeholder="e.g. Kepler, Io, Europa"
           autocomplete="off" aria-describedby="audioTermsHelp" />
         <small id="audioTermsHelp">Separate up to eight terms with commas, 32 characters each.
-          Spellings use Whisper. Clear the field and apply to remove them, or press Esc to clear
+          Spellings use Turbo when selected, otherwise Whisper. Clear and apply to remove them, or press Esc to clear
           the entire session.</small>
         <label class="row">
           <span>Feedback<small>With Read aloud on, play a tone after 1.2 seconds of waiting.</small></span>
@@ -86,6 +90,41 @@ function installAudioSettings() {
     wake: $("audioWake"),
   };
   let request, available, testing, deviceError;
+  const isTurbo = () => fields.recognizer.value === "Whisper Large v3 Turbo";
+  let turbo;
+  function transcription() {
+    $("audioRecognitionHelp").textContent = isTurbo()
+      ? "Local English · Vulkan GPU. Add session spellings in Conversation."
+      : fields.recognizer.value === "Whisper"
+        ? "Local English · CPU. Supports session spellings."
+        : "Automatic tries Parakeet, then Whisper. Spellings use Whisper.";
+    $("turboSetup").hidden = !isTurbo();
+    if (!isTurbo()) return;
+    const action = $("turboAction");
+    const status = $("turboStatus");
+    action.hidden = !turbo || !turbo.supported || (turbo.offline && !turbo.installed && !turbo.busy);
+    if (!turbo) {
+      status.textContent = "Checking local files…";
+      return;
+    }
+    action.textContent = turbo.busy ? "Cancel setup"
+      : turbo.offline ? "Check Turbo offline"
+      : turbo.installed ? "Check & repair · download up to 1.67 GB" : "Download & set up · 1.67 GB";
+    status.textContent = turbo.message || (!turbo.supported ? "Turbo requires Windows x64 with a Vulkan GPU."
+      : turbo.installed ? "Files present. Athena checks them and the GPU when you start the mic."
+      : turbo.offline ? "Downloads are off here. Set up Turbo from the regular desktop."
+      : "Downloads the model from Hugging Face and Vulkan runtime from NuGet. Keep this dialog open.");
+  }
+  function cancelSetup() {
+    if (turbo?.busy) perform("turboSetup", { op: "cancel" });
+  }
+  function selectRecognizer() {
+    if (isTurbo()) {
+      turbo = null;
+      perform("turboSetup", { op: "status" });
+    } else cancelSetup();
+    controls();
+  }
   function result(text, error = false) {
     $("audioResult").textContent = text;
     $("audioResult").classList.toggle("error", error);
@@ -93,6 +132,10 @@ function installAudioSettings() {
   function controls() {
     const busy = !!request;
     $("audioFields").disabled = $("audioTest").disabled = $("audioSave").disabled = busy || !available;
+    transcription();
+    if (isTurbo() && (!turbo?.installed || !turbo.supported || turbo.failed)) {
+      $("audioTest").disabled = $("audioSave").disabled = true;
+    }
     $("audioSession").disabled = $("audioApply").disabled = busy;
     $("audioDevices").disabled = $("audioConversation").disabled = busy;
     $("audioRetry").hidden = busy || available || $("audioFields").hidden;
@@ -146,6 +189,8 @@ function installAudioSettings() {
   $("audioClose").onclick = () => dialog.close();
   dialog.onclose = () => {
     if (dialog.open) return;
+    cancelSetup();
+    turbo = null;
     request = null;
     $("audioTerms").value = "";
     for (const field of Object.values(fields)) field.value = "";
@@ -155,6 +200,13 @@ function installAudioSettings() {
   $("audioDevices").onclick = () => section(false);
   $("audioConversation").onclick = () => section(true);
   $("audioRetry").onclick = load;
+  fields.recognizer.onchange = selectRecognizer;
+  $("turboAction").onclick = () => {
+    if (turbo?.busy) return cancelSetup();
+    turbo = { ...turbo, busy: true, installed: false, message: "Starting setup…" };
+    controls();
+    perform("turboSetup", { op: "install" });
+  };
   $("audioAthena").onclick = () => (fields.wake.value = "Athena");
   $("audioJarvis").onclick = () => (fields.wake.value = "Hey Jarvis");
   $("audioSave").onclick = () => save(false);
@@ -167,6 +219,10 @@ function installAudioSettings() {
     });
 
   return (packet) => {
+    if (packet.event === "turbo" && dialog.open) {
+      turbo = packet;
+      controls();
+    }
     if (packet.event === "state") {
       if (dialog.open) mic(packet);
       if (testing && packet.speech && packet.speech !== state.speech) {
@@ -205,6 +261,7 @@ function installAudioSettings() {
         fields.input.value = c.input.selected;
         fields.output.value = c.output.selected;
         for (const key of ["voice", "recognizer", "channel", "pause", "wake"]) fields[key].value = c[key];
+        selectRecognizer();
       }
     }
     controls();

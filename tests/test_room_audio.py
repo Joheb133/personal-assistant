@@ -110,6 +110,30 @@ def test_save_validates_persists_disarms_and_tests_only_on_request(room):
     )
 
 
+def test_turbo_is_explicit_and_unavailable_save_preserves_previous_choice(
+    room, monkeypatch, tmp_path
+):
+    from brain import speech_models, turbo_assets
+
+    client, _, send = room
+    monkeypatch.setattr(speech_models, "DATA", tmp_path)
+    monkeypatch.setattr(turbo_assets, "supported", lambda: True)
+    options = send("audioOptions")["choices"]
+    assert options["recognizer"] == "Automatic"
+    assert options["recognizers"] == ["Automatic", "Whisper", "Whisper Large v3 Turbo"]
+    send("audioSave", **CHOICES)
+    previous = voice.preferences()
+    choice = CHOICES | {"recognizer": turbo_assets.NAME}
+    assert "Set up" in send("audioSave", **choice)["error"]
+    assert voice.preferences() == previous
+    client.stop_and_cancel.assert_called_once()
+    monkeypatch.setattr(turbo_assets, "available", lambda root: True)
+    send("voiceSession", terms="Kepler", preload=False, cue="Off")
+    send("audioSave", **choice)
+    assert send("audioOptions")["choices"]["recognizer"] == turbo_assets.NAME
+    assert "Kepler" not in (tmp_path / "audio.json").read_text()
+
+
 def test_practice_keeps_the_shared_wake_phrase_private_and_unchanged(room):
     client, _, send = room
     voice.save_wake("Saved Name")

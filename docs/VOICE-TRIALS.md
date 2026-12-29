@@ -77,6 +77,12 @@ The full paced run with the shared listener, both clients and the playback fix p
 
 Five ordinary course replies reached the silent output in a median 1,270 ms and a p95 of 1,294 ms. Three held replies took a median 1,337 ms and a p95 of 1,338 ms from the last word. These measurements include recognition and synthesis with fixed tutor replies. The [Chromium exercise](STUDY.md#reproduce-the-checks) separately checks live model responses and the pause and return commands. Neither run measures a physical headset.
 
+### Whisper Large v3 Turbo
+
+On 29 December 2026 the [desktop worker](../brain/turbo_native.py) reproduced all 78 prompted outputs from a synthetic whisper.cpp Vulkan trial on a Windows RX 9070 XT. The initial prompt was the same for every clip, with eight terms including SQLite and ONNX Runtime. Clearing it on the same loaded model reproduced the unprompted output on all 30 clips where the raw text differed.
+
+In the original benchmark, normalised word error fell from 3.80% to 3.13% with hints. Clean wake phrases matched in 7 of 12 cases either way. One noisy wake result got worse. Peak dedicated GPU memory was 1,954 MiB. These isolated clips do not measure physical microphone accuracy, false activation, echo or end-to-end response time.
+
 ### Optional human samples
 
 With permission to use a recording, add `--fixtures PATH` to a real voice trial. Choose a directory of 1–12 paired WAV and UTF-8 text files, such as `clip01.wav` and `clip01.txt`. Each WAV must contain one 0.2–30 second mono 16 kHz, 16-bit PCM utterance and stay under 1 MB. Each reference transcript is limited to 4,096 bytes and 200 words. The worker scores recognition only. It never submits these utterances as commands. The report excludes audio, transcripts and original filenames. Temporary copies are removed with the sandbox.

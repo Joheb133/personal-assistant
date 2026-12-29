@@ -11,6 +11,7 @@ const commands = new Set([
   "dictate",
   "audioOptions",
   "audioSave",
+  "turboSetup",
   "voiceSession",
   "wakePhrase",
   "speak",

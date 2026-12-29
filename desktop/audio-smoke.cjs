@@ -15,10 +15,26 @@ function prepareAudioSmoke(env, temp) {
 import sys
 from pathlib import Path
 from unittest.mock import Mock
-from brain import voice
+from brain import speech_models, turbo_assets, voice
 
 root = Path(__file__).parent
 voice.ROOT = root / "synthetic-voice"
+speech_models.DATA = root
+started = root / "synthetic-setup"
+installed = root / "synthetic-turbo"
+def setup(folder, stop, report):
+    if not started.exists():
+        started.touch()
+        report("Synthetic download")
+        stop.wait(10)
+        raise turbo_assets.TurboError(turbo_assets.CANCELLED)
+    installed.touch()
+
+turbo_assets.setup = setup
+turbo_assets.supported = lambda: True
+turbo_assets.offline = lambda: False
+turbo_assets.available = lambda folder: installed.exists()
+speech_models.load_turbo = Mock(side_effect=[turbo_assets.TurboError("Synthetic GPU unavailable."), Mock()])
 sd = sys.modules["sounddevice"] = Mock()
 sd.query_hostapis.return_value = [{"name": "Demo API"}]
 sd.query_devices.return_value = [{
@@ -63,7 +79,27 @@ async function audioSmoke(page, temp, capture = async () => {}) {
   await get("#audioOutput").selectOption("Studio <mock>");
   await get("#audioVoice").selectOption("George (UK)");
   await get("#audioPause").selectOption("Relaxed");
+  await get("#audioRecognizer").selectOption("Whisper Large v3 Turbo");
+  await get("#turboAction").filter({ hasText: /Download/ }).waitFor();
+  assert(!fs.existsSync(path.join(temp, "synthetic-setup")));
+  assert(await get("#audioSave").isDisabled());
+  await click("#turboAction");
+  await get("#turboStatus").filter({ hasText: /Synthetic download/ }).waitFor();
+  await click("#turboAction");
+  await get("#turboStatus").filter({ hasText: /setup cancelled/ }).waitFor();
+  await click("#turboAction");
+  await get("#turboStatus").filter({ hasText: /Synthetic GPU unavailable/ }).waitFor();
+  assert(await get("#audioSave").isDisabled());
+  await click("#turboAction");
+  await get("#turboStatus").filter({ hasText: /verified/ }).waitFor();
+  await click("#audioSave");
+  await result(/mic off/i);
+  await click("#audioClose");
+  await click("#session [data-audio]");
+  await ready();
+  assert.equal(await get("#audioRecognizer").inputValue(), "Whisper Large v3 Turbo");
   await get("#audioRecognizer").selectOption("Whisper");
+  assert(await get("#turboSetup").isHidden());
   await get("#audioWake").fill("!");
   await click("#audioTest");
   await result(/one to four words/i);

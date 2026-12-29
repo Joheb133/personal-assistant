@@ -144,6 +144,10 @@ Explicit local searches and live status controls remain available without infere
 
 The desktop now requires Electron. Missing assets lead to setup instructions. Study Along and MCP remain independent. Keep renderer access limited to bundled assets and explicit commands. Require a current, visible review in the focused room before accepting a spoken decision. Exercise the controller headlessly and run [renderer checks offscreen](SIMULATION.md#hidden-desktop-checks) without taking desktop focus. A hidden test cannot establish that a real user saw or approved a prompt.
 
+## Optional Vulkan microphone transcription
+
+**29 December 2026.** Keep Automatic as the default. In the [synthetic comparison](VOICE-TRIALS.md#whisper-large-v3-turbo), Turbo with learner-supplied vocabulary handled several technical terms better. The extra download, GPU memory and startup check warrant a separate choice. Isolate the pinned whisper.cpp library in a hidden worker so native failures can end listening without closing the room. Keep one context per listening session and release it on stop. This trades startup time for predictable GPU release.
+
 ## Maintaining the record
 
 When a choice changes, add the reason, alternatives considered, evidence and consequences. Mark the earlier entry as superseded and link to its replacement. Keep experimental results and open checks in [status](STATUS.md). Record a proposal as tentative until it has actually been adopted.

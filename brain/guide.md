@@ -59,7 +59,7 @@ In Study Along, “Quiz me on this part” starts quick practice using the curre
 Model requests share a client session limit. The app checks encoded input size and can trim older optional history. Overlarge required context can prevent a request. A guide lookup reserves room for two calls together and frees unused slots. A reservation alone doesn't spend a request.
 
 ## settings
-Desktop: Open Settings for Assistant models, Audio settings, Learning history, Wake phrase and Include related notes. Under Audio settings → Conversation, apply session spellings, feedback or local preloading. Voice controls listening and spoken replies. Tasks & capture has Tasks for background results and Window for invited capture. Focus Athena and review the full preview before approving a search or sharing evidence.
+Desktop: Open Settings for Assistant models, Audio settings, Learning history, Wake phrase and Include related notes. For optional Vulkan transcription, choose Whisper Large v3 Turbo under Audio settings → Transcription, then Download & set up (about 1.67 GB) and Save audio. Under Conversation, apply up to eight session spellings, feedback or local preloading. Voice controls listening and spoken replies. Tasks & capture has Tasks for background results and Window for invited capture. Focus Athena and review the full preview before approving a search or sharing evidence.
 Study: The Study Along panel controls voice and lesson mode for this invitation. Change models in Assistant Models on the desktop, then start a fresh invitation.
 
 ## usage

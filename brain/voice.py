@@ -7,6 +7,7 @@ import re
 import time
 from collections import deque
 from concurrent.futures import Future
+from contextlib import ExitStack
 from pathlib import Path
 from queue import Empty, Full, Queue
 from threading import Event, Lock, Thread
@@ -16,6 +17,9 @@ from . import speech_models
 from .identity import without_address
 from .playback import Reply
 from .spoken_draft import SpokenDraft
+from .turbo import spellings
+from .turbo_assets import NAME as TURBO
+from .turbo_assets import TurboError
 
 VOICES = {
     "Heart (US)": "af_heart",
@@ -25,7 +29,7 @@ VOICES = {
     "George (UK)": "bm_george",
 }
 DEFAULT_VOICE = next(iter(VOICES))
-RECOGNIZERS = ("Automatic", "Whisper")
+RECOGNIZERS = ("Automatic", "Whisper", TURBO)
 DEFAULT_WAKE = "Hey Jarvis"
 ROOT = Path(__file__).resolve().parents[1] / "data" / "voice"
 KOKORO = "thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
@@ -877,6 +881,8 @@ def save_audio(
     recognizer = options["recognizer"] if recognizer is None else recognizer
     if voice not in VOICES or recognizer not in RECOGNIZERS:
         raise ValueError("Choose an available voice and recognizer.")
+    if recognizer == TURBO:
+        speech_models.require_turbo()
     pause = options["pause"] if pause is None else pause
     if pause not in PAUSES:
         raise ValueError("Choose Quick, Natural or Relaxed.")
@@ -1105,20 +1111,7 @@ class Listener:
 
     def set_terms(self, terms):
         """Set learner-approved microphone spelling hints for this session."""
-        if (
-            not isinstance(terms, list)
-            or len(terms) > 8
-            or any(
-                not isinstance(term, str)
-                or not re.fullmatch(r"[\w #+.'’\-]{1,32}", term)
-                or not any(c.isalpha() for c in term)
-                for term in terms
-            )
-        ):
-            raise ValueError(
-                "Use up to eight short names or terms, 32 characters each."
-            )
-        self.engine.hotwords = ", ".join(dict.fromkeys(terms)) or None
+        self.engine.hotwords = spellings(terms)
 
     def cancel(self):
         self.stop.set()
@@ -1141,7 +1134,7 @@ class Listener:
         try:
             import sounddevice as sd
 
-            with self.lock:
+            with self.lock, ExitStack() as session:
                 if stop.is_set():
                     return
                 try:
@@ -1172,7 +1165,23 @@ class Listener:
                         if not stop.is_set():
                             self.engine.prepare()
 
-                Thread(target=prepare, daemon=True).start()
+                # Check explicit Turbo before opening the device. Retire this
+                # context before a new session can select another recognizer.
+                if prefs.get("recognizer") == TURBO:
+                    with self.decode_lock:
+                        if stop.is_set():
+                            return
+                        self.engine.turbo = speech_models.load_turbo(stop=stop)
+
+                    def release():
+                        with self.decode_lock:
+                            self.engine.close_turbo()
+
+                    session.callback(release)
+                    if stop.is_set():
+                        return
+                else:
+                    Thread(target=prepare, daemon=True).start()
                 buffer = MicBuffer()
                 with sd.RawInputStream(
                     callback=buffer.receive,
@@ -1198,6 +1207,8 @@ class Listener:
                         detector,
                         stop,
                     )
+        except TurboError as exc:
+            send("failed", str(exc))
         except Exception:  # noqa: BLE001 - isolate local device and native model failures
             send(
                 "failed",

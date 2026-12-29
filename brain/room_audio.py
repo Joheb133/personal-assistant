@@ -1,8 +1,82 @@
 """Audio and conversation commands for the study room's controller thread."""
 
-from . import voice
+from threading import Event, Thread
+
+from . import speech_models, turbo_assets, voice
 
 AUDIO_COMMANDS = ("audioOptions", "audioSave", "voiceSession")
+
+
+class TurboSetup:
+    """Keep downloads and the native probe off the room's controller thread."""
+
+    def __init__(self):
+        self.worker = None
+        self.stop = Event()
+        self.message = ""
+        self.failed = False
+        self.previous = {}
+
+    def cancel(self):
+        self.stop.set()
+
+    def command(self, op):
+        if op == "cancel":
+            self.cancel()
+        elif op not in ("status", "install"):
+            raise ValueError("Choose a Turbo setup action.")
+        elif op == "install" and self.worker is None:
+            self.message = ""
+            self.stop = Event()
+            self.worker = Thread(target=self._install, daemon=True)
+            self.worker.start()
+        elif self.worker is None and not self.failed:
+            self.message = ""
+        self.previous = None
+        return self.poll()
+
+    def _report(self, text):
+        self.message = text
+
+    def _install(self):
+        try:
+            turbo_assets.setup(speech_models.turbo_root(), self.stop, self._report)
+            self._report("Testing the local Vulkan GPU…")
+            speech_models.load_turbo(stop=self.stop).close()
+            self.failed = False
+            self._report("Turbo verified on Vulkan. Save audio to select it.")
+        except turbo_assets.TurboError as exc:
+            self.failed = not self.stop.is_set()
+            self._report(str(exc))
+        except Exception:  # noqa: BLE001 - avoid exposing paths, URLs or driver details
+            self.failed = True
+            self._report(
+                "Turbo setup failed. Check your connection, disk space and file access, then retry."
+            )
+        if self.stop.is_set():
+            self._report(turbo_assets.CANCELLED)
+
+    def poll(self):
+        if self.worker is None and self.previous is not None:
+            return None
+        if self.worker is not None and not self.worker.is_alive():
+            self.worker = None
+        busy = self.worker is not None
+        state = {
+            "busy": busy,
+            "failed": self.failed,
+            "message": "Cancelling setup…"
+            if busy and self.stop.is_set()
+            else self.message,
+            "installed": not busy
+            and turbo_assets.available(speech_models.turbo_root()),
+            "supported": turbo_assets.supported(),
+            "offline": turbo_assets.offline(),
+        }
+        if state != self.previous:
+            self.previous = state
+            return state
+        return None
 
 
 def _options(client):

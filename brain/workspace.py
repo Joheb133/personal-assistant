@@ -13,7 +13,7 @@ from uuid import uuid4
 from .lesson import SUBJECTS
 from .live import Client
 from .model_settings import ModelSettings
-from .room_audio import AUDIO_COMMANDS, audio_command
+from .room_audio import AUDIO_COMMANDS, TurboSetup, audio_command
 from .room_tools import RoomTools
 from .spoken_draft import QUESTION_CHARS, RECOVERY_CHARS
 from .voice import save_wake, wake_name
@@ -85,6 +85,7 @@ class Workspace(Client):
         self.previous_state = None
         self.last_usage = -1
         self.model_settings = ModelSettings()
+        self.turbo_setup = TurboSetup()
         self.room_tools = RoomTools(self)
         self.subjects = {}
         super().__init__(*args)
@@ -115,6 +116,7 @@ class Workspace(Client):
         self.draft_version += 1
 
     def pause(self):
+        self.turbo_setup.cancel()
         self.room_tools.reset()
         self.forget_preview()
         self.previous_state = None
@@ -123,6 +125,7 @@ class Workspace(Client):
             publish("reset")
 
     def close(self):
+        self.turbo_setup.cancel()
         self.attached = False
         self.previous_state = None
         super().close()
@@ -142,6 +145,8 @@ class Workspace(Client):
     def push_state(self):
         if result := self.model_settings.poll():
             publish("models", **result)
+        if result := self.turbo_setup.poll():
+            publish("turbo", **result)
         # A revoked capture can close its review. Reflect that in this same update.
         self.room_tools.push(publish)
         review = self.native_dialog
@@ -340,6 +345,8 @@ class Workspace(Client):
             self.listen()
         elif action in AUDIO_COMMANDS:
             publish("audio", **audio_command(self, action, data))
+        elif action == "turboSetup":
+            publish("turbo", **self.turbo_setup.command(data.get("op")))
         elif action == "wakePhrase":
             phrase = wake_name(data.get("phrase"))
             if not self.practice:
