@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import time
+from pathlib import Path
 from queue import Queue
 from threading import Event, Thread
 from unittest.mock import Mock
@@ -438,6 +439,160 @@ def test_calibration_reader_ends_capture_while_controller_stalled(
         lines.put(b"")
         reader.join(2)
         assert not reader.is_alive()
+
+
+def _comparison_worker(root, mode):
+    """Run inside the installed launcher with real IPC and fake audio only."""
+    from brain import room_calibration
+
+    root = Path(root)
+    voice.ROOT = root
+    voice.preferences = lambda: {"input": {}, "channel": "1"}
+    voice.resolve = lambda *_: (0, 1, "Fixture")
+    devices = sys.modules["sounddevice"] = Mock()
+    opened, entered, release, finished = Event(), Event(), Event(), Event()
+    devices.RawInputStream.return_value.start.side_effect = opened.set
+    calls = []
+
+    def recognize(name, *_):
+        calls.append(name)
+        entered.set()
+        assert release.wait(4)
+        return "synthetic-private-" + name
+
+    room_calibration._words = recognize
+    service = MemoryService(root / "vault", root / "index.db", {})
+    client = workspace.Workspace(service, None, [])
+    trial = workspace.Trial(1)
+    run = trial.run
+
+    def compare(*args):
+        try:
+            run(*args)
+        finally:
+            finished.set()
+
+    trial.run = compare
+    if mode in ("queued", "race", "other_pipe"):
+        # Deliver queued results before the watchdog gets a single turn.
+        client._watch_output = lambda _: None
+
+    def redirect():
+        with (root / "redirect").open("wb") as target:
+            os.dup2(target.fileno(), sys.stdout.fileno())
+
+    try:
+        client.dispatch(
+            "calibrate",
+            {
+                "op": "start",
+                "request": 1,
+                "wake": None,
+                "_trial": trial,
+                "input": "Fixture",
+                "channel": "1",
+            },
+        )
+        assert opened.wait(2)
+        callback = devices.RawInputStream.call_args.kwargs["callback"]
+        for _ in range(15):
+            callback(b"\x00\x01" * 320, 320, None, None)
+        client.dispatch("calibrate", {"op": "stop", "request": 1})
+        assert entered.wait(2)
+        client.push_state()
+        devices.RawInputStream.return_value.close.assert_called_once()
+        if mode in ("close", "redirect"):
+            if mode == "close":
+                os.close(sys.stdout.fileno())
+            else:
+                redirect()
+            # Controller and first recognizer both stalled, stdin still open.
+            revoked = trial.cancelled.wait(1)
+        release.set()
+        assert finished.wait(2)
+        if mode == "backlog":
+            redirect()
+            assert client.inbox.get(timeout=1) is None
+            assert trial.cancelled.is_set()
+            # Only the completion signal survives while the controller stalls.
+            assert trial.events.qsize() == 1
+        elif mode == "queued":
+            redirect()
+        elif mode == "other_pipe":
+            reader, writer = os.pipe()
+            try:
+                os.dup2(writer, sys.stdout.fileno())
+                assert not client._output_available()
+            finally:
+                os.close(writer)
+                os.close(reader)
+        elif mode == "race":
+            available = client._output_available
+
+            def redirect_after_check():
+                ok = available()
+                client._output_available = available
+                redirect()
+                return ok
+
+            client._output_available = redirect_after_check
+        client.push_state()
+        client.receive()
+        if mode in ("close", "redirect"):
+            assert revoked and len(calls) == 1
+        else:
+            assert len(calls) == 3
+        if mode == "normal":
+            assert not client.closed and client.calibration.current is None
+        else:
+            assert client.closed and trial.cancelled.is_set()
+            assert client._private_output.closed
+    finally:
+        release.set()
+        client.close()
+        service.close()
+
+
+@pytest.mark.parametrize(
+    "mode", ["normal", "close", "redirect", "backlog", "queued", "other_pipe", "race"]
+)
+def test_comparison_only_reaches_original_pipe(tmp_path, mode):
+    code = (
+        "import runpy, sys; "
+        "runpy.run_path(sys.argv[1])['_comparison_worker'](*sys.argv[2:])"
+    )
+    # Keep stdin open, as with the Windows launcher, while draining both outputs.
+    reader, writer = os.pipe()
+    try:
+        worker = subprocess.run(
+            [sys.executable, "-c", code, __file__, str(tmp_path), mode],
+            stdin=reader,
+            capture_output=True,
+            timeout=12,
+            check=False,
+            env=dict(os.environ, AI_TEACHER_PRACTICE="1", AI_TEACHER_EMBEDDINGS="off"),
+        )
+    finally:
+        os.close(reader)
+        os.close(writer)
+    output, errors = worker.stdout, worker.stderr
+    for path in tmp_path.rglob("*"):
+        if path.is_file():
+            assert b"synthetic-private-" not in path.read_bytes()
+    if mode in ("redirect", "backlog", "queued", "race"):
+        assert not (tmp_path / "redirect").read_bytes()
+    assert worker.returncode == 0 and not errors, errors
+    packets = [json.loads(line) for line in output.splitlines()]
+    stages = [p["stage"] for p in packets if p["event"] == "calibration"]
+    expected = ["recording", "comparing"]
+    if mode == "normal":
+        expected += ["result"] * 3 + ["done"]
+        assert output.count(b"synthetic-private-") == 3
+    elif mode == "race":
+        # The in-flight write may finish only on the original pipe.
+        assert stages in (expected, expected + ["result"])
+        return
+    assert stages == expected
 
 
 @pytest.mark.parametrize("gap", ["synthesis", "playback"])
