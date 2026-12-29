@@ -13,6 +13,7 @@ from uuid import uuid4
 from .capabilities import PlayerChoice
 from .lesson import SUBJECTS, Lesson
 from .live import Client
+from .model_settings import ModelSettings
 from .spoken_draft import QUESTION_CHARS, RECOVERY_CHARS
 from .voice import save_wake, wake_name
 
@@ -68,6 +69,7 @@ class Workspace(Client):
         self.review_version = self.draft_version = 0
         self.previous_state = None
         self.last_usage = -1
+        self.model_settings = ModelSettings()
         self.subjects = {}
         self.preview = None
         super().__init__(*args)
@@ -154,6 +156,8 @@ class Workspace(Client):
     def push_state(self):
         if self.classic:
             return
+        if result := self.model_settings.poll():
+            publish("models", **result)
         draft = self.heard.get() if self.heard_origin else ""
         status = self.status.get()
         state = {
@@ -363,9 +367,7 @@ class Workspace(Client):
         ):
             self.playback(data["command"])
         elif action == "models" and not self.practice:
-            from .model_settings import launch
-
-            launch()
+            self.model_settings.start(data)
         elif (
             action == "feedback"
             and self.offer_id

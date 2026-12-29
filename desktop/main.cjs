@@ -8,10 +8,13 @@ const readline = require("node:readline");
 
 const home = "luna://room/index.html";
 const root = path.dirname(__dirname);
+const modelsOnly = process.argv.includes("--assistant-models");
 const routes = new Map([
   ["index.html", "text/html"],
   ["room.css", "text/css"],
   ["room.js", "text/javascript"],
+  ["models.css", "text/css"],
+  ["models.js", "text/javascript"],
   ["night.svg", "image/svg+xml"],
   ["mark.svg", "image/svg+xml"],
   ["base.css", "text/css"],
@@ -70,10 +73,12 @@ function startHost() {
   started = true;
   const env = { ...process.env, PYTHONUTF8: "1", PYTHONUNBUFFERED: "1" };
   const python = env.AI_TEACHER_UI_PYTHON || path.join(root, ".venv", "Scripts", "python.exe");
-  const flags = JSON.parse(env.AI_TEACHER_UI_ARGS || "[]");
+  const args = modelsOnly
+    ? ["-m", "brain.model_settings", "--host"]
+    : ["-m", "brain.live", "--workspace", ...JSON.parse(env.AI_TEACHER_UI_ARGS || "[]")];
   delete env.AI_TEACHER_UI_PYTHON;
   delete env.AI_TEACHER_UI_ARGS;
-  host = spawn(python, ["-m", "brain.live", "--workspace", ...flags], {
+  host = spawn(python, args, {
     cwd: root,
     env,
     windowsHide: true,
@@ -125,8 +130,8 @@ app
     isolated.on("will-download", (event) => event.preventDefault());
     window = new BrowserWindow({
       title: "Luna · Study room",
-      width: 1376,
-      height: 900,
+      width: modelsOnly ? 900 : 1376,
+      height: modelsOnly ? 820 : 900,
       minWidth: 840,
       minHeight: 610,
       show: false,
@@ -137,6 +142,7 @@ app
       webPreferences: {
         session: isolated,
         preload: path.join(__dirname, "preload.cjs"),
+        additionalArguments: modelsOnly ? ["--assistant-models"] : [],
         contextIsolation: true,
         sandbox: true,
         nodeIntegration: false,
@@ -168,6 +174,7 @@ app
         return;
       }
       if (packet.action === "ready") return startHost();
+      if (modelsOnly && packet.action !== "models") return;
       if (packet.action === "shown" && (!window.isVisible() || !window.isFocused())) return;
       command(packet);
     });

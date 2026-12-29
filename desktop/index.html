@@ -6,6 +6,8 @@
     <title>Luna · Study room</title>
     <link rel="stylesheet" href="base.css" />
     <link rel="stylesheet" href="room.css" />
+    <link rel="stylesheet" href="models.css" />
+    <script defer src="models.js"></script>
     <script defer src="room.js"></script>
   </head>
   <body>
@@ -302,9 +304,9 @@
             <p>Choose how Luna listens, responds and uses your notes.</p>
             <h3>Discussion</h3>
             <div class="group">
-              <button class="setting" id="models" data-icon="sparkles">
+              <button class="setting" id="models" data-icon="sparkles" aria-haspopup="dialog" disabled>
                 <span>Assistant models<small id="modelName"></small></span
-                ><i data-icon="arrow-up-right"></i>
+                ><i data-icon="chevron-right"></i>
               </button>
               <button class="setting" data-classic="audio" data-icon="headphones">
                 <span>Audio settings<small>Microphone, speakers, voice and recognition</small></span
@@ -420,6 +422,57 @@
         </div>
       </aside>
     </div>
+    <header id="modelWindowBar" class="titlebar" hidden>
+      <div class="brand"><img src="mark.svg" alt="" /><b>Athena</b></div>
+    </header>
+    <dialog id="modelSettings" aria-labelledby="modelTitle">
+      <div class="row">
+        <h2 id="modelTitle" tabindex="-1" autofocus>Assistant Models</h2>
+        <button id="modelDone" class="subtle">Done</button>
+      </div>
+      <div class="modelScroll">
+        <div class="modelDefault">
+          <span data-icon="sparkles"></span>
+          <div>
+            <small>Default for new Athena and Study Along sessions</small>
+            <strong id="modelDefault">Reading settings…</strong>
+          </div>
+          <button id="modelLocal" class="subtle">Use local Ollama</button>
+        </div>
+        <div class="row">
+          <label for="modelAccount">ChatGPT account</label>
+          <button id="modelRefresh" data-icon="refresh-cw">Refresh accounts</button>
+        </div>
+        <div class="row">
+          <select id="modelAccount"></select>
+          <button id="modelSignout" class="subtle">Sign out</button>
+        </div>
+        <div class="modelActions">
+          <button id="modelSignin" class="subtle" data-icon="external-link">Continue with ChatGPT</button>
+          <button id="modelLoad" class="subtle">Load models</button>
+          <button id="modelUsage" data-icon="external-link">Manage usage</button>
+        </div>
+        <div class="modelChoices">
+          <label>Main model<select id="modelMain"></select></label>
+          <label>Quick model (optional)<select id="modelQuick" aria-describedby="modelHint"></select></label>
+        </div>
+        <p id="modelHint">Quick answers, simple facts, clarifications and short side questions can use a second model on this account.</p>
+        <div class="modelNotice">
+          <span data-icon="shield-check"></span>
+          <p id="modelSharing">ChatGPT receives submitted questions, recent conversation, relevant lesson
+            text, selected images, enabled note excerpts and sources for requested drafts or research.
+            Approved Wikipedia searches send terms to Wikipedia. Audio and indexing stay local.</p>
+        </div>
+      </div>
+      <div class="row modelFooter">
+        <div>
+          <p id="modelStatus" role="status" aria-atomic="true"></p>
+          <p id="modelBilling" hidden>Testing sends one short prompt per distinct model.
+            ChatGPT manages usage and credits. Athena can limit requests but cannot cap charges.</p>
+        </div>
+        <button id="modelEnable" class="primary" aria-describedby="modelSharing modelBilling">Test and use</button>
+      </div>
+    </dialog>
     <dialog id="lesson">
       <div class="row">
         <h3>Review lesson</h3>
