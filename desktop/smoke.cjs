@@ -233,6 +233,18 @@ async function smoke() {
       await simulate({ event: "reset" });
       await click("#tools");
       await wait("#session");
+      const micName = "Studio <b>mock</b> " + "input".repeat(40);
+      await simulate({ ...base, mode: "chat", mic: "Mic on", micName });
+      await wait("#micName");
+      assert.equal(await get("#micName").textContent(), micName);
+      assert.equal(await get("#micName").getAttribute("title"), micName);
+      assert.equal(await get("#micName b").count(), 0);
+      assert.ok(await get("#micName").evaluate((el) => el.scrollWidth > el.clientWidth));
+      assert.ok(await get("#session").evaluate((el) => el.scrollWidth <= el.clientWidth));
+      await simulate(base);
+      await get("#micName").waitFor({ state: "hidden" });
+      assert.equal(await get("#micName").textContent(), "");
+      assert.equal(await get("#micName").getAttribute("title"), "");
       await assertHidden(app);
       assert.deepEqual(errors, []);
       console.log("Study room passed with a disposable local vault.");

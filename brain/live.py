@@ -830,11 +830,11 @@ class Client:
         self.mic_activity = time.monotonic()
         mode = ("off", "wake", "chat", "conversation")[self.mode.current()]
         self.mic_mode = mode
+        self.mic_name.set("")
         if mode == "off":
             if event is not None:
                 self.discard_proposals()
             self.level = 0
-            self.mic_name.set("")
             self.warmup.cancel()
         else:
             self.discard_heard()
@@ -1143,6 +1143,9 @@ class Client:
             if self.check_native():
                 self.coordinator.empty(self.speaker, self.speak.get())
         elif key == "decoding":
+            if self.dictating:
+                # The one-shot listener closes its input before decoding.
+                self.mic_name.set("")
             self.mic_label.set("Transcribing...")
         elif key == "failed":
             self.mode.current(0)

@@ -122,6 +122,51 @@ def test_room_rejects_bad_commands_and_never_opens_the_microphone_on_load(room):
     client.chat._stream.assert_not_called()
 
 
+def test_active_device_is_local_to_the_current_listen(room):
+    client, events = room
+
+    def restart(mode):
+        client.listener.cancel()
+        if mode != "off":
+            client.listener.stop = Event()
+
+    client.listener.start.side_effect = restart
+    assert not client.previous_state["micName"]
+    client.dispatch("microphone", {"mode": "chat"})
+    first = client.listener.stop
+    client.listener.emit(first, "device", "Studio <mock>")
+    client.listener.emit(first, "ready", "chat")
+    client.tick()
+    client.push_state()
+    assert client.previous_state["micName"] == "Studio <mock>"
+    assert client.previous_state["mic"] == "Mic on"
+    client.dispatch("microphone", {"mode": "chat"})
+    client.listener.emit(first, "device", "Late device")
+    client.tick()
+    client.push_state()
+    assert not client.previous_state["micName"]
+    client.listener.emit(client.listener.stop, "device", "Second input")
+    client.tick()
+    client.push_state()
+    assert client.previous_state["micName"] == "Second input"
+    client.dispatch("microphone", {"mode": "off"})
+    client.push_state()
+    assert not client.previous_state["micName"]
+    client.dispatch("dictate", {"text": ""})
+    once = client.listener.stop
+    client.listener.emit(once, "device", "Dictation input")
+    client.listener.emit(once, "onset", "")
+    client.tick()
+    client.push_state()
+    assert client.previous_state["micName"] == "Dictation input"
+    client.listener.emit(once, "decoding", "")
+    client.tick()
+    client.push_state()
+    assert not client.previous_state["micName"]
+    assert all(kind == "state" for kind, data in events if "Studio" in str(data))
+    client.chat._stream.assert_not_called()
+
+
 def test_lesson_is_local_until_explicit_one_use_choice(room, monkeypatch):
     client, events = room
     client.service.capture_memory("Learn about solar eclipses", kind="task")

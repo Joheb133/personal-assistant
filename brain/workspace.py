@@ -167,6 +167,7 @@ class Workspace(Client):
             or bool(self.native and not self.native.delivered),
             "dictating": self.dictating,
             "mic": self.mic_label.get(),
+            "micName": self.mic_name.get(),
             "mode": self.mic_mode,
             "wakePhrase": self.listener.wake_phrase,
             "level": self.level,

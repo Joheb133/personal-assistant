@@ -501,6 +501,12 @@ function renderTaskReview(task) {
   }
 }
 
+function showMicName(name) {
+  const label = $("micName");
+  label.textContent = label.title = name || "";
+  label.hidden = !name;
+}
+
 function renderState(packet) {
   const prior = state;
   renderTaskReview(packet.taskReview);
@@ -526,6 +532,7 @@ function renderState(packet) {
   $("quickVoice").title = listening ? "Stop microphone" : "Start listening";
   $("quickVoice").setAttribute("aria-label", $("quickVoice").title);
   $("micStatus").textContent = packet.mic;
+  showMicName(listening ? packet.micName : "");
   $("speak").checked = packet.read;
   $("review").checked = packet.review;
   $("related").checked = packet.related;
@@ -666,6 +673,7 @@ window.room.onEvent((packet) => {
       document.body.classList.remove("connected");
       $("connection").textContent = "Disconnected";
       $("micStatus").textContent = "Disconnected";
+      showMicName("");
       for (const control of all("button,textarea,select,input")) control.disabled = true;
       notice("Athena disconnected. Check the launcher for errors, then reopen Start Assistant.", true);
       break;

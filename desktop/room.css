@@ -79,6 +79,16 @@
   margin-top: 8px;
   line-height: 1.55;
 }
+#micName {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: center;
+  flex: none;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 #selectVoice {
   max-width: 100%;
   align-self: center;
