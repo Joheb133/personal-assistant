@@ -6,9 +6,9 @@ const path = require("node:path");
 const { assertHidden } = require("./smoke-app.cjs");
 
 function prepareCalibrationSmoke(temp) {
-  // Extend the disposable audio harness. No real stream, model or wake detector.
+  // Use the real phrase gates with a disposable stream and synthetic models.
   fs.appendFileSync(path.join(temp, "sitecustomize.py"), `
-from brain import course_audio, speech_models
+from brain import athena_wake, course_audio, speech_models
 
 def stream(callback, **kwargs):
     source = Mock()
@@ -22,9 +22,13 @@ sd.RawInputStream.side_effect = stream
 speech_models.load_parakeet = Mock()
 speech_models.load_parakeet.return_value.recognize.return_value = "A Tina"
 course_audio.Transcriber = Mock()
-course_audio.Transcriber.return_value.words.return_value = "Athena!"
-voice.wake_detector = Mock()
-voice.wake_detector.return_value.matches_clip.return_value = True
+course_audio.Transcriber.return_value.words.side_effect = [
+    "Athena!", "Asina!", "Hey Asina!", "Athena!", "Hey Asina!",
+]
+athena_wake.load = Mock(side_effect=[lambda pcm, hey: not hey,
+                                    lambda pcm, hey: False,
+                                    lambda pcm, hey: True,
+                                    None])
 (root / "mock-calibration-ready").touch()
 `);
 }
@@ -50,12 +54,18 @@ async function calibrationSmoke(app, page, temp) {
   assert.equal(await get("#question").inputValue(), "Unsent draft");
   await get("#question").fill("");
   await click("#session [data-audio]");
-  await click("#audioAthena");
-  await click("#audioSave");
-  await get("#audioResult").filter({ hasText: /mic off/i }).waitFor();
-  await click("#audioJarvis"); // A pending edit must not change the test.
+  await get("#audioInput:enabled").waitFor();
+  assert.equal(await get("#audioWake").inputValue(), "Hey Jarvis");
+  await click("#audioAthena"); // A pending edit must not change the test.
   await click("#audioCompare");
-  assert.equal(await get("#samplePrompt").inputValue(), "Athena");
+  const prompt = get("#samplePrompt");
+  const recovery = get("#sampleRecovery");
+  const wake = get("#sampleWake");
+  assert.equal(await prompt.inputValue(), "Hey Jarvis");
+  assert(await recovery.isHidden());
+  await prompt.selectOption("Athena");
+  assert.match(await get("#sampleHelp").textContent(), /3 seconds/);
+  assert(!(await recovery.isChecked()));
   assert.match(await get("#sampleInput").textContent(), /Studio <mock>.*2/);
   assert.equal(await get("#sampleInput mock").count(), 0);
   assert(await get("#audioSave").isHidden());
@@ -69,17 +79,37 @@ async function calibrationSmoke(app, page, temp) {
     win.isVisible = win.isFocused = () => true;
   });
   try {
-    await click("#sampleRecord");
-    await sample(/Recording/);
-    await click("#sampleRecord");
-    await sample(/Mic off · 0.3 s clip/);
+    const compare = async () => {
+      await click("#sampleRecord");
+      await sample(/Recording · 3 s/);
+      assert(await recovery.isDisabled());
+      await click("#sampleRecord");
+      await sample(/Mic off · 0.3 s clip/);
+    };
+    await compare();
     assert.match(await get("#sampleRows").textContent(), /2 word edits.*Exact words.*<i>yes<\/i>/);
     assert.match(await get("#sampleRows").textContent(), /\d+ ms/);
     assert(await get("#audioSettings").evaluate((el) => el.scrollWidth <= el.clientWidth));
     assert.equal(await get("#sampleRows i").count(), 0);
-    assert.match(await get("#sampleWake").textContent(), /Whisper Base · Match/);
+    assert.match(await wake.textContent(), /Offline wake check · Whisper Base · Exact match\.$/);
+    await recovery.check();
+    assert.equal(await wake.textContent(), "");
+    await compare();
+    assert.match(await wake.textContent(), /No exact match\. Experimental check recovered a match/);
+    await prompt.selectOption("Hey Athena");
+    assert.match(await get("#sampleHelp").textContent(), /requires “Hey”/);
+    assert.equal(await wake.textContent(), "");
+    await compare();
+    assert.match(await wake.textContent(), /No exact match\. Experimental check found no match/);
+    await compare();
+    assert.match(await wake.textContent(), /No exact match\. Transcript ineligible/);
+    await compare();
+    assert.match(await wake.textContent(), /No exact match\. Experimental check unavailable/);
     assert.equal(await get("#messages").textContent(), "");
-    await get("#samplePrompt").selectOption({ index: 1 });
+    await prompt.selectOption("Hey Jarvis");
+    assert(await recovery.isHidden());
+    assert(!(await recovery.isChecked()));
+    assert.equal(await wake.textContent(), "");
     assert.equal(await get("#sampleRows").textContent(), "");
     await click("#sampleRecord");
     await sample(/Recording/);
@@ -102,10 +132,8 @@ async function calibrationSmoke(app, page, temp) {
     });
   }
   await assertHidden(app);
-  await click("[data-page=settings]");
-  await click("#useJarvis");
-  await get("#wakeCurrent").filter({ hasText: "Hey Jarvis" }).waitFor();
-  await click("[data-page=home]");
+  assert.equal(await get("#voiceMode option:checked").textContent(), "Hey Jarvis");
+  assert.equal(await get("#orb").getAttribute("aria-pressed"), "false");
 }
 
 module.exports = { prepareCalibrationSmoke, calibrationSmoke };

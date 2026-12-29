@@ -9,6 +9,14 @@
 #samplePrompt {
   margin-top: 6px;
 }
+#sampleExperiment {
+  margin-top: 12px;
+}
+#sampleExperiment label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
 #calibration > .row {
   margin-block: 14px;
 }
