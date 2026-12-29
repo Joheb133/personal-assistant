@@ -328,7 +328,9 @@ def test_audio_options_preserve_a_review_before_worker_delivery(
 
 
 @pytest.mark.parametrize("op", ["stop", "cancel"])
-def test_calibration_reader_ends_capture_while_controller_stalled(room, monkeypatch, op):
+def test_calibration_reader_ends_capture_while_controller_stalled(
+    room, monkeypatch, op
+):
     from brain import room_calibration
 
     client, events = room
@@ -395,6 +397,48 @@ def test_calibration_reader_ends_capture_while_controller_stalled(room, monkeypa
         lines.put(b"")
         reader.join(2)
         assert not reader.is_alive()
+
+
+@pytest.mark.parametrize("gap", ["synthesis", "playback"])
+def test_calibration_refuses_in_flight_speech_and_leaves_playback_alone(
+    room, monkeypatch, gap
+):
+    from brain.room_calibration import blocked
+
+    client, events = room
+    devices = Mock()
+    monkeypatch.setitem(sys.modules, "sounddevice", devices)
+    speaker = client.speaker
+    entered, release = Event(), Event()
+    model = Mock()
+    speaker.factory = lambda: model
+
+    def stall(value):
+        entered.set()
+        assert release.wait(3)
+        return value
+
+    if gap == "synthesis":
+        model.create.side_effect = lambda *a, **kw: stall(("sample", 24000))
+    else:
+        model.create.return_value = ("sample", 24000)
+        get = speaker.audio.get
+        monkeypatch.setattr(speaker.audio, "get", lambda **kw: stall(get(**kw)))
+    speaker.feed("A short reply.", True)
+    try:
+        assert entered.wait(1)
+        assert speaker.text.empty() and speaker.audio.empty()
+        assert not speaker.speaking.is_set()
+        client.dispatch("calibrate", {"op": "start", "request": 1, "wake": None})
+        assert "playback" in events[-1][1]["error"]
+        devices.RawInputStream.assert_not_called()
+    finally:
+        release.set()
+    deadline = time.monotonic() + 2
+    while blocked(client):
+        assert time.monotonic() < deadline
+        time.sleep(0.005)
+    speaker.output.assert_called_once_with("sample", 24000, speaker.stop)
 
 
 @pytest.mark.parametrize("kind", ["answer", "lookup", "context"])

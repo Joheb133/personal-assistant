@@ -29,9 +29,7 @@ def blocked(room):
     if (
         room.running_turn is not None
         or (room.native and not room.native.delivered)
-        or room.speaker.speaking.is_set()
-        or not room.speaker.text.empty()
-        or not room.speaker.audio.empty()
+        or room.speaker.playback_pending()
         or any(
             job and not job.finished
             for job in (room.coordinator.side, room.coordinator.work)
