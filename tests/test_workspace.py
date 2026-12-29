@@ -473,8 +473,9 @@ def _comparison_worker(root, mode):
             finished.set()
 
     trial.run = compare
-    if mode in ("queued", "race", "other_pipe"):
-        # Deliver queued results before the watchdog gets a single turn.
+    immediate = mode in ("close_fast", "redirect_fast")
+    if immediate or mode in ("queued", "race", "other_pipe"):
+        # Exercise the worker and delivery checks before the watchdog runs.
         client._watch_output = lambda _: None
 
     def redirect():
@@ -501,15 +502,18 @@ def _comparison_worker(root, mode):
         assert entered.wait(2)
         client.push_state()
         devices.RawInputStream.return_value.close.assert_called_once()
-        if mode in ("close", "redirect"):
-            if mode == "close":
+        if immediate or mode in ("close", "redirect"):
+            if mode in ("close", "close_fast"):
                 os.close(sys.stdout.fileno())
             else:
                 redirect()
-            # Controller and first recognizer both stalled, stdin still open.
-            revoked = trial.cancelled.wait(1)
+            if not immediate:
+                # Controller and first recognizer both stalled, stdin still open.
+                assert trial.cancelled.wait(1)
         release.set()
         assert finished.wait(2)
+        if immediate:
+            assert trial.cancelled.is_set() and trial.events.qsize() == 1
         if mode == "backlog":
             redirect()
             assert client.inbox.get(timeout=1) is None
@@ -538,8 +542,8 @@ def _comparison_worker(root, mode):
             client._output_available = redirect_after_check
         client.push_state()
         client.receive()
-        if mode in ("close", "redirect"):
-            assert revoked and len(calls) == 1
+        if immediate or mode in ("close", "redirect"):
+            assert len(calls) == 1
         else:
             assert len(calls) == 3
         if mode == "normal":
@@ -554,7 +558,18 @@ def _comparison_worker(root, mode):
 
 
 @pytest.mark.parametrize(
-    "mode", ["normal", "close", "redirect", "backlog", "queued", "other_pipe", "race"]
+    "mode",
+    [
+        "normal",
+        "close",
+        "redirect",
+        "close_fast",
+        "redirect_fast",
+        "backlog",
+        "queued",
+        "other_pipe",
+        "race",
+    ],
 )
 def test_comparison_only_reaches_original_pipe(tmp_path, mode):
     code = (
@@ -579,7 +594,7 @@ def test_comparison_only_reaches_original_pipe(tmp_path, mode):
     for path in tmp_path.rglob("*"):
         if path.is_file():
             assert b"synthetic-private-" not in path.read_bytes()
-    if mode in ("redirect", "backlog", "queued", "race"):
+    if mode in ("redirect", "redirect_fast", "backlog", "queued", "race"):
         assert not (tmp_path / "redirect").read_bytes()
     assert worker.returncode == 0 and not errors, errors
     packets = [json.loads(line) for line in output.splitlines()]

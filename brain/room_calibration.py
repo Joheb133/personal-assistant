@@ -211,7 +211,16 @@ class Trial:
         finally:
             raw.clear()
 
-    def run(self, listener, expected, hints, phrase, experimental):
+    def run(self, listener, expected, hints, phrase, experimental, output_available):
+        def active():
+            # A recognizer can finish before the next output watchdog tick.
+            # Check at each handoff before sharing the clip with another model.
+            if self.cancelled.is_set():
+                return False
+            if output_available is not None and not output_available():
+                self.cancel()
+            return not self.cancelled.is_set()
+
         try:
             if not listener.lock.acquire(blocking=False):
                 raise ValueError
@@ -226,14 +235,12 @@ class Trial:
                 return
             rows = {}
             for name in (PARAKEET, BASE, TURBO):
-                if self.cancelled.is_set():
+                if not active():
                     return
                 start = time.perf_counter()
                 row = {"name": name}
                 try:
                     words = _words(name, pcm, hints, self.cancelled)
-                    if self.cancelled.is_set():
-                        return
                     if not isinstance(words, str) or len(words) > 4096:
                         raise ValueError
                     rows[name] = words
@@ -242,10 +249,13 @@ class Trial:
                     )
                 except Exception:  # noqa: BLE001 - no native diagnostics in IPC or logs
                     row["unavailable"] = True
+                if not active():
+                    return
                 self.events.put({"stage": "result", "row": row})
-            if phrase and not self.cancelled.is_set():
+            if phrase and active():
                 wake = _wake(rows, pcm, recognizer, hints, phrase, experimental)
-                self.events.put({"stage": "wake", "wake": wake})
+                if active():
+                    self.events.put({"stage": "wake", "wake": wake})
         except Exception:  # noqa: BLE001 - driver errors can contain private details
             self.events.put(
                 {"error": "Check the saved microphone and channel, then try again."}
@@ -265,7 +275,7 @@ class Calibration:
         if self.current:
             self.current.cancel()
 
-    def dispatch(self, room, data):
+    def dispatch(self, room, data, *, output_available=None):
         op = data.get("op")
         request = data.get("request")
         if type(request) is not int or request < 1:
@@ -315,6 +325,7 @@ class Calibration:
             listener.engine.hotwords,
             phrase,
             experimental,
+            output_available,
         )
         self.current = trial
         Thread(target=trial.run, args=args, daemon=True).start()

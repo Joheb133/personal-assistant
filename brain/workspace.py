@@ -445,7 +445,9 @@ class Workspace(Client):
             if starting and not self._output_available():
                 return self.close()
             previous = self.calibration.current
-            self.calibration.dispatch(self, data)
+            self.calibration.dispatch(
+                self, data, output_available=self._output_available if starting else None
+            )
             trial = self.calibration.current
             if starting and trial and trial is not previous:
                 Thread(target=self._watch_output, args=(trial,), daemon=True).start()
