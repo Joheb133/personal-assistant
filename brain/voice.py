@@ -387,6 +387,8 @@ class Speaker:
         self._link_prefix = ""
         self.last_phrase = ""
         self._queue_lock = Lock()
+        # Idle synthesis has no queue entry for microphone calibration to see.
+        self.preparation_lock = Lock()
         self._worker_for = None
         self.progress = []
         self._progress_lock = Lock()
@@ -420,6 +422,8 @@ class Speaker:
         self._audible = True
         if waiting_cue:
             self._start()
+            if self.stop.is_set():
+                return
             Thread(
                 target=self._waiting_cue, args=(self.stop, self.recording), daemon=True
             ).start()
@@ -582,8 +586,27 @@ class Speaker:
             launch = not self.started
             owner = self.stop
             self._worker_for = owner
-        if launch:
-            Thread(target=self._render, args=(owner,), daemon=True).start()
+        if not launch:
+            return
+        while owner is not None:
+            try:
+                Thread(target=self._render, args=(owner,), daemon=True).start()
+                return
+            except Exception:  # noqa: BLE001 - the worker never took ownership
+                owner = self._startup_failed(owner)
+
+    def _startup_failed(self, owner):
+        """Retire a failed worker, or retry for a newer request made during startup."""
+        with self._queue_lock:
+            if owner is not self.stop and self._worker_for is self.stop:
+                return self.stop
+            self._worker_for = None
+            if owner is not self.stop:
+                return None
+            owner.set()
+            self._discard_queued()
+        self.error("Kokoro unavailable. Check local voice setup.")
+        return None
 
     def _enqueue(self, job):
         owner = self.stop
@@ -743,11 +766,15 @@ class Speaker:
             self._voice_key(voice, speed),
         ):
             return
+        if not self.preparation_lock.acquire(blocking=False):
+            return
         try:
             clip = model.create(reply.pieces[index], voice, speed=1.05 * speed)
             reply.prepared = (index, self._voice_key(voice, speed), clip)
         except Exception:  # noqa: BLE001 - normal playback can retry on demand
             reply.prepared = (index, self._voice_key(voice, speed), None)
+        finally:
+            self.preparation_lock.release()
 
     def _render(self, owner):
         while not self.closed.is_set():
@@ -756,18 +783,9 @@ class Speaker:
                 Thread(target=self._play, daemon=True).start()
                 break
             except Exception:  # noqa: BLE001 - isolate local device and native model failures
-                with self._queue_lock:
-                    if owner is not self.stop and self._worker_for is self.stop:
-                        # A new generation requested playback while we loaded.
-                        owner = self.stop
-                        continue
-                    self._worker_for = None
-                    if owner is not self.stop:
-                        return
-                    owner.set()
-                    self._discard_queued()
-                self.error("Kokoro unavailable. Check local voice setup.")
-                return
+                owner = self._startup_failed(owner)
+                if owner is None:
+                    return
         cue = None
         presence = None
         cached_voice = None

@@ -12,6 +12,7 @@ BLOCK = 320
 PARAKEET = "Parakeet"
 BASE = "Whisper Base"
 TURBO = voice.TURBO
+BUSY = "Wait for the current work or playback to finish."
 
 
 def blocked(room):
@@ -37,7 +38,7 @@ def blocked(room):
             for job in (room.coordinator.side, room.coordinator.work)
         )
     ):
-        return "Wait for the current work or playback to finish."
+        return BUSY
     return ""
 
 
@@ -215,7 +216,16 @@ class Trial:
         finally:
             raw.clear()
 
-    def run(self, listener, expected, hints, phrase, experimental, output_available):
+    def run(
+        self,
+        listener,
+        expected,
+        hints,
+        phrase,
+        experimental,
+        output_available,
+        preparation_lock,
+    ):
         def active():
             # A recognizer can finish before the next output watchdog tick.
             # Check at each handoff before sharing the clip with another model.
@@ -265,6 +275,9 @@ class Trial:
                 {"error": "Check the saved microphone and channel, then try again."}
             )
         finally:
+            # Cancellation can precede the end of inference. Only the worker
+            # knows when it is safe to prepare another lesson clip.
+            preparation_lock.release()
             # A result may have raced cancellation between its check and put.
             if self.cancelled.is_set():
                 self._discard()
@@ -323,6 +336,7 @@ class Calibration:
             room.emit("calibration", request=request, stage="cancelled")
             return
         listener = room.listener
+        preparation_lock = room.speaker.preparation_lock
         args = (
             listener,
             (data.get("input"), data.get("channel")),
@@ -330,9 +344,22 @@ class Calibration:
             phrase,
             experimental,
             output_available,
+            preparation_lock,
         )
+        if not preparation_lock.acquire(blocking=False):
+            room.emit("calibration", request=request, error=BUSY)
+            return
         self.current = trial
-        Thread(target=trial.run, args=args, daemon=True).start()
+        try:
+            Thread(target=trial.run, args=args, daemon=True).start()
+        except Exception:  # noqa: BLE001 - no worker to release the reservation
+            self.current = None
+            preparation_lock.release()
+            room.emit(
+                "calibration",
+                request=request,
+                error="Couldn't start the test. Try again.",
+            )
 
     def poll(self, room):
         trial = self.current
