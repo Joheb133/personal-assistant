@@ -343,11 +343,10 @@ class Workspace(Client):
             self.editor.set(_text(data))
             self.listen()
         elif action == "discardDictation":
-            # Clearing the composer retires only the dictation it displayed.
-            # A delayed edit cannot detach newer speech from its onset.
+            # The displayed draft can be cleared during another recording.
+            # Its ID expires on delivery, and the new onset stays independent.
             if (
                 self.dictated
-                and not self.dictating
                 and type(data.get("id")) is int
                 and data["id"] == self.dictation_version
             ):

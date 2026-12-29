@@ -418,6 +418,50 @@ def test_replacing_a_mixed_draft_retires_only_the_displayed_dictation(
     assert not ui.chat.sent
 
 
+@pytest.mark.parametrize("stale_onset", [False, True])
+def test_clear_during_second_dictation_keeps_only_its_own_onset(
+    stored_ui, monkeypatch, stale_onset
+):
+    ui = stored_ui
+    ref = deletion_preview(ui)
+    monkeypatch.setattr(ui.listener, "start", lambda mode: None)
+    ui.dispatch("dictate", {"text": ""})
+    tag = ui.listener.stop = Event()
+    ui.listener.emit(tag, "onset", "")
+    ui.listener.emit(tag, "voice", "Yesterday")
+    ui.tick()
+    old = ui.dictation_version
+    assert ui.dictated == "Yesterday"
+
+    ui.dispatch("toolsBlur", {})
+    ui.acknowledge(ui.pending_display)
+    ui.dispatch("dictate", {"text": ui.dictated})
+    tag = ui.listener.stop = Event()
+    if stale_onset:
+        ui.listener.emit(tag, "onset", "")
+        ui.tick()
+        ui.dispatch("toolsBlur", {})
+        ui.acknowledge(ui.pending_display)
+    ui.dispatch("discardDictation", {"id": old})
+    if not stale_onset:
+        ui.listener.emit(tag, "onset", "")
+    ui.listener.emit(tag, "voice", "Yes")
+    ui.tick()
+    ui.dispatch("discardDictation", {"id": old})
+    assert ui.dictated == "Yes" and ui.dictated_origin
+    ui.dispatch(
+        "send", {"mode": "Discuss", "text": "Yes", "reviewId": ui.review_version}
+    )
+    wait(ui, lambda: ui.running_turn is None)
+    if stale_onset:
+        assert ui.service.read_memory(ref)
+        assert "review changed" in ui.status.get()
+    else:
+        with pytest.raises(KeyError):
+            ui.service.read_memory(ref)
+    assert not ui.chat.sent
+
+
 @pytest.mark.parametrize(
     "words",
     ["Cancel all.", "Stop listening.", "Privacy pause.", "No, explain the keel."],
