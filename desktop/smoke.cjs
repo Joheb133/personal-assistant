@@ -6,6 +6,7 @@ const path = require("node:path");
 const os = require("node:os");
 const { smokeEnvironment, launchHidden, assertHidden } = require("./smoke-app.cjs");
 const { prepareAudioSmoke, audioSmoke } = require("./audio-smoke.cjs");
+const { prepareCalibrationSmoke, calibrationSmoke } = require("./calibration-smoke.cjs");
 
 async function smoke() {
   const root = path.dirname(__dirname);
@@ -18,6 +19,7 @@ async function smoke() {
   let app;
   try {
     prepareAudioSmoke(env, temp);
+    prepareCalibrationSmoke(temp);
     app = await launchHidden(temp, env);
     const errors = [];
     app.process().stderr.on("data", (data) => {
@@ -59,6 +61,7 @@ async function smoke() {
       );
       await capture("start");
       await audioSmoke(page, temp, capture);
+      await calibrationSmoke(app, page, temp);
       await require("./tools-smoke.cjs")(page, simulate);
       await click("#collapse");
       await get("#rail").waitFor({ state: "hidden" });
