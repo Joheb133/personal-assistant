@@ -1,10 +1,15 @@
-"""Windows account and model picker shared by the desktop and Study Along."""
+"""Athena's account and model picker. Keep OAuth, tokens and provider work in Python."""
 
-import queue
+import argparse
+import json
+import os
 import subprocess
 import sys
 import webbrowser
+from pathlib import Path
+from queue import Empty, SimpleQueue
 from threading import Event, Thread
+from uuid import uuid4
 
 from .plan_auth import USAGE, Accounts, PlanError
 from .plan_chat import PlanChat
@@ -12,9 +17,17 @@ from .provider_budget import BudgetError, ProviderBudget
 
 
 def launch():
-    subprocess.Popen(
-        [sys.executable, "-m", "brain.model_settings"],
-        creationflags=subprocess.CREATE_NO_WINDOW,
+    """Open just the picker, even if the configured provider won't start."""
+    root = Path(__file__).resolve().parents[1]
+    desktop = root / "desktop"
+    shell = desktop / "node_modules" / "electron" / "dist" / "electron.exe"
+    if not shell.is_file():
+        raise SystemExit("Install Athena first with npm ci --prefix desktop.")
+    env = dict(os.environ, AI_TEACHER_UI_PYTHON=sys.executable)
+    env.pop("ELECTRON_RUN_AS_NODE", None)
+    env.pop("AI_TEACHER_UI_ARGS", None)
+    return subprocess.Popen(
+        [str(shell), str(desktop), "--assistant-models"], cwd=root, env=env
     )
 
 
@@ -36,233 +49,204 @@ def check_models(store, client, names, budget):
             slot.release()
 
 
-def main():
-    import tkinter as tk
-    from tkinter import messagebox, ttk
+class ModelSettings:
+    """One allowance per window. Only current, account-bound choices can be tested."""
 
-    root = tk.Tk()
-    root.title("Assistant Models")
-    bar = ttk.Frame(root, padding=18)
-    bar.pack(fill="both", expand=True)
-    bar.columnconfigure(0, weight=1)
-    store = Accounts()
-    budget = ProviderBudget(plan=True)
-    results = queue.Queue()
-    pending = False
-    clients = []
-    models = {}
-    status = tk.StringVar()
-    active = tk.StringVar()
-    ttk.Label(bar, textvariable=active, font=("Segoe UI", 11, "bold")).grid(
-        row=0, columnspan=3, sticky="w"
-    )
-    ttk.Label(
-        bar,
-        text="Settings apply to new desktop and Study Along sessions. ChatGPT receives submitted questions, recent turns and relevant lesson text. Selected images, enabled note excerpts and sources for requested drafts or research also go to OpenAI. Approved Wikipedia lookups send the search terms to Wikipedia. Audio and indexing stay local.",
-        wraplength=515,
-    ).grid(row=1, columnspan=3, sticky="w", pady=10)
-    account = ttk.Combobox(bar, state="readonly", width=36)
-    account.grid(row=2, columnspan=2, sticky="ew", pady=5)
-    picker = ttk.Combobox(bar, state="readonly", width=36)
-    picker.grid(row=4, columnspan=2, sticky="ew", pady=6)
-    ttk.Label(
-        bar,
-        text="Optional second model for “Quick answer” requests, simple facts, brief conversation, clarifications and short side questions. Both models use the same ChatGPT account.",
-        wraplength=510,
-    ).grid(row=5, columnspan=3, sticky="w")
-    quick = ttk.Combobox(bar, state="readonly", width=36)
-    quick.grid(row=6, columnspan=2, sticky="ew", pady=6)
-    ttk.Label(
-        bar,
-        text="ChatGPT controls plan allowance and credit use. The app can limit requests but cannot cap charges. Enabling sends one short test prompt per selected model.",
-        wraplength=510,
-    ).grid(row=7, columnspan=3, sticky="w", pady=5)
-    ttk.Label(bar, textvariable=status, wraplength=510).grid(
-        row=9, columnspan=3, sticky="w", pady=8
-    )
-    buttons = []
+    def __init__(self):
+        self.budget = ProviderBudget(plan=True)
+        self.store = None
+        self.accounts = {}
+        self.models = {}
+        self.loaded = None
+        self.pending = False
+        self.results = SimpleQueue()
 
-    def refresh(chosen=None):
-        with store.locked() as data:
-            current = data["active"]
-            active.set(
-                "Using ChatGPT plan · "
-                + current[1]
-                + (" · Quick " + data["quick"] if data.get("quick") else "")
-                if current
-                else "Local · Ollama"
-            )
-            clients[:] = list(data["accounts"]) + [None]
-            labels = [
-                p["email"]
-                + " · "
-                + c[-6:]
-                + ("" if p.get("refresh_token") else " (signed out)")
-                for c, p in data["accounts"].items()
-            ]
-            account["values"] = labels + ["Add a ChatGPT account"]
-            account.current(clients.index(chosen or (current and current[0])))
-        clear()
-
-    def clear(*_):
-        models.clear()
-        picker.set("")
-        picker["values"] = []
-        quick.set("Use main model")
-        quick["values"] = []
-        status.set(
-            "Choose Continue with ChatGPT or load models for a connected account."
-        )
-
-    def selected_client():
-        return clients[account.current()]
-
-    def poll():
-        nonlocal pending
-        try:
-            ok, value, success = results.get_nowait()
-        except queue.Empty:
-            root.after(100, poll)
+    def start(self, data):
+        # The room's event loop owns pending and publishes completed jobs.
+        if self.pending:
             return
-        pending = False
-        for button in buttons:
-            button.configure(state="normal")
-        account.configure(state="readonly")
-        picker.configure(state="readonly")
-        quick.configure(state="readonly")
-        if ok:
-            success(value)
-        else:
-            status.set(value)
-
-    def start(message, work, success):
-        nonlocal pending
-        if pending:
-            return
-        pending = True
-        status.set(message)
-        for widget in [account, picker, quick, *buttons]:
-            widget.configure(state="disabled")
 
         def run():
-            try:
-                results.put((True, work(), success))
-            except (PlanError, BudgetError) as exc:
-                results.put((False, str(exc), None))
-            except Exception:  # noqa: BLE001 - keep credentials and HTTP diagnostics private
-                results.put(
-                    (
-                        False,
-                        "Could not verify the connection. Check your network and try signing in again.",
-                        None,
-                    )
-                )
+            self.results.put(self.handle(data))
 
+        self.pending = True
         Thread(target=run, daemon=True).start()
-        root.after(100, poll)
 
-    def load():
-        client = selected_client()
-        if not client:
-            status.set("Continue with ChatGPT to add an account.")
-            return
+    def poll(self):
+        if self.pending:
+            try:
+                result = self.results.get_nowait()
+            except Empty:
+                return None
+            self.pending = False
+            return result
+        return None
 
-        def show(choices):
-            models.update(choices)
-            picker["values"] = [f"{name} ({slug})" for slug, name in choices.items()]
-            quick["values"] = ["Use main model", *picker["values"]]
-            with store.locked() as data:
-                active_pair = data["active"]
-                same = active_pair and active_pair[0] == client
-                main = active_pair[1] if same else None
-                other = data.get("quick") if same else None
-            picker.current(list(models).index(main) if main in models else 0)
-            quick.current(1 + list(models).index(other) if other in models else 0)
-            status.set("Select a model, then choose Test and use.")
-
-        clear()
-        start("Loading your model list…", lambda: store.models(client), show)
-
-    def signin():
-        client = selected_client()
-
-        def signed(issued):
-            refresh(issued)
-            load()
-
-        start(
-            "Complete sign-in in your browser within five minutes.",
-            lambda: store.signin(client),
-            signed,
-        )
-
-    def enable():
-        if picker.current() < 0:
-            status.set("Load models and select one first.")
-            return
-        client, model = selected_client(), list(models)[picker.current()]
-        other = list(models)[quick.current() - 1] if quick.current() > 0 else None
-
-        def test():
-            models_to_test = [model]
-            if other and other != model:
-                models_to_test.append(other)
-            check_models(store, client, models_to_test, budget)
-            store.select(client, model, quick=other)
-            with store.locked(write=True) as data:
-                welcome = not data.get("welcomed")
-                data["welcomed"] = True
-            return welcome
-
-        def done(welcome):
-            refresh()
-            status.set(
-                "Model verified. Restart the desktop or start a new Study Along session."
-            )
-            if welcome:
-                messagebox.showinfo(
-                    "Using your ChatGPT plan",
-                    "Eligible requests now use your ChatGPT plan. Manage usage and limits in ChatGPT settings.",
+    def handle(self, data):
+        try:
+            if any(
+                os.getenv(flag) == "1"
+                for flag in ("AI_TEACHER_PRACTICE", "AI_TEACHER_LOCAL_ONLY")
+            ):
+                raise PlanError(
+                    "Model settings are unavailable in local-only sessions."
                 )
+            if self.store is None:
+                self.store = Accounts()
+            return self._command(data)
+        except (PlanError, BudgetError) as exc:
+            return {"error": str(exc)}
+        except Exception:  # noqa: BLE001 - never forward credentials or diagnostics
+            return {
+                "error": "Could not access model settings. Check your connection, "
+                "refresh accounts or try signing in again."
+            }
 
-        start("Testing access with a short prompt…", test, done)
+    def _refresh(self, message="", chosen=None):
+        self.accounts.clear()
+        self.models.clear()
+        self.loaded = None
+        with self.store.locked() as data:
+            active = data["active"]
+            selected = chosen or (active and active[0])
+            accounts = []
+            current = ""
+            for number, (client, profile) in enumerate(data["accounts"].items(), 1):
+                key = uuid4().hex
+                self.accounts[key] = client
+                if client == selected:
+                    current = key
+                accounts.append(
+                    {
+                        "id": key,
+                        "label": f"{number} · {profile['email']}",
+                        "connected": bool(profile.get("refresh_token")),
+                    }
+                )
+            default = "Local · Ollama"
+            if active:
+                default = "ChatGPT plan · " + active[1]
+                if quick := data.get("quick"):
+                    default += " · Quick " + quick
+            return {
+                "accounts": accounts,
+                "selected": current,
+                "default": default,
+                "message": message,
+            }
 
-    def signout():
-        client = selected_client()
-        if not client:
-            return
+    def _load(self, client):
+        self.loaded = None
+        self.models.clear()
+        choices = self.store.models(client)
+        with self.store.locked() as data:
+            active = data["active"]
+            same = active and active[0] == client
+            main = active[1] if same else None
+            quick = data.get("quick") if same else None
+        if not choices:
+            raise PlanError("No models available for this ChatGPT account.")
+        self.loaded = client
+        self.models = {uuid4().hex: slug for slug in choices}
+        return {
+            "models": [
+                {"id": key, "label": f"{choices[slug]} ({slug})"}
+                for key, slug in self.models.items()
+            ],
+            "main": next((k for k, v in self.models.items() if v == main), ""),
+            "quick": next((k for k, v in self.models.items() if v == quick), ""),
+        }
 
-        def done(revoked):
-            refresh()
-            status.set(
-                "Signed out."
-                if revoked
-                else "Signed out locally. Remote revocation unconfirmed. Disconnect in ChatGPT settings."
+    def _command(self, data):
+        command = data.get("command")
+        if data == {"command": "refresh"}:
+            return self._refresh()
+        if data == {"command": "usage"}:
+            if not webbrowser.open(USAGE):
+                raise PlanError("Could not open your default browser.")
+            return {"message": "Opened ChatGPT usage in your browser."}
+        if data == {"command": "local"}:
+            self.store.select()
+            return self._refresh(
+                "Local Ollama selected. Restart Athena or start a new Study Along session."
             )
-
-        start("Signing out…", lambda: store.signout(client), done)
-
-    def local():
-        store.select()
-        refresh()
-        status.set(
-            "Local selected. Restart the desktop or start a new Study Along session."
+        key = data.get("account")
+        if not isinstance(key, str) or (key and key not in self.accounts):
+            raise PlanError("Refresh accounts and choose one again.")
+        client = self.accounts.get(key)
+        if set(data) == {"command", "account"}:
+            if command == "signin":
+                self.models.clear()
+                issued = self.store.signin(client)
+                return self._refresh("Signed in.", issued)
+            if client and command == "load":
+                return self._load(client)
+            if client and command == "signout":
+                revoked = self.store.signout(client)
+                return self._refresh(
+                    "Signed out."
+                    if revoked
+                    else "Signed out locally. Remote revocation unconfirmed. "
+                    "Disconnect in ChatGPT settings."
+                )
+        if (
+            command != "enable"
+            or set(data) != {"command", "account", "main", "quick"}
+            or not client
+            or self.loaded != client
+            or not isinstance(data["main"], str)
+            or data["main"] not in self.models
+            or not isinstance(data["quick"], str)
+            or (data["quick"] and data["quick"] not in self.models)
+        ):
+            raise PlanError("Load models for this account and select a model first.")
+        main = self.models[data["main"]]
+        quick = self.models.get(data["quick"])
+        if quick == main:
+            quick = None
+        check_models(
+            self.store, client, [main, quick] if quick else [main], self.budget
         )
+        self.store.select(client, main, quick=quick)
+        with self.store.locked(write=True) as saved:
+            welcome = not saved.get("welcomed")
+            saved["welcomed"] = True
+        message = "Model verified. Restart Athena or start a new Study Along session."
+        if welcome:
+            message += " Eligible requests use your ChatGPT plan. Manage usage and limits in ChatGPT settings."
+        return self._refresh(message)
 
-    def button(row, col, text, command, span=1):
-        item = ttk.Button(bar, text=text, command=command)
-        item.grid(row=row, column=col, columnspan=span, sticky="ew", padx=3, pady=4)
-        buttons.append(item)
 
-    button(2, 2, "Sign out", signout)
-    button(3, 0, "Continue with ChatGPT", signin)
-    button(3, 1, "Load models", load)
-    button(3, 2, "Manage usage", lambda: webbrowser.open(USAGE))
-    button(4, 2, "Test and use", enable)
-    button(8, 0, "Use local Ollama", local)
-    account.bind("<<ComboboxSelected>>", clear)
-    refresh()
-    root.mainloop()
+def serve(stream, output):
+    """Dedicated shortcut process. No session, vault, microphone or provider startup."""
+    settings = ModelSettings()
+    while line := stream.readline(4097):
+        if len(line) > 4096 or not line.endswith(b"\n"):
+            return
+        try:
+            packet = json.loads(line)
+        except ValueError:
+            return
+        if (
+            not isinstance(packet, dict)
+            or packet.get("action") != "models"
+            or not isinstance(packet.get("data"), dict)
+        ):
+            return
+        result = settings.handle(packet["data"])
+        print(json.dumps({"event": "models", **result}), file=output, flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--host", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument(
+        "--open", action="store_true", help="Open Assistant Models in Athena"
+    )
+    if parser.parse_args().host:
+        serve(sys.stdin.buffer, sys.stdout)
+    else:
+        raise SystemExit(launch().wait())
 
 
 if __name__ == "__main__":

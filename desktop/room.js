@@ -603,6 +603,9 @@ function connected(packet) {
 }
 window.room.onEvent((packet) => {
   switch (packet.event) {
+    case "models":
+      modelSettings.receive(packet);
+      break;
     case "ready":
       connected(packet);
       break;
@@ -659,6 +662,7 @@ window.room.onEvent((packet) => {
       notice(packet.text);
       break;
     case "offline":
+      if (window.room.modelsOnly) return modelSettings.offline();
       ready = false;
       reset();
       document.body.classList.remove("connected");
@@ -713,8 +717,8 @@ $("briefing").onclick = () => {
 $("cancelWork").onclick = () => perform("background", { choice: "cancel_work" });
 $("backAnswer").onclick = () => perform("background", { choice: "continue" });
 $("dismissSide").onclick = () => perform("dismissSide");
-$("models").onclick = () => perform("models");
-$("model").onclick = () => visit("settings");
+$("models").onclick = () => modelSettings.open();
+$("model").onclick = () => (ready && !host.practice ? modelSettings.open() : visit("settings"));
 $("stop").onclick = () => perform("interrupt");
 $("quickVoice").onclick = $("orb").onclick = setMic;
 function saveWake(phrase) {
@@ -753,6 +757,10 @@ document.addEventListener("pointerdown", (event) => {
   if (!event.target.closest("#session,#tools")) document.body.classList.remove("panel");
 });
 document.addEventListener("keydown", (event) => {
+  if (window.room.modelsOnly) {
+    if (event.key === "Escape") window.close();
+    return;
+  }
   if (event.key === "Escape") {
     event.preventDefault();
     perform("pause");
@@ -766,3 +774,4 @@ document.addEventListener("keydown", (event) => {
 shuffle();
 fit();
 perform("ready");
+if (window.room.modelsOnly) modelSettings.open();

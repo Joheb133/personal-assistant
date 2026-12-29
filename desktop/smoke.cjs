@@ -11,7 +11,7 @@ async function smoke() {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "luna-room-"));
   const env = {
     ...process.env,
-    AI_TEACHER_UI_PYTHON: path.join(root, ".venv", "Scripts", "python.exe"),
+    AI_TEACHER_UI_PYTHON: process.env.AI_TEACHER_UI_PYTHON || path.join(root, ".venv", "Scripts", "python.exe"),
     AI_TEACHER_UI_ARGS: "[]",
     AI_TEACHER_EMBEDDINGS: "off",
     AI_TEACHER_LOCAL_ONLY: "1",
@@ -229,7 +229,7 @@ async function smoke() {
       fs.rmSync(temp, { recursive: true, force: true, maxRetries: 4 });
   }
 }
-smoke().catch((error) => {
+smoke().then(() => require("./models-smoke.cjs")()).catch((error) => {
   console.error(error);
   process.exitCode = 1;
 });

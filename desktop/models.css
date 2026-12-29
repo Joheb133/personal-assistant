@@ -1,0 +1,164 @@
+#modelWindowBar {
+  height: 54px;
+}
+.modelsOnly {
+  background: radial-gradient(ellipse at top, #28243e, var(--bg) 73%);
+  min-height: 100dvh;
+}
+#modelSettings[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  width: min(680px, 92vw);
+  max-height: calc(100dvh - 60px);
+  padding: 0;
+  overflow: hidden;
+  background: var(--rail);
+  font-size: 13px;
+}
+.modelsOnly #modelSettings {
+  inset: 54px 0 0;
+  margin: auto;
+  max-height: calc(100dvh - 88px);
+}
+#modelSettings > .row {
+  padding: 16px 25px;
+  background: #201f32;
+}
+#modelTitle {
+  font-size: 22px;
+  letter-spacing: -0.75px;
+  outline: none;
+}
+#modelSettings p {
+  margin: 0;
+  color: var(--soft);
+  font-size: 13px;
+  line-height: 1.55;
+}
+#modelSettings button {
+  flex: none;
+  gap: 7px;
+  font-size: 13px;
+}
+#modelSettings .glyph {
+  width: 16px;
+  height: 16px;
+}
+.modelScroll {
+  overflow: auto;
+  padding: 19px 25px;
+}
+.modelDefault {
+  display: flex;
+  gap: 13px;
+  align-items: center;
+  padding: 14px 16px;
+  margin-bottom: 12px;
+  background: #292441;
+  border: 1px solid #3e365e;
+  border-radius: 12px;
+}
+.modelDefault div {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.modelDefault small {
+  display: block;
+  font-size: 12px;
+  color: #cec1eb;
+}
+.modelDefault strong {
+  display: block;
+  margin-top: 3px;
+  font-size: 15px;
+}
+#modelSettings .modelDefault .glyph {
+  width: 22px;
+  height: 22px;
+  color: var(--accent);
+}
+#modelSettings label {
+  font-weight: 580;
+  min-width: 0;
+}
+#modelSettings select {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid #444158;
+  background: var(--bg);
+  color: var(--ink);
+  text-overflow: ellipsis;
+  font-weight: 450;
+}
+#modelSettings select:disabled {
+  color: #aaa6c1;
+  cursor: default;
+}
+.modelActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+  margin: 12px 0 20px;
+}
+#modelUsage {
+  margin-left: auto;
+}
+.modelChoices {
+  display: grid;
+  gap: 15px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-bottom: 9px;
+}
+.modelChoices select {
+  margin-top: 7px;
+}
+.modelNotice {
+  display: flex;
+  gap: 10px;
+  padding-top: 15px;
+  margin-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.modelNotice .glyph {
+  color: #88dbce;
+  margin-top: 2px;
+}
+#modelSettings #modelBilling {
+  margin-top: 5px;
+  font-size: 12px;
+}
+.modelFooter {
+  border-top: 1px solid var(--line);
+  gap: 22px;
+}
+#modelSettings #modelStatus {
+  color: #d3c4ff;
+}
+#modelSettings #modelStatus.problem {
+  color: #ffb4b1;
+}
+#modelSettings.busy #modelStatus::before {
+  content: "";
+  display: inline-block;
+  vertical-align: middle;
+  width: 10px;
+  height: 10px;
+  margin-right: 9px;
+  border: 2px solid #79718d;
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: modelLoad 0.9s linear infinite;
+}
+@keyframes modelLoad {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #modelSettings.busy #modelStatus::before {
+    animation: none;
+  }
+}

@@ -82,11 +82,9 @@ def test_guide_uses_two_metered_requests_with_only_selected_reference(monkeypatc
     assert "unselected" not in second and "Ctrl+K" not in second
 
 
-def test_model_settings_shares_failed_attempts_across_changes_and_retries(
-    desktop, monkeypatch
-):
-    import tkinter as tk
-
+def test_model_settings_shares_failed_attempts_across_changes_and_retries(monkeypatch):
+    monkeypatch.delenv("AI_TEACHER_LOCAL_ONLY", raising=False)
+    monkeypatch.delenv("AI_TEACHER_PRACTICE", raising=False)
     monkeypatch.setenv("AI_TEACHER_MAX_REQUESTS", "2")
     requests = transport(monkeypatch, httpx.Response(429))
     store = Mock()
@@ -100,39 +98,26 @@ def test_model_settings_shares_failed_attempts_across_changes_and_retries(
         }
     )
     monkeypatch.setattr(model_settings, "Accounts", lambda: store)
-    window = tk.Toplevel(desktop)
-    window.withdraw()
-    monkeypatch.setattr(tk, "Tk", lambda: window)
-    monkeypatch.setattr(window, "mainloop", lambda: None)
-    # Execute each background job and its UI callback synchronously.
-    monkeypatch.setattr(
-        model_settings, "Thread", lambda *, target, daemon: Mock(start=target)
-    )
-    monkeypatch.setattr(window, "after", lambda delay, callback: callback())
-    try:
-        model_settings.main()
-        frame = window.winfo_children()[0]
-        frame.grid_slaves(row=3, column=1)[0].invoke()  # Load models
-        test = frame.grid_slaves(row=4, column=2)[0]
-        picker = frame.grid_slaves(row=4, column=0)[0]
-        quick = frame.grid_slaves(row=6, column=0)[0]
-        status = frame.grid_slaves(row=9, column=0)[0].cget("textvariable")
-        quick.current(2)
-        test.invoke()  # Main fails. The unsent second request is released.
-        assert len(requests) == 1
-        test.invoke()
-        assert "Neither was sent" in window.getvar(status)
-        assert len(requests) == 1
-        quick.current(0)
-        picker.current(1)
-        test.invoke()
-        test.invoke()
-        assert "request limit" in window.getvar(status)
-        assert [json.loads(r.content)["model"] for r in requests] == ["main", "fast"]
-        assert store.token.call_count == 2
-        store.select.assert_not_called()
-    finally:
-        window.destroy()
+    picker = model_settings.ModelSettings()
+    account = picker.handle({"command": "refresh"})["selected"]
+    models = picker.handle({"command": "load", "account": account})["models"]
+    pair = {
+        "command": "enable",
+        "account": account,
+        "main": models[0]["id"],
+        "quick": models[1]["id"],
+    }
+    # Main fails. The unsent second request is released.
+    assert "limit reached" in picker.handle(pair)["error"]
+    assert len(requests) == 1
+    assert "Neither was sent" in picker.handle(pair)["error"]
+    assert len(requests) == 1
+    single = {**pair, "main": pair["quick"], "quick": ""}
+    picker.handle(single)
+    assert "request limit" in picker.handle(single)["error"]
+    assert [json.loads(r.content)["model"] for r in requests] == ["main", "fast"]
+    assert store.token.call_count == 2
+    store.select.assert_not_called()
 
 
 def test_model_settings_preflights_both_envelopes_before_testing(monkeypatch):

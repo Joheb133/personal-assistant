@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from .lesson import SUBJECTS, Lesson
 from .live import Client
+from .model_settings import ModelSettings
 from .spoken_draft import QUESTION_CHARS, RECOVERY_CHARS
 from .voice import save_wake, wake_name
 
@@ -81,6 +82,7 @@ class Workspace(Client):
         self.draft_version = 0
         self.previous_state = None
         self.last_usage = -1
+        self.model_settings = ModelSettings()
         self.subjects = {}
         self.preview = None
         super().__init__(*args)
@@ -123,6 +125,8 @@ class Workspace(Client):
         super().close()
 
     def push_state(self):
+        if result := self.model_settings.poll():
+            publish("models", **result)
         review = self.native_dialog
         task = None
         if review:
@@ -334,6 +338,8 @@ class Workspace(Client):
             "last 1",
         ):
             self.playback(data["command"])
+        elif action == "models" and not self.practice:
+            self.model_settings.start(data)
         elif (
             action == "feedback"
             and self.offer_id

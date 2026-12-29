@@ -30,6 +30,7 @@ const commands = new Set([
   "forgetPreview",
 ]);
 contextBridge.exposeInMainWorld("room", {
+  modelsOnly: process.argv.includes("--assistant-models"),
   onEvent: (receive) => {
     ipcRenderer.on("room:event", (_, packet) => receive(packet));
   },
