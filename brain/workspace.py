@@ -13,6 +13,7 @@ from uuid import uuid4
 from .capabilities import PlayerChoice
 from .lesson import SUBJECTS, Lesson
 from .live import Client
+from .room_audio import AUDIO_COMMANDS, audio_command
 from .spoken_draft import QUESTION_CHARS, RECOVERY_CHARS
 from .voice import save_wake, wake_name
 
@@ -253,8 +254,6 @@ class Workspace(Client):
         publish("classic", visible=True)
         if tool == "lessons":
             self.lessons()
-        elif tool == "audio":
-            self.audio_settings()
         elif tool == "advanced":
             self.show_advanced()
         elif tool == "work":
@@ -334,6 +333,8 @@ class Workspace(Client):
             elif not self.heard_origin:
                 self.mode.current(MODES.index(mode))
                 self.change_mode(True)
+        elif action in AUDIO_COMMANDS:
+            publish("audio", **audio_command(self, action, data))
         elif action == "wakePhrase":
             phrase = wake_name(data.get("phrase"))
             if not self.practice:

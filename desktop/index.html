@@ -6,6 +6,8 @@
     <title>Luna · Study room</title>
     <link rel="stylesheet" href="base.css" />
     <link rel="stylesheet" href="room.css" />
+    <link rel="stylesheet" href="audio.css" />
+    <script defer src="audio.js"></script>
     <script defer src="room.js"></script>
   </head>
   <body>
@@ -306,9 +308,9 @@
                 <span>Assistant models<small id="modelName"></small></span
                 ><i data-icon="arrow-up-right"></i>
               </button>
-              <button class="setting" data-classic="audio" data-icon="headphones">
-                <span>Audio settings<small>Microphone, speakers, voice and recognition</small></span
-                ><i data-icon="arrow-up-right"></i>
+              <button class="setting" data-audio aria-haspopup="dialog" data-icon="headphones">
+                <span>Audio settings<small>Devices, voice, session spellings and feedback</small></span
+                ><i data-icon="chevron-right"></i>
               </button>
               <button class="setting" data-classic="lessons" data-icon="book-marked">
                 <span>Learning history<small>Review, correct or withdraw saved explanations</small></span
@@ -360,7 +362,8 @@
           <h3>Voice</h3>
           <button
             class="icon"
-            data-classic="audio"
+            data-audio
+            aria-haspopup="dialog"
             data-icon="sliders-horizontal"
             aria-label="Audio settings"
             title="Audio settings"
