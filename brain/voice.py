@@ -13,6 +13,7 @@ from threading import Event, Lock, Thread
 from urllib.request import urlopen
 
 from . import speech_models
+from .identity import without_address
 from .playback import Reply
 from .spoken_draft import SpokenDraft
 
@@ -652,7 +653,7 @@ def _pause_blocks(pause, text):
         return limit
     # Whisper can add punctuation in the middle of a thought. A question
     # mark on its own is not reliable enough to submit a partial transcript.
-    phrase = re.sub(r"^(?:hey )?jarvis[, ]+", "", phrase)
+    phrase = without_address(phrase)
     if re.fullmatch(
         r"(?:are you there|can you hear me|are you listening|what time is it(?: now)?|"
         r"what(?:'s| is) the time|what day is it|what(?:'s| is) today's date|"

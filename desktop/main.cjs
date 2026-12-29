@@ -131,7 +131,7 @@ app
     isolated.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
     isolated.on("will-download", (event) => event.preventDefault());
     window = new BrowserWindow({
-      title: "Luna · Study room",
+      title: modelsOnly ? "Athena · Assistant Models" : "Athena · Study room",
       width: modelsOnly ? 900 : 1376,
       height: modelsOnly ? 820 : 900,
       minWidth: 840,

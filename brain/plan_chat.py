@@ -39,7 +39,7 @@ async def response_data(response):
 def _quick_turn(request, *, side):
     """Choose one model from the learner's words, without a classification call."""
     key = request.casefold().replace("’", "'").strip(" ?.!")
-    key = re.sub(r"^(?:(?:hey )?jarvis[,.! ]+)?(?:please )?", "", key)
+    key = re.sub(r"^(?:(?:hey )?(?:athena|jarvis)[,.! ]+)?(?:please )?", "", key)
     # Whisper may put a full stop after a spoken introductory phrase.
     prefix = re.match(r"^(?:quick answer|quick question|quickly)\b[,.?!: -]*", key)
     if prefix:

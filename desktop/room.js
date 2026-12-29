@@ -101,7 +101,7 @@ function selectMode(name) {
 function updateComposer() {
   const discuss = mode === "Discuss";
   $("question").placeholder = {
-    Discuss: host && !host.model ? "Try “What can you do?”" : "Ask Luna anything…",
+    Discuss: host && !host.model ? "Try “What can you do?”" : "Ask Athena anything…",
     Save: "Write something to remember…",
     Find: "Search your vault…",
   }[mode];
@@ -242,7 +242,7 @@ function message({ event, text, clear, native }) {
       const mark = make("img");
       mark.src = "mark.svg";
       mark.alt = "";
-      by.append(mark, "Luna");
+      by.append(mark, "Athena");
       entry.append(by);
       currentAnswer = content;
     }
@@ -557,7 +557,7 @@ function connected(packet) {
     packet.model ||
     (packet.practice
       ? "Local Ollama unavailable in this practice session"
-      : "Choose a model, then reopen Luna");
+      : "Choose a model, then reopen Athena");
   $("model").querySelector("span:not(.glyph)").textContent = packet.model
     ? packet.model.replace(
         /^gpt-([\d.]+)(-luna)?$/,
@@ -701,7 +701,7 @@ function saveWake(phrase) {
   perform("wakePhrase", { phrase });
 }
 $("saveWake").onclick = () => saveWake($("wakePhrase").value);
-$("useLuna").onclick = () => saveWake("Luna");
+$("useAthena").onclick = () => saveWake("Athena");
 $("useJarvis").onclick = () => saveWake("Hey Jarvis");
 $("wakePhrase").onkeydown = (event) => {
   if (event.key === "Enter" && !event.isComposing) $("saveWake").click();

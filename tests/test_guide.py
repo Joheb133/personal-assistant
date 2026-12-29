@@ -18,7 +18,14 @@ from brain.usage import Usage, branch
 @pytest.mark.parametrize(
     "question, topic",
     [
-        ("Hey Luna, how do you work?", "overview"),
+        ("Hey Athena, how do you work?", "overview"),
+        ("Athena, what's your name?", "overview"),
+        ("Who is Athena?", "overview"),
+        ("Are you Athena?", "overview"),
+        ("Help with Athena", "overview"),
+        ("Tell me about Athena", "overview"),
+        ("Search Athena's guide for TTS", "streaming"),
+        ("Search Luna's guide for TTS", "streaming"),
         ("Is the app aware of how it works?", "guide"),
         ("Can I ask you questions about yourself?", "guide"),
         ("Could you explain how you work please?", "overview"),
@@ -37,9 +44,9 @@ from brain.usage import Usage, branch
         ("How do I turn on hands-free?", "voice"),
         ("Do you stream your TTS?", "streaming"),
         ("Do you wait for the full text before you start speaking?", "streaming"),
-        ("Can I interrupt Luna while she's talking?", "interruptions"),
+        ("Can I interrupt Athena while she's talking?", "interruptions"),
         ("What happens if I interrupt you mid-sentence?", "interruptions"),
-        ("About Luna, why does it do that?", "unknown"),
+        ("About Athena, why does it do that?", "unknown"),
         ("Search your docs for text to speech", "streaming"),
         ("Is my mic on?", "voice"),
         ("What's your current model?", "models"),
@@ -56,7 +63,7 @@ from brain.usage import Usage, branch
         ("Search your docs for T3", "t3"),
         ("How do you use T3?", "t3"),
         ("Search your documentation for Ctrl+K", "lessons"),
-        ("How does Luna synchronize calendars?", "unknown"),
+        ("How does Athena synchronize calendars?", "unknown"),
         ("Search your guide for my secret password", "unknown"),
     ],
 )
@@ -77,6 +84,14 @@ def test_scoped_question_only_passes_a_topic_to_local_help(question, topic):
     [
         "How does human memory work?",
         "How do language models work?",
+        "How does GPT-6 Luna work?",
+        "What is gpt-6-luna?",
+        "Who is Luna?",
+        "How does Luna handle a long silence?",
+        "Tell me about Luna's context window.",
+        "Athena, how does GPT-6 Luna compare with other models?",
+        "Hey Athena, explain how Luna works.",
+        "Help with Luna's reasoning",
         "How do you work out a percentage?",
         "How do you decide which theorem to apply?",
         "When do you use the chain rule?",
@@ -85,13 +100,13 @@ def test_scoped_question_only_passes_a_topic_to_local_help(question, topic):
         "How does your answer follow from that?",
         "Where do you see the derivative in this equation?",
         "Do you think we should learn neural networks?",
-        "Save a note about how Luna's audio works",
+        "Save a note about how Athena's audio works",
         "Explain your reasoning about the model in this paper.",
         "Can you teach me how to build a language model?",
         "How do I start a lesson plan for a class?",
         "What do you remember about eclipses?",
         "For example, how do you work?",
-        "Translate “How does Luna work?”",
+        "Translate “How does Athena work?”",
         "How do you work? Save a note about eclipses.",
         "Luna, forget that note.",
     ],
@@ -125,9 +140,28 @@ def test_tool_questions_use_the_live_registry():
     assert help_request("What tools can you use?") == ("help", {"all": True})
     assert help_request("How do your tools work?") == ("help", {"all": True})
     assert help_request("Hey Luna, what can you do?") == ("help", {})
+    assert help_request("Athena, what can you do?") == ("help", {})
+    assert help_request("What can Athena do?") == ("help", {})
+    assert help_request("How do I use Athena?") == ("help", {})
+
+
+def test_assistant_identity_is_independent_of_discussion_model():
+    from brain.agent_policy import INSTRUCTIONS
+
+    assert "You are Athena" in INSTRUCTIONS
+    assert "You are Athena" in LocalChat.instructions
+    assert "Athena" in guide_lookup.SELECT and "You are Athena" in guide_lookup.ANSWER
+    for client in ("desktop", "study"):
+        assert guide.answer("overview", client).startswith("I'm Athena")
+        assert "Hey Athena" in guide.answer("voice", client)
+    model = SimpleNamespace(model="gpt-6-luna")
+    ui = SimpleNamespace(chat=model, text_chat=None, cloud=True)
+    assert "gpt-6-luna" in guide.details("models", ui)
+    assert Dispatcher(None).prepare("Athena, how does GPT-6 Luna work?") is None
 
 
 def test_note_search_takes_priority_over_product_name_or_topic():
+    assert intent("Show me my notes about Athena") == ("recall", {"query": "athena"})
     assert intent("Show me my notes about Luna") == ("recall", {"query": "luna"})
     assert intent("What did we discuss about TTS?") == ("recall", {"query": "tts"})
 
@@ -166,7 +200,7 @@ def test_configured_routes_and_meter_are_live_without_provider_or_history_access
 def test_invalid_guide_selection_does_not_run_another_request(selection):
     chat = LocalChat("fake")
     chat._stream = Mock(return_value=iter([selection]))
-    lookup = guide_lookup.Lookup(chat, "How does Luna do that?", "desktop", {})
+    lookup = guide_lookup.Lookup(chat, "How does Athena do that?", "desktop", {})
     remaining = chat.budget.remaining
     text = "".join(lookup.stream(Event()))
     assert "can't verify" in text and selection not in text
@@ -183,7 +217,7 @@ def test_lookup_cancellation_releases_the_second_call_and_suppresses_late_text()
         stop.set()
 
     chat._stream = Mock(return_value=select())
-    lookup = guide_lookup.Lookup(chat, "How does Luna do that?", "desktop", {})
+    lookup = guide_lookup.Lookup(chat, "How does Athena do that?", "desktop", {})
     remaining = chat.budget.remaining
     assert not list(lookup.stream(stop))
     assert chat._stream.call_count == 1 and chat.budget.remaining == remaining
@@ -207,7 +241,7 @@ def test_model_can_choose_a_section_even_when_the_local_reader_guesses_wrong():
 def test_failed_lookup_has_no_diagnostics_or_provider_retry():
     chat = LocalChat("fake")
     chat._stream = Mock(side_effect=RuntimeError("private diagnostic"))
-    lookup = guide_lookup.Lookup(chat, "How does Luna work?", "desktop", {})
+    lookup = guide_lookup.Lookup(chat, "How does Athena work?", "desktop", {})
     remaining = chat.budget.remaining
     answer = "".join(lookup.stream(Event()))
     assert "couldn't finish" in answer and "private diagnostic" not in answer
@@ -236,6 +270,10 @@ def test_guide_hides_split_proposal_and_ignores_actions():
     [
         "Search your docs for latency",
         "Luna, check your guide for streaming",
+        "Hey Athena, who are you?",
+        "Are you Athena?",
+        "Athena, what's your name?",
+        "Athena, what model are you using?",
         "Which model are you using?",
         "What are your settings?",
         "What's my wake phrase?",

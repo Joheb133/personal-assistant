@@ -1778,13 +1778,14 @@ def test_synthetic_speech_onset_rejects_stale_approval_and_keeps_replay_local(ui
     assert not ui.chat.sent and ui.chat.budget.requests == 2
 
 
-def test_privacy_pause_with_review_pending_clears_the_session(ui):
+@pytest.mark.parametrize("stop", ["Privacy pause.", "Hey Athena, privacy pause."])
+def test_privacy_pause_with_review_pending_clears_the_session(ui, stop):
     fixture = Fixture(batch(SAVE, text=SECRET), permissions=(allow(SAVE),))
     ui.send(spoken="Save this task.", native=fixture.prepare)
     wait(ui, lambda: ui.native_dialog)
     old = ui.native
     original = ui.session.id
-    ui.send(spoken="Privacy pause.")
+    ui.send(spoken=stop)
     assert not ui.native and not ui.native_dialog and old.turn.stopped.is_set()
     assert ui.session.id != original and not ui.session.history
     assert "Save this task" not in transcript(ui) and SECRET not in transcript(ui)

@@ -62,6 +62,8 @@ async function smoke() {
       await wait("body.connected");
       await wait("#practice");
       await page.evaluate(() => document.fonts.ready);
+      assert.equal(await page.title(), "Athena · Study room");
+      assert.equal(await get("#shell .brand b").textContent(), "Athena");
       assert.equal(await get("#orb").getAttribute("aria-pressed"), "false");
       assert.deepEqual(
         await page.evaluate(() => [typeof require, typeof process, typeof window.room.perform]),
@@ -86,6 +88,7 @@ async function smoke() {
       await get("#question").fill(topic);
       await click("#send");
       await wait("#messages .assistant");
+      assert.equal(await get("#messages .assistant .who").textContent(), "Athena");
       await capture("chat");
       await click("[data-page=lessons]");
       await click("#subjects .setting");
@@ -104,8 +107,9 @@ async function smoke() {
       await click("#rail [data-page=usage]");
       await wait("#usage .empty");
       await click("[data-page=settings]");
-      await click("#useLuna");
-      await page.waitForFunction(() => document.getElementById("wakeCurrent").textContent.endsWith("Luna"));
+      await click("#useAthena");
+      await page.waitForFunction(() => document.getElementById("wakeCurrent").textContent.endsWith("Athena"));
+      assert.equal(await get("#orb").getAttribute("aria-pressed"), "false");
       assert.equal(await get("#voiceMode").inputValue(), "wake");
       await get("#wakePhrase").fill("Blue Moon");
       await click("#saveWake");
@@ -141,6 +145,9 @@ async function smoke() {
       });
       await simulate({ event: "usage", session_limit: 100, last_quota: {}, calls: [] });
       await page.waitForFunction(() => document.getElementById("tokens").textContent === "0");
+      assert.equal(await get("#modelName").textContent(), "gpt-6-luna");
+      assert.equal(await get("#model span:not(.glyph)").textContent(), "GPT-6 Luna");
+      assert.equal(await get("#question").getAttribute("placeholder"), "Ask Athena anything…");
       await capture("plan");
       const call = {
         model: "gpt-6-luna",

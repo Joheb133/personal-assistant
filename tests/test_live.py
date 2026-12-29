@@ -552,7 +552,7 @@ def test_conversation_controls_without_buttons(tmp_path, monkeypatch):
         assert not client.actions.pending
         assert "Saved" not in ask("Yes")
         assert service.reindex_memories()["documents"] == 3
-        for phrase in ("Stop listening.", "Microphone off!"):
+        for phrase in ("Stop listening.", "Microphone off!", "Athena, stop listening."):
             assert "Save this" in ask("I'd like to build a bike")
             assert client.actions.pending
             client.mode.current(2)

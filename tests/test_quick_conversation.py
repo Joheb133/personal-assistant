@@ -24,6 +24,7 @@ from brain.plan_chat import PlanChat
         "How do you spell favourite?",
         "How many minutes are in an hour?",
         "Jarvis. Quick question. What is an embedding?",
+        "Athena. Quick question. What is an embedding?",
         "Quick answer, what's an embedding?",
     ],
 )

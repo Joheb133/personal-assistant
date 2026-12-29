@@ -70,10 +70,10 @@ def test_bad_command_closes_the_channel(invalid):
     assert inbox.empty()
 
 
-@pytest.mark.parametrize("room", ["Blue Moon"], indirect=True)
+@pytest.mark.parametrize("room", ["Blue Moon", "Luna"], indirect=True)
 def test_room_opens_with_saved_phrase_and_persists_edits(room):
     client, events = room
-    assert client.previous_state["wakePhrase"] == "Blue Moon"
+    assert client.previous_state["wakePhrase"] == voice.configured_wake()
     assert client.mode.current() == 0
     client.dispatch("wakePhrase", {"phrase": "Athena"})
     client.push_state()
@@ -83,8 +83,8 @@ def test_room_opens_with_saved_phrase_and_persists_edits(room):
 
 def test_room_wake_setting_is_shared_only_outside_practice(room):
     client, events = room
-    client.dispatch("wakePhrase", {"phrase": "Luna"})
-    assert client.listener.wake_phrase == "Luna"
+    client.dispatch("wakePhrase", {"phrase": "Athena"})
+    assert client.listener.wake_phrase == "Athena"
     assert voice.configured_wake() == "Hey Jarvis"
     client.practice = False
     client.mode.current(3)
