@@ -176,6 +176,7 @@ def test_qualification_cannot_be_repeated_as_an_unqualified_answer(
         ("The answer is option B.", "E.g., try converting inches to feet."),
         ("The answer is option B.", "J. J. Thomson discovered the electron."),
         ("Call the missing side X.", "U.S. measurements use a different scale."),
+        ("Call the missing side X.", "J. J. Thomson discovered the electron."),
         ("Put the value in column A.", "J. R. R. Tolkien comes next."),
     ],
 )
@@ -214,6 +215,10 @@ def test_math_endings_preserve_paragraph_pause_and_sentence_replay(
             "J. J. Thomson discovered the electron.",
         ),
         ("Read J. R. R. Tolkien next.", "Read J. R. R. Tolkien next."),
+        (
+            "At this point J. J. Thomson proposed his model.",
+            "At this point J. J. Thomson proposed his model.",
+        ),
         (
             "Read [How does f(x) work?](https://example.invalid/SYNTHETICEND) for details.",
             "Read How does f(x) work? for details.",

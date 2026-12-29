@@ -263,10 +263,11 @@ def _sentence_end(text, start, final):
             label = prefix[bracket:]
             if label.count(")") <= label.count("("):
                 continue
-        # A labelled letter ends the sentence even if a name follows.
+        # Only strong label cues override a run of initials. Words like
+        # "point" also end ordinary phrases ("At this point J. J. Thomson…").
         if re.search(r"\b[A-Z]\.$", prefix):
             if (final or end < len(text)) and re.search(
-                r"(?i)\b(?:option|choice|column|row|point|part|step|variable)[ \t]+[a-z]\.$",
+                r"(?i)\b(?:option|choice|column|row|variable|side)[ \t]+[a-z]\.$",
                 prefix,
             ):
                 return end
