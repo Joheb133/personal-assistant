@@ -41,29 +41,27 @@ def blocked(room):
     return ""
 
 
-def _words(name, pcm, hints, cancelled):
+def _words(name, pcm, hints, cancelled, active):
     # Never use the live engine here. Its fallback could label a Whisper
     # transcript as Parakeet, and its state belongs to the conversation.
     if name == PARAKEET:
         import numpy as np
 
         model = speech_models.load_parakeet()
-        if cancelled.is_set():
-            return ""
         samples = np.frombuffer(pcm, dtype="<i2").astype("float32") / 32768
-        return model.recognize(samples).strip()
+        return model.recognize(samples).strip() if active() else ""
     if name == BASE:
         model = course_audio.Transcriber()
         model.hotwords = hints
-        return model.words(pcm)
+        return model.words(pcm) if active() else ""
     model = speech_models.load_turbo(stop=cancelled)
     try:
-        return model.words(pcm, hotwords=hints)
+        return model.words(pcm, hotwords=hints) if active() else ""
     finally:
         model.close()
 
 
-def _recovery(phrase, pcm, words):
+def _recovery(phrase, pcm, words, active):
     """Distinguish a transcript veto from an actual acoustic decision."""
     try:
         gate = voice.wake_detector(phrase, experimental=True)
@@ -74,6 +72,9 @@ def _recovery(phrase, pcm, words):
 
         def observe(audio, hey):
             nonlocal checked
+            # Loading the optional verifier can outlast the comparison.
+            if not active():
+                return False
             result = verify(audio, hey)
             checked = True
             return result
@@ -91,7 +92,7 @@ def _recovery(phrase, pcm, words):
         return "unavailable"
 
 
-def _wake(rows, pcm, recognizer, hints, phrase, experimental):
+def _wake(rows, pcm, recognizer, hints, phrase, experimental, active):
     if recognizer == "Automatic":
         name = BASE if hints or PARAKEET not in rows else PARAKEET
     elif recognizer == "Whisper":
@@ -104,12 +105,15 @@ def _wake(rows, pcm, recognizer, hints, phrase, experimental):
         return None
     words = rows[name]
     try:
-        exact = voice.wake_detector(phrase).matches_clip(pcm, words)
+        gate = voice.wake_detector(phrase)
+        if not active():
+            return None
+        exact = gate.matches_clip(pcm, words)
     except Exception:  # noqa: BLE001 - a missing wake runtime doesn't invalidate ASR
         return None
     result = {"model": name, "exact": exact}
-    if experimental and not exact:
-        result["recovery"] = _recovery(phrase, pcm, words)
+    if experimental and not exact and active():
+        result["recovery"] = _recovery(phrase, pcm, words, active)
     return result
 
 
@@ -240,7 +244,7 @@ class Trial:
                 start = time.perf_counter()
                 row = {"name": name}
                 try:
-                    words = _words(name, pcm, hints, self.cancelled)
+                    words = _words(name, pcm, hints, self.cancelled, active)
                     if not isinstance(words, str) or len(words) > 4096:
                         raise ValueError
                     rows[name] = words
@@ -253,7 +257,7 @@ class Trial:
                     return
                 self.events.put({"stage": "result", "row": row})
             if phrase and active():
-                wake = _wake(rows, pcm, recognizer, hints, phrase, experimental)
+                wake = _wake(rows, pcm, recognizer, hints, phrase, experimental, active)
                 if active():
                     self.events.put({"stage": "wake", "wake": wake})
         except Exception:  # noqa: BLE001 - driver errors can contain private details

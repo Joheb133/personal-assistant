@@ -446,7 +446,9 @@ class Workspace(Client):
                 return self.close()
             previous = self.calibration.current
             self.calibration.dispatch(
-                self, data, output_available=self._output_available if starting else None
+                self,
+                data,
+                output_available=self._output_available if starting else None,
             )
             trial = self.calibration.current
             if starting and trial and trial is not previous:

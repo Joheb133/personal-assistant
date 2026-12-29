@@ -436,7 +436,7 @@ def test_offline_wake_match_uses_configured_transcript(trial, choice, expected):
     rows = dict.fromkeys(("Parakeet", "Whisper Base", calibration.TURBO), "Athena")
     rows[expected] = "Asina!"
     pcm = BLOCK * 10
-    assert calibration._wake(rows, pcm, choice, None, "Athena", True) == {
+    assert calibration._wake(rows, pcm, choice, None, "Athena", True, lambda: True) == {
         "model": expected,
         "exact": False,
         "recovery": "recovered",
@@ -490,7 +490,9 @@ def test_no_experiment_without_explicit_opt_in(trial, enabled):
 )
 def test_exact_or_veto_never_claims_acoustic_recovery(trial, phrase, words, exact):
     rows = {calibration.BASE: words}
-    result = calibration._wake(rows, BLOCK * 10, "Automatic", None, phrase, True)
+    result = calibration._wake(
+        rows, BLOCK * 10, "Automatic", None, phrase, True, lambda: True
+    )
     assert result == {
         "model": calibration.BASE,
         "exact": exact,
@@ -513,12 +515,53 @@ def test_unavailable_experiment_is_distinct_from_a_negative_check(trial, failure
         trial.verifier.return_value = False
     rows = {calibration.TURBO: "Hey Asina", calibration.BASE: "Athena"}
     assert calibration._wake(
-        rows, BLOCK * 10, calibration.TURBO, "Europa", "Hey Athena", True
+        rows, BLOCK * 10, calibration.TURBO, "Europa", "Hey Athena", True, lambda: True
     ) == {
         "model": calibration.TURBO,
         "exact": False,
         "recovery": "miss" if failure == "negative" else "unavailable",
     }
+
+
+@pytest.mark.parametrize("disconnect", [False, True])
+@pytest.mark.parametrize("stage", ["parakeet", "base", "turbo", "verifier"])
+def test_revocation_during_load_keeps_clip_out_of_model(
+    trial, monkeypatch, stage, disconnect
+):
+    loader, name, model, infer = {
+        "parakeet": (
+            speech_models,
+            "load_parakeet",
+            trial.parakeet,
+            trial.parakeet.recognize,
+        ),
+        "base": (course_audio, "Transcriber", trial.base, trial.base.words),
+        "turbo": (speech_models, "load_turbo", trial.turbo, trial.turbo.words),
+        "verifier": (athena_wake, "load", trial.verifier, trial.verifier),
+    }[stage]
+    available = Event()
+    available.set()
+
+    def load(*args, **kwargs):
+        if disconnect:
+            available.clear()  # No watchdog tick before the loader returns.
+        else:
+            trial.room.calibration.current.cancel()
+        return model
+
+    monkeypatch.setattr(loader, name, load)
+    trial.base.words.return_value = "Asina"
+    trial.room.calibration.dispatch(
+        trial.room, START | {"experimental": True}, output_available=available.is_set
+    )
+    assert trial.opened.wait(2)
+    callback = trial.sd.RawInputStream.call_args.kwargs["callback"]
+    for _ in range(150):
+        callback(BLOCK, 320, None, None)
+    assert trial.results()[-1]["stage"] == "cancelled"
+    infer.assert_not_called()
+    if stage == "turbo":
+        trial.turbo.close.assert_called_once()
 
 
 def test_blur_during_recovery_suppresses_result(trial):
