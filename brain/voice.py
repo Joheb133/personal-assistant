@@ -386,7 +386,8 @@ class Speaker:
         self.pending = ""
         self._link_prefix = ""
         self.last_phrase = ""
-        self.started = False
+        self._queue_lock = Lock()
+        self._worker_for = None
         self.progress = []
         self._progress_lock = Lock()
         self.marker = None
@@ -407,6 +408,7 @@ class Speaker:
         self.paragraph = False
 
     def begin_reply(self, topic, *, waiting_cue=False, plan=None, can_play=None):
+        self._retry_startup()
         self.topic, _ = _speech_links(topic)
         self.recording = Reply(
             self.topic, paced=bool(plan and plan.paced), can_play=can_play
@@ -438,10 +440,13 @@ class Speaker:
         data = np.concatenate(
             [envelope * np.sin(2 * np.pi * f * t) for f in (440, 554)]
         ).astype("float32")
-        try:
-            self.audio.put_nowait((stop, data, rate, self._WAIT, None, reply, 0))
-        except Full:
-            pass
+        with self._queue_lock:
+            if stop.is_set() or self.closed.is_set():
+                return
+            try:
+                self.audio.put_nowait((stop, data, rate, self._WAIT, None, reply, 0))
+            except Full:
+                pass
 
     def suspend(self):
         """Stop the device at speech onset. Keep recording the current answer."""
@@ -476,9 +481,8 @@ class Speaker:
         while text:
             piece, text = _phrase(text, True)
             if piece and any(c.isalnum() for c in piece):
-                self._start()
                 try:
-                    self.text.put_nowait((self.stop, piece, None, 0))
+                    self._enqueue((self.stop, piece, None, 0))
                 except Full:
                     self.error("Side answer too long. Read the rest as text.")
                     return
@@ -550,37 +554,59 @@ class Speaker:
             reply.cursor = first
             reply.release(first, command)
             end = min(end, reply.boundary or end)
-        self._start()
         # Local excerpts do not advance the cursor, but keep the same guard.
         stop = self._clip_stop(reply)
         for i in range(first, end):
-            self.text.put_nowait(
-                (stop, reply.pieces[i], None if self.paused else reply, i)
-            )
+            self._enqueue((stop, reply.pieces[i], None if self.paused else reply, i))
         if self.paused:
             return "Local repeat. Resume to continue."
         return "Say “go on” or “read the rest”." if reply.held else "Local playback."
 
+    @property
+    def started(self):
+        return self._worker_for is not None
+
+    def _retry_startup(self):
+        # A fresh request may retry a failed load. Never unmute the remaining
+        # tokens of an interrupted stream, or revive its old stop event.
+        with self._queue_lock:
+            if not self.started and self.stop.is_set() and self.recording is None:
+                self.stop = Event()
+
     def _start(self):
-        if not self.started:
-            self.started = True
-            Thread(target=self._render, daemon=True).start()
+        with self._queue_lock:
+            if self.closed.is_set() or self.stop.is_set():
+                return
+            # One worker serves successive replies. Remember who most recently
+            # asked for it in case the original startup attempt fails.
+            launch = not self.started
+            owner = self.stop
+            self._worker_for = owner
+        if launch:
+            Thread(target=self._render, args=(owner,), daemon=True).start()
+
+    def _enqueue(self, job):
+        owner = self.stop
+        self._start()
+        # Startup can fail before the first put. Either the worker drains
+        # this job on failure, or we see its stop and never enqueue it.
+        with self._queue_lock:
+            if not owner.is_set() and not self.closed.is_set():
+                self.text.put_nowait(job)
 
     def warm(self):
         """Enabling read-aloud also prepares the fixed local presence reply."""
-        self._start()
+        self._retry_startup()
         try:
-            self.text.put_nowait((self.stop, self._PREPARE_PRESENCE, None, 0))
+            self._enqueue((self.stop, self._PREPARE_PRESENCE, None, 0))
         except Full:
             pass
 
     def wake_cue(self, *, prepare=False):
         """Prepare silently on mode selection, then play once per detection."""
-        self._start()
+        self._retry_startup()
         try:
-            self.text.put_nowait(
-                (self.stop, self._PREPARE if prepare else self._ACK, None, 0)
-            )
+            self._enqueue((self.stop, self._PREPARE if prepare else self._ACK, None, 0))
         except Full:
             pass  # A speculative cue should never displace a spoken answer.
 
@@ -609,7 +635,11 @@ class Speaker:
             }
         self.topic = ""
         self.progress = []
-        self.stop = Event()
+        with self._queue_lock:
+            self.stop = Event()
+            self._discard_queued()
+
+    def _discard_queued(self):
         for q in (self.text, self.audio):
             while True:
                 try:
@@ -680,9 +710,8 @@ class Speaker:
                     continue
                 if track and track.held:
                     continue
-                self._start()
                 try:
-                    self.text.put_nowait((self._clip_stop(track), piece, track, index))
+                    self._enqueue((self._clip_stop(track), piece, track, index))
                 except Full:
                     self.stop.set()
                     self.error("Speech paused. Use Resume.")
@@ -720,25 +749,34 @@ class Speaker:
         except Exception:  # noqa: BLE001 - normal playback can retry on demand
             reply.prepared = (index, self._voice_key(voice, speed), None)
 
-    def _render(self):
-        model = None
+    def _render(self, owner):
+        while not self.closed.is_set():
+            try:
+                model = self.factory()
+                Thread(target=self._play, daemon=True).start()
+                break
+            except Exception:  # noqa: BLE001 - isolate local device and native model failures
+                with self._queue_lock:
+                    if owner is not self.stop and self._worker_for is self.stop:
+                        # A new generation requested playback while we loaded.
+                        owner = self.stop
+                        continue
+                    self._worker_for = None
+                    if owner is not self.stop:
+                        return
+                    owner.set()
+                    self._discard_queued()
+                self.error("Kokoro unavailable. Check local voice setup.")
+                return
         cue = None
         presence = None
         cached_voice = None
         while not self.closed.is_set():
             try:
-                if model is None:
-                    model = self.factory()
-                    Thread(target=self._play, daemon=True).start()
                 stop, piece, track, index = self.text.get(timeout=0.25)
             except Empty:
                 self._prepare_next(model)
                 continue
-            except Exception:  # noqa: BLE001 - isolate local device and native model failures
-                self.started = False
-                self.stop.set()
-                self.error("Kokoro unavailable. Check local voice setup.")
-                return
             try:
                 if stop.is_set():
                     continue
