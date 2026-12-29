@@ -254,13 +254,27 @@ def _sentence_end(text, start, final):
         prefix = text[:end]
         if re.search(r"(?i)\b(?:mr|mrs|ms|dr|prof|etc|vs|[a-z]\.[a-z])\.$", prefix):
             continue
-        if (
-            prefix.rfind("[") > max(prefix.rfind("]"), prefix.rfind(")"))
-            or prefix.count("`") % 2
-        ):
+        if prefix.count("`") % 2:
             continue
-        # A delta can stop inside a decimal or dotted abbreviation. A space
-        # after a single letter settles the ambiguity for variables and options.
+        bracket = prefix.rfind("[")
+        if bracket > prefix.rfind("]"):
+            # Balanced parentheses in a label such as [How does f(x) work?]
+            # leave it open. An unmatched ')' can close an interval like [0, 1).
+            label = prefix[bracket:]
+            if label.count(")") <= label.count("("):
+                continue
+        # Keep a run of initials with the name. A single option letter still
+        # ends a sentence once the next word rules out another initial.
+        if re.search(r"\b[A-Z]\.$", prefix):
+            tail = text[end : end + 16].lstrip(" \t")
+            if not final and (not tail or re.fullmatch(r"[A-Z]", tail)):
+                break
+            if re.match(r"[A-Z]\.", tail) or (
+                re.search(r"\b[A-Z]\.[ \t]+[A-Z]\.$", prefix)
+                and re.match(r"[A-Z]", tail)
+            ):
+                continue
+        # A delta can stop inside a decimal or dotted abbreviation.
         if not final and end == len(text) and re.search(r"(?:\d|\b[a-zA-Z])\.$", text):
             break
         return end

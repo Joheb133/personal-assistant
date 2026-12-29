@@ -202,6 +202,37 @@ def test_math_endings_preserve_paragraph_pause_and_sentence_replay(
 
 
 @pytest.mark.parametrize("widths", WIDTHS)
+@pytest.mark.parametrize(
+    "answer, expected",
+    [
+        (
+            "J. J. Thomson discovered the electron.",
+            "J. J. Thomson discovered the electron.",
+        ),
+        ("Read J. R. R. Tolkien next.", "Read J. R. R. Tolkien next."),
+        (
+            "Read [How does f(x) work?](https://example.invalid/SYNTHETICEND) for details.",
+            "Read How does f(x) work? for details.",
+        ),
+    ],
+)
+def test_initials_and_link_labels_stay_in_the_replayed_sentence(
+    speech, widths, answer, expected
+):
+    speaker, clips, _ = speech
+    speaker.begin_reply("lesson")
+    for part in deltas(answer, widths):
+        speaker.feed(part)
+    speaker.feed("", True)
+    assert speaker.reply.pieces == [expected]
+    assert clips.get(timeout=2) == expected
+    wait_for_cursor(speaker.reply, 1)
+    speaker.replay("last 1")
+    assert clips.get(timeout=2) == expected
+    assert clips.empty()
+
+
+@pytest.mark.parametrize("widths", WIDTHS)
 @pytest.mark.parametrize("markdown", [False, True])
 def test_url_removed_before_early_and_hard_splits_and_from_context(
     speech, widths, markdown
