@@ -4,6 +4,7 @@ import re
 
 from .conversation import saved_preference
 from .guide import topic_for
+from .identity import without_address
 from .inventory import REVIEWABLE
 from .task_evidence import tomorrow_task
 
@@ -21,7 +22,7 @@ REQUEST_SEPARATOR = re.compile(
 
 def split_requests(text):
     """Keep single commands intact. Separate explicit requests for desktop review."""
-    text = re.sub(r"^(?:hey )?jarvis[, ]+", "", text.strip(), flags=re.IGNORECASE)
+    text = without_address(text.strip())
     if re.match(
         r"(?:for example|example|suppose|imagine|what if|if I (?:said|asked))\b",
         text,
@@ -84,9 +85,9 @@ def split_requests(text):
 
 def _request(text):
     return re.sub(
-        r"^(?:(?:hey )?jarvis[, ]+)?(?:please )?(?:(?:can|could|would|will) you (?:please )?)?",
+        r"^(?:please )?(?:(?:can|could|would|will) you (?:please )?)?",
         "",
-        text.strip(),
+        without_address(text.strip()),
         flags=re.IGNORECASE,
     )
 
@@ -164,8 +165,9 @@ def isolated_control(text):
 
 
 def help_phrase(text):
+    # Keep explicit legacy greetings for help only. Luna also names a model.
     return control_phrase(
-        re.sub(r"^(?:hey )?luna[, ]+", "", text.strip(), flags=re.IGNORECASE)
+        re.sub(r"^(?:hey luna[, ]+|luna, *)", "", text.strip(), flags=re.IGNORECASE)
     )
 
 
@@ -175,8 +177,11 @@ def help_request(text):
         "help",
         "what can you do",
         "what can you do right now",
+        "what can athena do",
+        "what can athena do right now",
         "what do you support",
         "how do i use you",
+        "how do i use athena",
         "what can i ask you",
     ):
         return "help", {}
@@ -434,7 +439,7 @@ def intent(text, previous=""):
         phrase,
     ):
         return "recall", {"query": m[1]}
-    # A note query can name Luna or a feature without asking for app help.
+    # A note query can name Athena or a feature without asking for app help.
     if request := help_request(text):
         return request
     if m := re.fullmatch(

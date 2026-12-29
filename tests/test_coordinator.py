@@ -64,6 +64,7 @@ class ControlledChat:
             ("side", "quick question. Who was Searle?"),
         ),
         ("Hold on.", ("hold", "")),
+        ("Hey Athena, hold on.", ("hold", "")),
         ("Go on!", ("continue", "")),
         ("Please think about the cache in the background.", ("think", "the cache")),
         ("Research backpropagation in the background.", ("review", "backpropagation")),

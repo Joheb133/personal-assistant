@@ -1,7 +1,7 @@
-# Luna's built-in guide
+# Athena's built-in guide
 
 ## overview
-I'm Luna, a study assistant. I check for local requests like help, note searches and playback controls first. For discussion I put your question and the relevant session context together for the selected model. The app checks permissions and handles actions. This answer comes from my local guide. Try “How do I start a lesson?” or “Which model are you using?”
+I'm Athena, your study assistant. If you see GPT-6 Luna, that's the name of the selected model. I check for local requests like help, note searches and playback controls first. For discussion I put your question and the relevant session context together for the selected model. The app checks permissions and handles actions. This answer comes from my local guide. Try “How do I start a lesson?” or “Which model are you using?”
 
 ## guide
 You can ask me about this app. For open-ended app questions the configured discussion model can select up to three sections of the bundled guide, then answer using those sections and relevant settings. These two requests omit previous chat, notes and lesson material. “Search your docs for lesson evidence” and “What tools can you use?” work locally. I can't inspect arbitrary source code or verify every detail.
@@ -37,11 +37,11 @@ Desktop: In a ChatGPT plan session the provider receives discussion requests, in
 Study: Study Along uses the invited source. A ChatGPT plan request can include lesson text and an opted-in frame. Local discussion uses Ollama. Desktop private mode doesn't cover this tab. Guide questions skip source evidence and frames.
 
 ## voice
-Desktop: In Settings under Wake phrase, choose Use Luna or type one to four words and save. Classic has the same choice in Audio settings. Saving leaves the mic off. Choose the named listening mode, click the microphone, say the phrase alone and wait for “Yes?”. Custom phrases use local transcription of short speech clips. Review speech lets you edit or discard a draft. Turn on Read aloud for spoken replies. Ctrl+Shift+M stops listening in the study room. Esc also clears the desktop conversation and drafts.
-Study: Choose Speak for one question or Hands-free for continued listening. To use a wake phrase, open Audio settings, type one to four words and save. Select the named listening mode, say the phrase alone and wait for “Yes?”. Custom phrases use local transcription of short speech clips. Turn on Read aloud to hear replies. Use the panel's microphone controls to stop listening. Pausing the desktop doesn't stop this browser session.
+Desktop: In Settings under Wake phrase, choose Use Athena or type one to four words and save. Classic has the same choice in Audio settings. Saving leaves the mic off. Choose the named listening mode, click the microphone, say the phrase alone (“Athena” or “Hey Athena” for the Athena preset) and wait for “Yes?”. Custom phrases use local transcription of short speech clips. Review speech lets you edit or discard a draft. Turn on Read aloud for spoken replies. Ctrl+Shift+M stops listening in the study room. Esc also clears the desktop conversation and drafts.
+Study: Choose Speak for one question or Hands-free for continued listening. To use a wake phrase, open Audio settings, choose Athena or type one to four words and save. Select the named listening mode, say the phrase alone (“Athena” or “Hey Athena” for the Athena preset) and wait for “Yes?”. Custom phrases use local transcription of short speech clips. Turn on Read aloud to hear replies. Use the panel's microphone controls to stop listening. Pausing the desktop doesn't stop this browser session.
 
 ## streaming
-With Read aloud on, Luna can start speaking while the model is still generating. Incoming text collects until a sentence boundary or newline. Long passages split near a word boundary by about 170 characters. Each piece queues for local text-to-speech (TTS). The end of the stream flushes any leftover text. Short replies may finish generating before you hear them.
+With Read aloud on, Athena can start speaking while the model is still generating. Incoming text collects until a sentence boundary or newline. Long passages split near a word boundary by about 170 characters. Each piece queues for local text-to-speech (TTS). The end of the stream flushes any leftover text. Short replies may finish generating before you hear them.
 
 ## latency
 Time to first speech includes the model's first usable phrase, speech synthesis and playback startup. A short opening like “Yes.” can wait for the following explanation. A number ending in a period may wait for a possible decimal. Quiet mode can also hold text while filtering questions. Local controls can arrive as a complete reply. Guide selection is silent until the answering step.
@@ -63,7 +63,7 @@ Desktop: In the study room, open Settings for Assistant models and audio setting
 Study: The Study Along panel controls voice and lesson mode for this invitation. Change models in Assistant Models on the desktop, then start a fresh invitation.
 
 ## usage
-The usage counter tracks ChatGPT requests during this client session. Cached input is included in input and reasoning in output. Missing counts are unknown. The local request cap is separate from plan quota. The last reported quota can include activity outside Luna. Check Manage usage for the account view.
+The usage counter tracks ChatGPT requests during this client session. Cached input is included in input and reasoning in output. Missing counts are unknown. The local request cap is separate from plan quota. The last reported quota can include activity outside Athena. Check Manage usage for the account view.
 
 ## t3
 T3 runs separately. Connecting the memory server lets T3 request specific tools. I don't inherit T3's access to your computer or its conversations. In Study Along, Take this to T3 prepares an editable prompt for the last completed question. Review it and paste it into T3 yourself.

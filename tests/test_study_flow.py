@@ -466,7 +466,10 @@ def test_shared_lesson_conversation_actions_are_local(lesson):
     assert not generate.called and not host.activity.state["questions"]
 
 
-@pytest.mark.parametrize("stop", ["Interrupt", "Microphone off", "Stop listening"])
+@pytest.mark.parametrize(
+    "stop",
+    ["Interrupt", "Microphone off", "Stop listening", "Hey Athena, microphone off"],
+)
 def test_study_stop_abandons_a_pending_deletion(lesson, stop):
     host, send, sent, _ = lesson
     send("ask", epoch=0, question="Save a note: Keep this")
@@ -927,7 +930,11 @@ def test_study_lookup_uses_selected_sections_without_captions_or_review(lesson):
         ) as model,
     ):
         _panel_ask(
-            send, sent, "How does Luna handle a long silence?", local=True, mode="teach"
+            send,
+            sent,
+            "How does Athena handle a long silence?",
+            local=True,
+            mode="teach",
         )
         host.inference.join(3)
         while not host.queue.empty():

@@ -270,6 +270,7 @@ def test_navigation_handles_split_sentences_and_video_commands():
         3,
     )
     assert playback_command("Please resume speech.") == "resume"
+    assert playback_command("Hey, Athena, please resume speech.") == "resume"
     assert playback_command("Resume speech, yeah.") == "resume"
     assert playback_command("Resume speech, yeah, but what about speed?") is None
     assert playback_command("Restart the answer") == "restart"

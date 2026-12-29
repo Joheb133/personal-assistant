@@ -19,7 +19,7 @@ def gate(tmp_path, monkeypatch):
     monkeypatch.setattr(voice, "ROOT", tmp_path)
     monkeypatch.setattr(webrtcvad.Vad, "is_speech", lambda self, b, rate: bool(b[0]))
     monkeypatch.setattr(voice, "likely_speech", lambda frames: True)
-    return voice.wake_detector("Luna")
+    return voice.wake_detector("Athena")
 
 
 def test_validated_phrase_only_and_safe_default(tmp_path, monkeypatch):
@@ -40,7 +40,12 @@ def test_only_the_question_is_published_after_the_address(gate, mode):
     listener = voice.Listener(pytest.fail)
     listener.pause = "Quick"
     listener.engine.words = Mock(
-        side_effect=["I know Luna.", "Luna, yes!", "Hey LUNA.", "What is gravity?"]
+        side_effect=[
+            "I know Athena.",
+            "Athena, yes!",
+            "Hey ATHENA.",
+            "What is gravity?",
+        ]
     )
     sent = []
 
@@ -87,7 +92,7 @@ def test_late_address_cannot_arm_a_new_recording(gate, interruption):
         gate.push(voice._CapturedBlock(QUIET, voice._UNKNOWN_START), decode)
     elif interruption == "started talking":
         gate.push(voice._CapturedBlock(SPEECH, 1.5), decode)
-    future.set_result("Luna!")
+    future.set_result("Athena!")
     assert (
         gate.push(
             voice._CapturedBlock(QUIET, 6 if interruption == "stale" else 2), decode
@@ -97,9 +102,9 @@ def test_late_address_cannot_arm_a_new_recording(gate, interruption):
 
 
 def test_custom_phrase_is_an_entire_utterance(gate):
-    assert gate.matches("Luna!")
-    assert gate.matches("Hey, Luna.")
-    assert not gate.matches("Luna 2")
+    assert gate.matches("Athena!")
+    assert gate.matches("Hey, Athena.")
+    assert not gate.matches("Athena 2")
     phrase = voice.PhraseGate("Blue Moon")
     assert phrase.matches("blue moon.")
     assert not phrase.matches("Moon")

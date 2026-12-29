@@ -20,7 +20,7 @@ Double-click **[Try Assistant.cmd](../Try%20Assistant.cmd)**. Check for **Tempor
 
 ### Compare the voices and timing
 
-The temporary trial needs portable Ollama for model answers. If the study room reports **No tutor model**, you can still try a reminder or a lesson preview. For your selected ChatGPT model, open **[Start Assistant.cmd](../Start%20Assistant.cmd)** and check the model name below the question box or in the classic title. Turn on **Read aloud** and choose **Jarvis + follow-ups**. In the study room click the microphone to start. Try these with headphones.
+The temporary trial needs portable Ollama for model answers. If the study room reports **No tutor model**, you can still try a reminder or a lesson preview. For your selected ChatGPT model, open **[Start Assistant.cmd](../Start%20Assistant.cmd)** and check the model name below the question box or in the classic title. Turn on **Read aloud** and choose the mode ending in **+ follow-ups**. In the study room click the microphone to start. Try these with headphones.
 
 1. Ask “Are sirens from Greek mythology?” Interrupt with “Wait, do Romans have a mythology?” Listen for a direct reply. If it hears “iron”, try “No, I said siren.” Check for an extra spoken acknowledgement or a clipped first consonant.
 2. Ask “How does compound interest work?” If it pauses before the example, say “Go on”. Try “Repeat the last sentence” and then “Read the rest” on a longer answer. In **Audio settings**, compare voices using **Save and test output**. Re-enable the mic after saving.

@@ -1,4 +1,4 @@
-# How Jarvis should work
+# How Athena should work
 
 **v4 design · 28 December 2026.** [Current behaviour](STATUS.md) · [Roadmap](ROADMAP.md) · [Requirements](SPEC.md) · [Research](research/README.md)
 
@@ -62,7 +62,7 @@ The model chooses the sequence for each goal. The same operations can recover an
 
 ## Reuse and replacement
 
-- **First candidate.** Add native function events to the existing stateless model boundary. Desktop tools call narrow Python interfaces directly. A local MCP client can wrap a separately approved server when it adds capability. The [plan review](research/openai.md) explains why passing the server URL to Luna will not work on this route.
+- **First candidate.** Add native function events to the existing stateless model boundary. Desktop tools call narrow Python interfaces directly. A local MCP client can wrap a separately approved server when it adds capability. The [plan review](research/openai.md) explains why passing the server URL to GPT-6 Luna will not work on this route.
 - **Comparator.** Run Pydantic AI through the same transport, policy and fixtures in a clean environment. Prefer it if it reduces custom state, approval and streaming code while preserving wire compatibility and interruption. [Other runtime options](research/runtimes.md) include a resumable graph and established personal assistants.
 - **If project work needs sustained execution.** Evaluate Codex app-server in isolation with a separate profile. Audit credential inheritance, retained threads and cancellation before giving it a job. A general host shell is outside the current pilot. See [computer access](research/computer-access.md).
 - **If replacement wins.** Require the same behaviour for private data, deletion, Windows speech, interrupted turns, learning evidence and existing MCP callers. Preserve portable records and provide a tested rollback. No rewrite or new dependency is assumed.

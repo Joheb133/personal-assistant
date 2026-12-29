@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>Study Along</title>
+    <title>Study Along with Athena</title>
     <link rel="stylesheet" href="panel.css" />
   </head>
   <body>
@@ -107,7 +107,7 @@
           </select>
           <label><input type="checkbox" id="speak" /> Read aloud</label>
         </div>
-        <div id="answer" role="log">Pause or scrub to a moment, then ask about it. Press Alt + Shift + Q to ask by voice.</div>
+        <div id="answer" role="log">Pause or scrub to a moment, then ask Athena about it. Press Alt + Shift + Q to ask by voice.</div>
         <small id="context"></small>
         <div id="quickHere" hidden>
           <button id="quizHere">Quiz me on this part</button>
@@ -327,9 +327,9 @@
           <select id="recognizer"></select>
           <label for="wakePhrase">Wake phrase · one to four words</label>
           <input type="text" id="wakePhrase" list="wakeChoices" maxlength="32" autocomplete="off" disabled>
-          <datalist id="wakeChoices"><option value="Luna"></option><option value="Hey Jarvis"></option></datalist>
+          <datalist id="wakeChoices"><option value="Athena"></option><option value="Hey Jarvis"></option></datalist>
           <small>Custom phrases use local transcription of short speech clips.
-            Say the phrase alone and wait for “Yes?”.</small>
+            Choose Athena to say “Athena” or “Hey Athena”. Wait for “Yes?” before asking.</small>
           <label for="pauseLength">Pause before sending</label>
           <select id="pauseLength">
             <option value="Quick">Quick · 0.42 s</option>

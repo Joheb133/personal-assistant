@@ -247,7 +247,7 @@ class Workspace(Client):
             return
         self.forget_preview()
         self.classic = True
-        self.root.title("Luna · Classic controls · Close to return to the study room")
+        self.root.title("Athena · Classic controls · Close to return to the study room")
         self.root.deiconify()
         self.root.lift()
         publish("classic", visible=True)

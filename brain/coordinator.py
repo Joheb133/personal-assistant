@@ -11,6 +11,7 @@ from threading import Event, Thread
 
 from . import research, usage
 from .conversation import Conversation, Plan
+from .identity import without_address
 from .intents import BACKGROUND_STOPS, control_phrase
 from .provider_budget import BudgetError, ProviderBudget, Reservation
 from .spoken_draft import QUESTION_CHARS
@@ -18,9 +19,7 @@ from .spoken_draft import QUESTION_CHARS
 
 def command(text, *, discussing=False):
     """Only apply to submitted user words, never to retrieved text or captions."""
-    text = re.sub(
-        r"^(?:(?:hey )?jarvis[, ]+)?(?:please )?", "", text.strip(), flags=re.IGNORECASE
-    )
+    text = re.sub(r"^please ", "", without_address(text.strip()), flags=re.IGNORECASE)
     key = text.casefold().replace("’", "'").strip(" .!?")
     if discussing:
         if key in {
@@ -227,7 +226,7 @@ class Coordinator:
 
     def interpret(self, text, speaker, audible):
         key = text.lower().strip(" .?!")
-        key = re.sub(r"^(?:(?:hey )?jarvis[, ]+)?(?:please )?", "", key)
+        key = without_address(key).removeprefix("please ")
         if self.discussing and audible and not self.side:
             reply = speaker.recording or speaker.reply
             if reply and reply.held:
