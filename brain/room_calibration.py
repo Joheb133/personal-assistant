@@ -18,6 +18,8 @@ def blocked(room):
     listener = room.listener
     if room.turbo_setup.worker is not None:
         return "Finish or cancel Turbo setup before recording."
+    if room.model_settings.pending:
+        return "Wait for model settings to finish before recording."
     if room.dictating or room.mic_mode != "off" or not listener.stop.is_set():
         return "Stop the study room microphone before recording."
     if room.heard_origin or room.append_draft or room.dictated:
@@ -138,6 +140,19 @@ class Trial:
     def cancel(self):
         self.cancelled.set()
         self.stop.set()
+        self._discard()
+
+    def _discard(self):
+        # A stalled controller may never poll again. Release queued transcripts
+        # now, keeping only the signal that the worker has released its resources.
+        while True:
+            try:
+                event = self.events.get_nowait()
+            except Empty:
+                return
+            if event.get("stage") == "done":
+                self.events.put(event)
+                return
 
     def _capture(self, expected, limit):
         import sounddevice as sd
@@ -236,6 +251,9 @@ class Trial:
                 {"error": "Check the saved microphone and channel, then try again."}
             )
         finally:
+            # A result may have raced cancellation between its check and put.
+            if self.cancelled.is_set():
+                self._discard()
             self.events.put({"stage": "done"})
 
 
@@ -274,6 +292,8 @@ class Calibration:
             room.emit("calibration", request=request, error="Choose a test phrase.")
             return
         self.poll(room)
+        if room.closed:
+            return
         problem = blocked(room)
         if self.current:
             problem = "The previous test is finishing. Try again shortly."

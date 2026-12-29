@@ -85,14 +85,34 @@ def read_commands(stream, inbox):
         inbox.put(None)
 
 
-def publish(event, **fields):
-    data = json.dumps({"event": event, **fields}, allow_nan=False).encode()
+def _send(output, event, fields):
+    packet = json.dumps({"event": event, **fields}, allow_nan=False).encode() + b"\n"
     try:
-        sys.stdout.buffer.write(data + b"\n")
-        sys.stdout.buffer.flush()
+        if output.write(packet) != len(packet):
+            raise BrokenPipeError
+        output.flush()
     except (OSError, ValueError) as exc:
         # A local descriptor or stream closure can race the recording guard.
         raise BrokenPipeError from exc
+
+
+def publish(event, **fields):
+    _send(sys.stdout.buffer, event, fields)
+
+
+def _same_pipe(fd, original):
+    if sys.platform == "win32":
+        # Windows reports zero device and inode numbers for every pipe.
+        import ctypes
+        import msvcrt
+
+        return bool(
+            ctypes.windll.kernelbase.CompareObjectHandles(
+                ctypes.c_void_p(msvcrt.get_osfhandle(fd)),
+                ctypes.c_void_p(msvcrt.get_osfhandle(original)),
+            )
+        )
+    return os.path.sameopenfile(fd, original)
 
 
 def _text(data, key="text", limit=QUESTION_CHARS):
@@ -122,6 +142,7 @@ class Workspace(Client):
         self.room_tools = RoomTools(self)
         self.calibration = Calibration()
         self.output_pipe = None
+        self._private_output = None
         self.subjects = {}
         super().__init__(*args)
         self.inbox = Queue(maxsize=64)
@@ -139,6 +160,9 @@ class Workspace(Client):
 
     def connect(self):
         self.output_pipe = sys.stdout
+        # Pin the Electron endpoint before any recording. Never buffer a
+        # transcript for a later flush through a possibly redirected stdout.
+        self._private_output = os.fdopen(os.dup(sys.stdout.fileno()), "wb", buffering=0)
         # Avoid holding a buffered stdin lock during interpreter shutdown.
         reader = os.fdopen(os.dup(sys.stdin.fileno()), "rb")
         if sys.platform == "win32":
@@ -152,23 +176,40 @@ class Workspace(Client):
 
     def _output_available(self):
         try:
-            mode = os.fstat(self.output_pipe.fileno()).st_mode
-            return stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode)
-        except (OSError, ValueError):
+            fd = self.output_pipe.fileno()
+            mode = os.fstat(fd).st_mode
+            if not (stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode)):
+                return False
+            return self._private_output is None or (
+                sys.stdout is self.output_pipe
+                and _same_pipe(fd, self._private_output.fileno())
+            )
+        except (AttributeError, OSError, ValueError):
             return False
 
     def _watch_output(self, trial):
         # The Windows venv launcher retains a second writer. Electron won't
         # see EOF if only this worker loses stdout. Check our own endpoint
         # independently of the controller and of incoming microphone blocks.
-        while self.calibration.current is trial and not trial.stop.wait(0.1):
-            if not self._output_available():
+        # Stop ends capture. The comparison and queued results are still private.
+        while not trial.cancelled.wait(0.1) and self.calibration.current is trial:
+            if not self._output_available() and self.calibration.current is trial:
                 trial.cancel()
                 self.inbox.put(None)
                 return
 
     def emit(self, event, **fields):
         if self.attached:
+            if event == "calibration" and self.output_pipe is not None:
+                # Results can beat the watcher. Even a redirect between the
+                # check and the write cannot change the pinned destination.
+                if not self._output_available():
+                    return self.close()
+                if self._private_output is not None:
+                    try:
+                        return _send(self._private_output, event, fields)
+                    except BrokenPipeError:
+                        return self.close()
             if event == "dictated":
                 self.dictation_version += 1
                 fields["id"] = self.dictation_version
@@ -190,6 +231,8 @@ class Workspace(Client):
 
     def close(self):
         self.calibration.cancel()
+        if self._private_output is not None:
+            self._private_output.close()
         self.turbo_setup.cancel()
         self.attached = False
         self.previous_state = None
@@ -209,6 +252,8 @@ class Workspace(Client):
 
     def push_state(self):
         self.calibration.poll(self)
+        if self.closed:
+            return
         if result := self.model_settings.poll():
             publish("models", **result)
         if result := self.turbo_setup.poll():
