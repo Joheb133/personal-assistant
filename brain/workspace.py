@@ -13,6 +13,7 @@ from uuid import uuid4
 from .capabilities import PlayerChoice
 from .lesson import SUBJECTS, Lesson
 from .live import Client
+from .room_tools import RoomTools
 from .spoken_draft import QUESTION_CHARS, RECOVERY_CHARS
 from .voice import save_wake, wake_name
 
@@ -68,6 +69,7 @@ class Workspace(Client):
         self.review_version = self.draft_version = 0
         self.previous_state = None
         self.last_usage = -1
+        self.room_tools = RoomTools(self)
         self.subjects = {}
         self.preview = None
         super().__init__(*args)
@@ -142,6 +144,7 @@ class Workspace(Client):
             self.pending_display = None
 
     def pause(self):
+        self.room_tools.reset()
         self.forget_preview()
         super().pause()
         if self.attached:
@@ -181,6 +184,7 @@ class Workspace(Client):
             "offer": bool(self.offer_id),
             "weekly": self.weekly_title.get() if self.weekly_id else "",
         }
+        self.room_tools.push(publish)
         if state != self.previous_state:
             publish("state", **state)
             self.previous_state = state
@@ -348,6 +352,10 @@ class Workspace(Client):
             self.toggle_speech()
         elif action == "review":
             self.review.set(_flag(data))
+        elif action == "tools":
+            self.room_tools.dispatch(data)
+        elif action == "toolsBlur":
+            self.room_tools.blurred()
         elif action == "notes":
             self.add_memories.set(
                 _flag(data) and not (self.actions.private or self.memory_paused)

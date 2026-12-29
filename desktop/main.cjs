@@ -12,6 +12,8 @@ const routes = new Map([
   ["index.html", "text/html"],
   ["room.css", "text/css"],
   ["room.js", "text/javascript"],
+  ["tools.js", "text/javascript"],
+  ["tools.css", "text/css"],
   ["night.svg", "image/svg+xml"],
   ["mark.svg", "image/svg+xml"],
   ["base.css", "text/css"],
@@ -55,6 +57,10 @@ let window,
   started = false,
   classic = false;
 function publish(packet) {
+  if (packet.event === "tools" && packet.active && !closing && (!window.isVisible() || window.isMinimized())) {
+    command({ action: "tools", data: { op: "close" } });
+    return;
+  }
   if (!closing && window && !window.isDestroyed()) window.webContents.send("room:event", packet);
 }
 function command(packet) {
@@ -147,6 +153,8 @@ app
       },
     });
     window.removeMenu();
+    window.on("blur", () => command({ action: "toolsBlur", data: {} }));
+    window.on("minimize", () => command({ action: "tools", data: { op: "close" } }));
     const contents = window.webContents;
     contents.setWindowOpenHandler(() => ({ action: "deny" }));
     contents.on("will-navigate", (event) => event.preventDefault());
@@ -169,6 +177,11 @@ app
       }
       if (packet.action === "ready") return startHost();
       if (packet.action === "shown" && (!window.isVisible() || !window.isFocused())) return;
+      if (
+        packet.action === "tools" &&
+        !["open", "close", "cancel", "stop", "dismiss"].includes(packet.data?.op) &&
+        (!window.isVisible() || !window.isFocused() || window.isMinimized())
+      ) return;
       command(packet);
     });
     window.once("ready-to-show", () => window.show());

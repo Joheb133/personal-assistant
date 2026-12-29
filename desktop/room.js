@@ -46,6 +46,7 @@ function menu(show) {
   $("actions").setAttribute("aria-expanded", String(show));
 }
 function visit(name) {
+  if (name !== "home") closeTools();
   menu(false);
   document.body.classList.remove("panel");
   if (page === "lessons" && name !== page) forgetLessons();
@@ -696,6 +697,7 @@ document.addEventListener("keydown", (event) => {
     else if (event.code === "KeyN") newSession();
   }
 });
+installTools();
 shuffle();
 fit();
 perform("ready");

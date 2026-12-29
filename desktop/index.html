@@ -6,6 +6,8 @@
     <title>Luna · Study room</title>
     <link rel="stylesheet" href="base.css" />
     <link rel="stylesheet" href="room.css" />
+    <link rel="stylesheet" href="tools.css" />
+    <script defer src="tools.js"></script>
     <script defer src="room.js"></script>
   </head>
   <body>
@@ -64,8 +66,8 @@
         <div class="railEnd">
           <nav aria-label="Options">
             <button data-page="settings" data-icon="settings-2">Settings</button>
-            <button data-classic="advanced" data-icon="panels-top-left">
-              Classic controls<span data-icon="arrow-up-right"></span>
+            <button id="advanced" data-icon="panels-top-left" aria-controls="toolPanel" aria-expanded="false">
+              Tasks &amp; capture
             </button>
           </nav>
           <div class="local"><i class="dot"></i><span id="connection">Connecting…</span></div>
@@ -73,6 +75,55 @@
       </aside>
       <main>
         <section id="home" class="page">
+          <section id="toolPanel" aria-label="Tasks and capture" hidden>
+            <div class="inner">
+              <div class="row toolHead">
+                <button id="taskTab" aria-pressed="true" data-icon="list-checks">Tasks</button>
+                <button id="captureTab" aria-pressed="false" data-icon="monitor">Window</button>
+                <span class="stretch"></span>
+                <button id="clearScreen" hidden>Stop &amp; clear</button>
+                <button id="closeTools" class="icon" data-icon="x" aria-label="Close tools and stop capture"></button>
+              </div>
+              <div id="captureStatus" role="status" hidden></div>
+              <div id="taskTools">
+                <p>Use the question in the composer below. Window frames stay out of these tasks.</p>
+                <div class="toolActions">
+                  <button data-task="side">Side question</button>
+                  <button data-task="think">Think in background</button>
+                  <button data-task="pair" hidden>Brief + detail · 2 calls</button>
+                  <button data-task="review" hidden>Review Wikipedia search</button>
+                  <button data-task="experiment">Suggest experiment</button>
+                  <button id="results">Results</button>
+                </div>
+              </div>
+              <div id="captureTools" hidden>
+                <p id="noCapture">Window capture is unavailable in this session.</p>
+                <div id="captureInputs" hidden>
+                  <div class="toolActions">
+                    <button id="listWindows">List windows</button>
+                    <select id="targetWindow" aria-label="Window to capture"></select>
+                    <button id="snapshot">Snapshot</button><button id="watch">Watch</button>
+                  </div>
+                  <div class="toolOptions">
+                    <span>Watch inputs</span>
+                    <label><input id="watchFrames" type="checkbox" />Frames</label>
+                    <label><input id="watchAudio" type="checkbox" />App audio</label>
+                    <label><input id="watchText" type="checkbox" />Transcribe</label>
+                    <select id="watchSeconds" aria-label="Replay length in seconds">
+                      <option value="30">30 s</option><option value="45">45 s</option>
+                      <option value="60">60 s</option><option value="90">90 s</option>
+                      <option value="120">120 s</option>
+                    </select>
+                  </div>
+                  <div class="toolOptions">
+                    <label><input id="screenKeys" type="checkbox" />Ctrl+Alt+J snapshot · Ctrl+Alt+K clear</label>
+                    <label>Discuss with <select id="screenFrame"></select></label>
+                  </div>
+                  <p>Closing these controls clears capture and shortcuts. Cloud sharing needs a separate review.</p>
+                </div>
+              </div>
+            </div>
+          </section>
           <div id="scroll">
             <div class="inner">
               <section id="welcome">
@@ -104,7 +155,7 @@
               <button id="backAnswer">Back to answer</button><button id="dismissSide">Dismiss</button>
             </div>
             <div class="notice" id="work" hidden>
-              <span></span><button data-classic="work">Details</button
+              <span></span><button id="workDetails">Details</button
               ><button id="cancelWork">Cancel task</button>
             </div>
             <div class="row" id="playback" hidden>
@@ -153,6 +204,17 @@
                   <option value="note">Note</option>
                   <option value="interest">Interest</option>
                   <option value="task">Task</option>
+                  <option value="idea">Idea</option>
+                  <option value="project">Project</option>
+                  <option value="resource">Resource</option>
+                  <option value="problem">Problem</option>
+                  <option value="quote">Quote</option>
+                  <option value="media">Media</option>
+                  <option value="discussion">Discussion</option>
+                  <option value="question">Question</option>
+                  <option value="goal">Goal</option>
+                  <option value="decision">Decision</option>
+                  <option value="preference">Preference</option>
                 </select>
                 <button
                   class="icon"
@@ -420,6 +482,30 @@
         </div>
       </aside>
     </div>
+    <dialog id="toolReview" aria-labelledby="reviewTitle" aria-describedby="reviewScope">
+      <h3 id="reviewTitle"></h3>
+      <p id="reviewScope"></p>
+      <div id="reviewContent" class="toolContent" tabindex="0">
+        <div id="reviewText"></div>
+        <canvas id="reviewImage" role="img" aria-label="Selected window evidence" hidden></canvas>
+      </div>
+      <label id="topicEditor" hidden>Public topic<textarea id="lookupTopic" rows="3"></textarea></label>
+      <p id="reviewHint" role="status"></p>
+      <div class="toolActions">
+        <button id="cancelReview" autofocus>Cancel</button>
+        <button id="editTopic">Edit topic</button>
+        <button id="acceptReview" class="primary" disabled></button>
+      </div>
+    </dialog>
+    <dialog id="workResult" aria-labelledby="resultTitle">
+      <h3 id="resultTitle">Background result · session only</h3>
+      <div id="resultText" class="toolContent" tabindex="0"></div>
+      <div id="articles" class="toolActions"></div>
+      <div class="row">
+        <button id="dismissResult" autofocus>Close</button>
+        <button id="readResult" class="subtle" data-icon="volume-2">Read result aloud</button>
+      </div>
+    </dialog>
     <dialog id="lesson">
       <div class="row">
         <h3>Review lesson</h3>
