@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from brain import voice, workspace
+from brain import room_audio, voice, workspace
 from brain.live import Value
 
 
@@ -31,6 +31,7 @@ def room(tmp_path, monkeypatch):
         closed=False,
         practice=False,
         cloud=False,
+        turbo_setup=room_audio.TurboSetup(),
         listener=voice.Listener(None),
         terms=Value(""),
         waiting_cue=Value("Off"),
@@ -132,6 +133,37 @@ def test_turbo_is_explicit_and_unavailable_save_preserves_previous_choice(
     send("audioSave", **choice)
     assert send("audioOptions")["choices"]["recognizer"] == turbo_assets.NAME
     assert "Kepler" not in (tmp_path / "audio.json").read_text()
+
+
+def test_cancelled_retry_cannot_clear_a_failed_gpu_check(room, monkeypatch):
+    from brain import speech_models, turbo_assets
+
+    client, _, send = room
+    job = client.turbo_setup
+    monkeypatch.setattr(turbo_assets, "supported", lambda: True)
+    monkeypatch.setattr(turbo_assets, "available", lambda root: True)
+    monkeypatch.setattr(turbo_assets, "setup", Mock())
+    probe = Mock(side_effect=turbo_assets.TurboError("GPU unavailable"))
+    monkeypatch.setattr(speech_models, "load_turbo", probe)
+    choice = CHOICES | {"recognizer": turbo_assets.NAME}
+    job._install()
+    assert job.failed
+
+    def cancel_probe(*, stop):
+        stop.set()
+        raise turbo_assets.TurboError(turbo_assets.CANCELLED)
+
+    probe.side_effect = cancel_probe
+    job._install()
+    assert job.command("status")["failed"]
+    assert "Retry verification" in send("audioSave", **choice)["error"]
+    assert "recognizer" not in voice.preferences()
+    client.stop_and_cancel.assert_not_called()
+    job.stop.clear()
+    probe.side_effect = None
+    job._install()
+    assert not job.failed
+    assert "error" not in send("audioSave", **choice)
 
 
 def test_practice_keeps_the_shared_wake_phrase_private_and_unchanged(room):

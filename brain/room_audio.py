@@ -43,10 +43,13 @@ class TurboSetup:
             turbo_assets.setup(speech_models.turbo_root(), self.stop, self._report)
             self._report("Testing the local Vulkan GPU…")
             speech_models.load_turbo(stop=self.stop).close()
-            self.failed = False
-            self._report("Turbo verified on Vulkan. Save audio to select it.")
+            if not self.stop.is_set():
+                self.failed = False
+                self._report("Turbo verified on Vulkan. Save audio to select it.")
         except turbo_assets.TurboError as exc:
-            self.failed = not self.stop.is_set()
+            # A cancelled retry says nothing about the previous GPU failure.
+            if not self.stop.is_set():
+                self.failed = True
             self._report(str(exc))
         except Exception:  # noqa: BLE001 - avoid exposing paths, URLs or driver details
             self.failed = True
@@ -54,7 +57,10 @@ class TurboSetup:
                 "Turbo setup failed. Check your connection, disk space and file access, then retry."
             )
         if self.stop.is_set():
-            self._report(turbo_assets.CANCELLED)
+            self._report(
+                turbo_assets.CANCELLED
+                + (" Retry verification before saving Turbo." if self.failed else "")
+            )
 
     def poll(self):
         if self.worker is None and self.previous is not None:
@@ -128,6 +134,11 @@ def _save(client, data):
     ):
         raise ValueError("Choose an option for each audio setting.")
     phrase = voice.wake_name(data.get("wake"))
+    if data["recognizer"] == turbo_assets.NAME:
+        if client.turbo_setup.worker is not None:
+            raise ValueError("Wait for Turbo setup to finish before saving.")
+        if client.turbo_setup.failed:
+            raise ValueError("Retry verification before saving Turbo.")
     try:
         selected = voice.save_audio(
             data["input"],

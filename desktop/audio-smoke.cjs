@@ -38,6 +38,10 @@ def load_turbo(*, stop=None):
     if not (root / "probe-attempted").exists():
         (root / "probe-attempted").touch()
         raise turbo_assets.TurboError("Synthetic GPU unavailable.")
+    if not (root / "retry-attempted").exists():
+        (root / "retry-attempted").touch()
+        stop.wait(10)
+        raise turbo_assets.TurboError(turbo_assets.CANCELLED)
     model = Mock()
     model.words.return_value = "<i>yes</i>"
     return model
@@ -99,6 +103,12 @@ async function audioSmoke(page, temp, capture = async () => {}) {
   await click("#turboAction");
   await get("#turboStatus").filter({ hasText: /Synthetic GPU unavailable/ }).waitFor();
   assert(await get("#audioSave").isDisabled());
+  await click("#turboAction");
+  await get("#turboStatus").filter({ hasText: /Testing the local Vulkan GPU/ }).waitFor();
+  await click("#turboAction");
+  await get("#turboStatus").filter({ hasText: /Retry verification/ }).waitFor();
+  assert(await get("#audioSave").isDisabled());
+  assert(await get("#audioTest").isDisabled());
   await click("#turboAction");
   await get("#turboStatus").filter({ hasText: /verified/ }).waitFor();
   await click("#audioSave");
