@@ -4,39 +4,27 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
-const { _electron } = require("playwright-core");
+const { smokeEnvironment, launchHidden, assertHidden } = require("./smoke-app.cjs");
 const { prepareAudioSmoke, audioSmoke } = require("./audio-smoke.cjs");
 
 async function smoke() {
   const root = path.dirname(__dirname);
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "luna-room-"));
   const env = {
-    ...process.env,
-    AI_TEACHER_UI_PYTHON: process.env.AI_TEACHER_UI_PYTHON || path.join(root, ".venv", "Scripts", "python.exe"),
+    ...smokeEnvironment(temp),
     AI_TEACHER_UI_ARGS: "[]",
-    AI_TEACHER_EMBEDDINGS: "off",
-    AI_TEACHER_LOCAL_ONLY: "1",
     AI_TEACHER_PRACTICE: "1",
-    AI_TEACHER_DB_PATH: path.join(temp, "test.db"),
-    AI_TEACHER_VAULT_PATH: path.join(temp, "vault"),
-    AI_TEACHER_LEGACY_VAULTS: "{}",
   };
-  delete env.ELECTRON_RUN_AS_NODE;
   let app;
   try {
     prepareAudioSmoke(env, temp);
-    app = await _electron.launch({
-      executablePath: require("electron"),
-      cwd: root,
-      env,
-      args: [__dirname, "--user-data-dir=" + path.join(temp, "profile"), "--mute-audio"],
-      timeout: 15000,
-    });
+    app = await launchHidden(temp, env);
     const errors = [];
     app.process().stderr.on("data", (data) => {
       if (/Traceback|Fatal Python error/.test(data)) errors.push(String(data));
     });
     const page = await app.firstWindow({ timeout: 12000 });
+    await assertHidden(app);
     page.setDefaultTimeout(7500);
     page.on("pageerror", (error) => errors.push(error.message));
     page.on("console", (msg) => {
@@ -182,6 +170,7 @@ async function smoke() {
         BrowserWindow.getAllWindows()[0].setContentSize(890, 640),
       );
       await wait("#tools");
+      await page.waitForFunction(() => innerWidth === 890 && innerHeight === 640);
       assert(
         await page.evaluate(
           () =>
@@ -228,6 +217,7 @@ async function smoke() {
       await simulate({ event: "reset" });
       await click("#tools");
       await wait("#session");
+      await assertHidden(app);
       assert.deepEqual(errors, []);
       console.log("Study room passed with a disposable local vault.");
     } catch (error) {
