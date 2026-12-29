@@ -139,23 +139,71 @@ _DECORATION = re.compile(
 )
 
 
+_URL_STARTS = ("http://", "https://", "ftp://", "www.")
+_URL = re.compile(
+    r"(?P<markdown>\]\(<?)?(?:" + "|".join(map(re.escape, _URL_STARTS)) + r")\S*",
+    re.IGNORECASE,
+)
+_URL_PREFIXES = sorted(
+    {
+        (marker + scheme)[:n]
+        for marker in ("", "](", "](<")
+        for scheme in _URL_STARTS
+        for n in range(1, len(marker + scheme))
+    },
+    key=len,
+    reverse=True,
+)
+
+
+def _speech_links(text, final=True):
+    """Hide web destinations before any phrase or length split.
+
+    Carry only a possible scheme or a synthetic scheme for an ongoing URL.
+    No matter how long the destination gets, its contents never enter replay.
+    """
+    carry = ""
+
+    def replace(match):
+        nonlocal carry
+        markdown = match["markdown"]
+        # A URL can contain parentheses and punctuation. Consume through
+        # whitespace, preserving only punctuation after a Markdown close.
+        close = re.search(r"\)[.!?,;:]?$", match[0]) if markdown else None
+        if not final and match.end() == len(text):
+            carry = (
+                ("](" if markdown else "") + "https://" + (close[0] if close else "")
+            )
+            return ""
+        if markdown:
+            return "]()" + (close[0][1:] if close else "")
+        return "link"
+
+    text = _URL.sub(replace, text)
+    if not final and not carry:
+        suffix = text[-len(_URL_PREFIXES[0]) :].lower()
+        for prefix in _URL_PREFIXES:
+            if suffix.endswith(prefix):
+                return text[: -len(prefix)], text[-len(prefix) :]
+    return text, carry
+
+
 def spoken_text(piece):
     """Keep punctuation and math, omit visual decorations from the audio only."""
+    piece, _ = _speech_links(piece)
     # A new opening bracket starts a fresh candidate. Don't scan the entire
     # remaining answer for every unmatched bracket in a malformed link.
-    piece = re.sub(r"\[([^\[\]]+)\]\(https?://[^)\[]+\)", r"\1", piece)
-    piece = re.sub(r"https?://\S+", "link", piece)
+    piece = re.sub(r"\[([^\[\]]+)\]\(\)", r"\1", piece)
     piece = _DECORATION.sub(" ", piece).replace("**", "").replace("`", "")
     return " ".join(piece.lstrip(" #*").split())
 
 
 _OPENING = re.compile(
-    # Plain prose only. Look past the comma for a consequence or addition.
-    # "But", "unless", "according to", "and only if" and "so long as" stay attached.
-    r"(?P<head>(?:the|a|an|this|these|it|we|you|they|each|both|your|our)"
-    r"(?: [a-z]+){2,11})[,;] +"
-    r"(?=(?P<tail>[a-z ]{14}))"
-    r"(?:(?:so|and) (?:the|a|an|we|you|it|they|this|each|both|your|our) "
+    # Require a consequence. An additive "and" can introduce a restriction
+    # even after several apparently neutral words.
+    r"(?P<head>[a-z]+(?: [a-z]+){2,11})[,;] +"
+    r"(?=[a-z ]{14})(?=(?P<tail>(?:[a-z]+ ){4}))"
+    r"(?:so (?:the|a|an|we|you|it|they|this|each|both|your|our) "
     r"|which (?:means|makes|lets|gives|keeps) )[a-z]",
     re.IGNORECASE | re.ASCII,
 )
@@ -170,7 +218,7 @@ def _opening_clause(text):
     n = match.end("head") + 1
     # Leave enough speech for the next clip to render. Use the same
     # lookahead even if the provider sends an entire paragraph in one go.
-    if n < 20 or re.search(r"\b(?:only|except|unless|not)", match["tail"].lower()):
+    if n < 20 or re.search(r"\b(?:only|except|unless|not|if)\b", match["tail"].lower()):
         return None
     if re.search(
         r"\b(?:if|when|unless|although|whether|because|while|where|who|which)\b", head
@@ -178,6 +226,12 @@ def _opening_clause(text):
         return None
     if re.search(
         r" (?:a|an|the|of|to|for|in|on|at|with|than|that|and|or|not|is|are|can|will)$",
+        head,
+    ):
+        return None
+    if not re.match(
+        r"(?:the|a|an|this|these|it|we|you|they|each|both|your|our) "
+        r"|[a-z]{3,} [a-z]{3,}s ",
         head,
     ):
         return None
@@ -198,12 +252,16 @@ def _sentence_end(text, start, final):
         if end > 170:
             break
         prefix = text[:end]
-        if re.search(r"(?i)\b(?:mr|mrs|ms|dr|prof|etc|vs|[a-z])\.$", prefix):
+        if re.search(r"(?i)\b(?:mr|mrs|ms|dr|prof|etc|vs|[a-z]\.[a-z])\.$", prefix):
             continue
-        if prefix.rfind("[") > prefix.rfind("]") or prefix.count("`") % 2:
+        if (
+            prefix.rfind("[") > max(prefix.rfind("]"), prefix.rfind(")"))
+            or prefix.count("`") % 2
+        ):
             continue
-        # A delta can stop inside a decimal, hostname or URL query.
-        if not final and end == len(text) and re.search(r"\d\.$|https?://\S+$", text):
+        # A delta can stop inside a decimal or dotted abbreviation. A space
+        # after a single letter settles the ambiguity for variables and options.
+        if not final and end == len(text) and re.search(r"(?:\d|\b[a-zA-Z])\.$", text):
             break
         return end
     return None
@@ -290,6 +348,7 @@ class Speaker:
         self.audio = Queue(3)
         self.stop = Event()
         self.pending = ""
+        self._link_prefix = ""
         self.last_phrase = ""
         self.started = False
         self.progress = []
@@ -312,12 +371,12 @@ class Speaker:
         self.paragraph = False
 
     def begin_reply(self, topic, *, waiting_cue=False, plan=None, can_play=None):
-        self.topic = topic
+        self.topic, _ = _speech_links(topic)
         self.recording = Reply(
-            topic, paced=bool(plan and plan.paced), can_play=can_play
+            self.topic, paced=bool(plan and plan.paced), can_play=can_play
         )
         self.paragraph = False
-        self.pending = self.last_phrase = ""
+        self.pending = self.last_phrase = self._link_prefix = ""
         self.paused = False
         self._suspended = None
         self._audible = True
@@ -377,6 +436,7 @@ class Speaker:
     def aside(self, text):
         """Speak a separate short answer without overwriting the main stream."""
         self.suspend()
+        text, _ = _speech_links(text)
         while text:
             piece, text = _phrase(text, True)
             if piece and any(c.isalnum() for c in piece):
@@ -480,7 +540,7 @@ class Speaker:
             pass  # A speculative cue should never displace a spoken answer.
 
     def cancel(self):
-        if self.recording and self.pending.strip():
+        if self.recording and (self.pending.strip() or self._link_prefix):
             self.feed("", True, silent=True)
         self._stop_audio()
         self.recording = None
@@ -488,6 +548,7 @@ class Speaker:
         self._audible = False
         self._suspended = None
         self.pending = ""
+        self._link_prefix = ""
         self.last_phrase = ""
 
     def _stop_audio(self):
@@ -532,7 +593,8 @@ class Speaker:
         )
 
     def feed(self, part, final=False, *, silent=False):
-        self.pending += part
+        safe, self._link_prefix = _speech_links(self._link_prefix + part, final)
+        self.pending += safe
         if self.recording and silent:
             self._audible = False
         while self.pending:

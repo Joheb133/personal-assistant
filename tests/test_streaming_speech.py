@@ -12,6 +12,23 @@ from brain.voice import Speaker, spoken_text
 OPENING = "The distance doubles,"
 TAIL = "so the trip takes twice as long at the same speed."
 ANSWER = f"{OPENING} {TAIL}"
+WIDTHS = [(1,), (4,), (17,), (3, 13, 1, 6, 17, 2, 9), (100_000,)]
+
+
+def deltas(text, widths):
+    offset = i = 0
+    while offset < len(text):
+        size = widths[i % len(widths)]
+        yield text[offset : offset + size]
+        offset += size
+        i += 1
+
+
+def wait_for_cursor(reply, expected):
+    deadline = monotonic() + 2
+    while reply.cursor != expected:
+        assert monotonic() < deadline
+        sleep(0.005)
 
 
 @pytest.fixture()
@@ -54,16 +71,13 @@ def test_release_before_sentence_end_then_suspend_and_resume(speech):
     speaker.feed(OPENING)
     speaker.feed(" so")
     assert not speaker.started
-    speaker.feed(" the trip takes")
+    speaker.feed(" the trip takes ")
     assert clips.get(timeout=2) == OPENING
     assert speaker.recording.pieces == [OPENING]
-    assert speaker.pending == "so the trip takes"
-    deadline = monotonic() + 2
-    while not speaker.reply.cursor:
-        assert monotonic() < deadline
-        sleep(0.005)
+    assert speaker.pending == "so the trip takes "
+    wait_for_cursor(speaker.reply, 1)
     assert speaker.suspend()
-    speaker.feed(" twice as long at the same speed.", True)
+    speaker.feed("twice as long at the same speed.", True)
     assert clips.empty()
     assert speaker.resume_suspended()
     assert clips.get(timeout=2) == TAIL
@@ -74,7 +88,7 @@ def test_release_before_sentence_end_then_suspend_and_resume(speech):
     [
         ("A cache stores previous results,", "so the next request can skip the work."),
         ("The pressure increases,", "which means the gas pushes harder."),
-        ("The first layer is frozen;", "and the next layer is still warm."),
+        ("Sound travels through air,", "so the vibration reaches your ear."),
     ],
 )
 def test_uneven_continuations_are_also_available_for_muted_replay(speech, head, tail):
@@ -100,6 +114,7 @@ def test_uneven_continuations_are_also_available_for_muted_replay(speech, head, 
         "The previous results, and the current results are similar.",
         "The result depends on, and the answer follows from, that assumption.",
         "The distance doubles, but only if the speed stays the same.",
+        "The first layer is frozen; and the next layer is still warm.",
         "The distance doubles, and only if the speed stays the same.",
         "The distance doubles, and the only exception is a detour.",
         "The distance doubles, so long as the speed stays the same.",
@@ -124,6 +139,131 @@ def test_wait_for_sentence_and_preserve_spoken_text(speech, answer):
     speaker.feed("", True)
     assert speaker.reply.pieces == [spoken_text(answer)]
     assert clips.get(timeout=2) == spoken_text(answer)
+
+
+@pytest.mark.parametrize("widths", WIDTHS)
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "The formula is correct, and it holds only for positive integers.",
+        "The result is reliable, and this statement is true only in a vacuum.",
+        "The formula is correct, so it holds only for positive integers.",
+        "The formula is correct, which means it only applies to positive numbers.",
+    ],
+)
+def test_qualification_cannot_be_repeated_as_an_unqualified_answer(
+    speech, widths, answer
+):
+    speaker, clips, _ = speech
+    speaker.begin_reply("math")
+    for part in deltas(answer[:-1], widths):
+        speaker.feed(part)
+        assert not speaker.recording.pieces and not speaker.started
+    assert speaker.replay("last 1") == "No answer to replay yet."
+    speaker.feed(".", True)
+    assert clips.get(timeout=2) == answer
+
+
+@pytest.mark.parametrize("widths", WIDTHS)
+@pytest.mark.parametrize(
+    "first",
+    [
+        "Call the missing side x.",
+        "The answer is option B.",
+        "Put the value in column A.",
+        "Choose a point in [0, 1).",
+    ],
+)
+def test_math_endings_preserve_paragraph_pause_and_sentence_replay(
+    speech, widths, first
+):
+    speaker, clips, _ = speech
+    second = "Use the two lengths you know."
+    for separator in ("\n\n", " "):
+        speaker.begin_reply("math", plan=SimpleNamespace(paced=True))
+        for part in deltas(first + separator + second, widths):
+            speaker.feed(part)
+        speaker.feed("", True)
+        assert clips.get(timeout=2) == first
+        reply = speaker.reply
+        assert reply.pieces == [first, second]
+        if separator == "\n\n":
+            assert reply.boundary == 1
+            wait_for_cursor(reply, 1)
+            speaker.replay("resume")
+        else:
+            assert not reply.held
+        assert clips.get(timeout=2) == second
+        wait_for_cursor(reply, 2)
+        speaker.replay("last 1")
+        assert clips.get(timeout=2) == second
+        assert clips.empty()
+        speaker.cancel()
+
+
+@pytest.mark.parametrize("widths", WIDTHS)
+@pytest.mark.parametrize("markdown", [False, True])
+def test_url_removed_before_early_and_hard_splits_and_from_context(
+    speech, widths, markdown
+):
+    speaker, clips, _ = speech
+    prefix = "The cache stores a copy of the page, so you can check the original at "
+    for size in (102, 3000):
+        url = "https://example.invalid/path?query=" + "a" * size + "SYNTHETICEND"
+        target = f"[the source]({url})." if markdown else url
+        expected = prefix + ("the source." if markdown else "link")
+        speaker.begin_reply("Explain " + url)
+        for part in deltas(prefix + target, widths):
+            speaker.feed(part)
+            assert len(speaker.pending) <= 170
+            assert len(speaker._link_prefix) <= 12
+        speaker.feed("", True)
+        reply = speaker.reply
+        assert " ".join(reply.pieces) == expected
+        for attempt in range(2):
+            assert " ".join(clips.get(timeout=2) for _ in reply.pieces) == expected
+            wait_for_cursor(reply, len(reply.pieces))
+            assert "SYNTHETICEND" not in speaker.playback_context()
+            if attempt == 0:
+                speaker.replay("restart")
+        speaker.cancel()
+        hint = speaker.resume_hint("continue")
+        assert hint and "SYNTHETICEND" not in hint
+
+
+@pytest.mark.parametrize("widths", WIDTHS)
+def test_link_scheme_crossing_the_hard_limit_never_exposes_the_suffix(speech, widths):
+    speaker, _, _ = speech
+    for scheme in ("http://", "HTTPS://", "ftp://", "www."):
+        for split in range(1, len(scheme)):
+            speaker.begin_reply("links")
+            text = "p" * (170 - split) + scheme + "example.invalid/(a)?private"
+            for part in deltas(text, widths):
+                speaker.feed(part, silent=True)
+            speaker.feed(
+                " and [read this](https://example.invalid/a(b)c).", True, silent=True
+            )
+            joined = " ".join(speaker.reply.pieces)
+            assert "example" not in joined and "private" not in joined
+            assert joined.endswith("and read this.")
+
+
+def test_link_state_survives_suspension_but_never_crosses_turns_or_asides(speech):
+    speaker, clips, _ = speech
+    speaker.begin_reply("first")
+    speaker.feed("Read [the chart](HTTPS://example.invalid/" + "x" * 5000)
+    speaker.aside("See http://example.invalid/" + "y" * 5000 + " now.")
+    assert clips.get(timeout=2) == "See link now."
+    speaker.feed("private). Then compare.", True)
+    assert speaker.reply.pieces == ["Read the chart.", "Then compare."]
+    speaker.cancel()
+    speaker.begin_reply("second")
+    speaker.feed("See www.example.invalid/private")
+    speaker.cancel()
+    assert speaker.reply.pieces == ["See link"]
+    speaker.begin_reply("third")
+    speaker.feed("Fresh start.", True)
+    assert clips.get(timeout=2) == "Fresh start."
 
 
 def test_long_continuation_can_queue_before_end_with_no_new_lesson_step(speech):

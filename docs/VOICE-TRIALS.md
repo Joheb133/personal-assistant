@@ -95,18 +95,22 @@ Times in milliseconds start at the stream clock, before the first delta. Ready m
 
 | Delivery | Pairs | Previous median ready | New median ready | Minimum new margin |
 | --- | ---: | ---: | ---: | ---: |
-| 72 chars at 60 chars/s | 5 | 1908 | 964 | 438 |
-| 72 chars at 160 chars/s | 5 | 1143 | 578 | 711 |
-| 72 chars in one batch | 3 | 696 | 334 | 740 |
-| 72 chars, uneven | 3 | 1773 | 809 | 448 |
-| 139 chars at 60 chars/s | 3 | 3528 | 953 | 457 |
-| Cache, uneven | 3 | 2004 | 1240 | 1286 |
-| Pressure, uneven | 3 | 1875 | 895 | 550 |
-| “But only if” at 60 chars/s | 2 | 1578 | 1579 | One clip |
-| 72 chars at 60 chars/s, 1 s stall | 2 | 2861 | 941 | -523 |
+| 72 chars at 60 chars/s | 5 | 1835 | 967 | 526 |
+| 72 chars at 160 chars/s | 5 | 1092 | 562 | 725 |
+| 72 chars in one batch | 3 | 634 | 301 | 707 |
+| 72 chars, uneven | 3 | 1747 | 770 | 419 |
+| 139 chars at 60 chars/s | 3 | 3559 | 1002 | 483 |
+| Cache, uneven | 3 | 1955 | 1352 | 1168 |
+| Pressure, uneven | 3 | 1889 | 896 | 529 |
+| “But only if” at 60 chars/s | 2 | 1536 | 1565 | One clip |
+| 72 chars at 60 chars/s, 1 s stall | 2 | 2855 | 962 | -475 |
 
-The 72-character sentence was “The distance doubles, so the trip takes twice as long at the same speed.” With four characters per delta, the [opening rule](../tests/test_streaming_speech.py) waited for 36 characters and sent “The distance doubles,” to Kokoro. Its first active frame started 40 ms into the clip. A separate prototype that released the same clause after 24 characters gave median readiness of 620 and 371 ms at 60 and 160 characters/s. It knew the sentence in advance. Looking ahead helps keep “but only if” and other qualifications attached.
+The 72-character sentence was “The distance doubles, so the trip takes twice as long at the same speed.” With four characters per delta, the [opening rule](../tests/test_streaming_speech.py) waited for 40 characters and sent “The distance doubles,” to Kokoro. Its first active frame started 40 ms into the clip. A separate prototype that released the same clause after 24 characters gave median readiness of 620 and 371 ms at 60 and 160 characters/s. It knew the sentence in advance. The streaming rule waits for four complete words of a likely consequence and at least 14 characters after the break. It leaves “and” attached because a later qualification can change the claim.
 
 The uneven 72-character run cycled through 3, 13, 1, 6, 17, 2 and 9 characters at 85 characters/s with a 250 ms pause after character 40. Two other uneven runs at 80 characters/s explained caching and gas pressure with 220 and 300 ms pauses. The stall added one second after character 40 to the regular 60 characters/s run. The 139-character version extended the trip through the mountains and queued a second clip before the sentence ended.
 
-These are small, warm samples. A long provider stall or a continuation without a useful break can exhaust the first clip. The English rules can miss a good opening or misread a clause. Live generation, device buffering, listening quality and perceived pauses remain untested.
+**Coverage beyond the timing examples.** A separate silent test replayed 36 synthetic explanations across caching, computing, maths, astronomy, conversational pauses and lists. It counted the input characters received before the first phrase was available. All 36 retained their spoken words with one, four or 17 characters per delta, uneven delivery and a single batch. Five started earlier in each streamed condition. With four-character deltas those five saved 11–43 characters, median 27. The median across all 36 was zero. One maths answer waited one extra delta at widths one and four to distinguish “x.” from a dotted abbreviation. A space restored the sentence boundary. Single-batch delivery had no text wait to save.
+
+The [regressions](../tests/test_streaming_speech.py) also cover replay after a variable, option letter or half-open interval, a qualification arriving after “and it holds”, and long web links crossing the phrase limit. The speech filter recognises HTTP, HTTPS, FTP and www. prefixes, consumes the destination up to whitespace and keeps only bounded state between deltas. It can omit punctuation or text attached to a link without a space.
+
+These are small, warm samples. A long provider stall or a continuation without a useful break can exhaust the first clip. The English rules can miss a good opening or misread a later qualification. Live generation, device buffering, listening quality and perceived pauses remain untested.
