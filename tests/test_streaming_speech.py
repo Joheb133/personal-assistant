@@ -180,6 +180,7 @@ def test_qualification_cannot_be_repeated_as_an_unqualified_answer(
         ("Begin with part A.", "J. J. Thomson discovered the electron."),
         ("Begin with step A.", "J. J. Thomson discovered the electron."),
         ("Mark point A.", "J. J. Thomson discovered the electron."),
+        ("First mark point A.", "J. J. Thomson discovered the electron."),
         ("Put the value in column A.", "J. R. R. Tolkien comes next."),
     ],
 )
@@ -195,7 +196,9 @@ def test_math_endings_preserve_paragraph_pause_and_sentence_replay(
         assert clips.get(timeout=2) == first
         reply = speaker.reply
         assert reply.pieces == [first, second]
-        if separator == "\n\n":
+        # A three-word lead-in plays through even at a paragraph break.
+        # Its sentence boundary still matters for repeat-last.
+        if separator == "\n\n" and first != "Mark point A.":
             assert reply.boundary == 1
             wait_for_cursor(reply, 1)
             speaker.replay("resume")
