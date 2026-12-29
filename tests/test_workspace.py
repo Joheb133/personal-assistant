@@ -7,7 +7,7 @@ import subprocess
 import sys
 import time
 from queue import Queue
-from threading import Event
+from threading import Event, Thread
 from unittest.mock import Mock
 
 import pytest
@@ -293,6 +293,193 @@ def test_only_the_current_rendered_prompt_can_enable_a_spoken_answer(room, monke
     current.return_value = None
     client.display_review()
     assert client.displayed_review == (None, None, 0)
+
+
+@pytest.mark.parametrize("unavailable", [False, True])
+def test_audio_options_preserve_a_review_before_worker_delivery(
+    room, monkeypatch, unavailable
+):
+    client, events = room
+    devices = Mock()
+    devices.query_devices.return_value = []
+    if unavailable:
+        devices.query_devices.side_effect = OSError
+    monkeypatch.setitem(sys.modules, "sounddevice", devices)
+    client.send(spoken="Speak slower and speak normally.")
+    assert client.running_turn and client.current_review() is None
+    client.dispatch("audioOptions", {"request": 1})
+    assert ("error" in events[-1][1]) == unavailable
+    deadline = time.monotonic() + 3
+    while client.running_turn:
+        assert time.monotonic() < deadline
+        client.tick()
+        time.sleep(0.005)
+    assert "0.9" in client.reply and client.actions.pending
+    assert client.speaker.speed == 1 and not client.acknowledged_version()
+    client.dispatch("calibrate", {"op": "start", "request": 2, "wake": None})
+    assert "review" in events[-1][1]["error"]
+    devices.RawInputStream.assert_not_called()
+    assert client.current_review() is client.actions.pending
+    client.dispatch(
+        "voiceSession", {"request": 3, "cue": "Off", "preload": False, "terms": ""}
+    )
+    assert not client.current_review() and client.speaker.speed == 1
+    client.chat._stream.assert_not_called()
+
+
+@pytest.fixture
+def worker_pipe(room):
+    client, _ = room
+    reader, writer = os.pipe()
+    launcher = os.dup(writer)
+    try:
+        with os.fdopen(writer, "wb", closefd=False) as output:
+            client.output_pipe = output
+            yield output
+    finally:
+        os.close(writer)
+        os.close(launcher)
+        os.close(reader)
+
+
+def test_closed_output_refuses_queued_start(room, worker_pipe, monkeypatch):
+    client, _ = room
+    dispatch = Mock()
+    monkeypatch.setattr(client.calibration, "dispatch", dispatch)
+    worker_pipe.close()
+    client.dispatch("calibrate", {"op": "start", "request": 1, "wake": None})
+    dispatch.assert_not_called()
+    assert client.closed
+
+
+@pytest.mark.parametrize("op", ["stop", "cancel", "disconnect", "redirect"])
+def test_calibration_reader_ends_capture_while_controller_stalled(
+    room, monkeypatch, worker_pipe, op
+):
+    from brain import room_calibration
+
+    client, events = room
+    opened, closed = Event(), Event()
+    devices = Mock()
+    stream = devices.RawInputStream.return_value
+    stream.start.side_effect = opened.set
+    stream.close.side_effect = closed.set
+    monkeypatch.setitem(sys.modules, "sounddevice", devices)
+    monkeypatch.setattr(voice, "preferences", lambda: {"input": {}, "channel": "1"})
+    monkeypatch.setattr(voice, "resolve", lambda *_: (0, 1, "Fixture"))
+    words = Mock(return_value="local")
+    monkeypatch.setattr(room_calibration, "_words", words)
+    lines = Queue()
+    source = Mock()
+    checked = Event()
+
+    def read(_):
+        line = lines.get()
+        if line is None:
+            checked.set()
+            return lines.get()
+        return line
+
+    source.readline.side_effect = read
+
+    def send(op, request, **fields):
+        data = {"op": op, "request": request, **fields}
+        lines.put(json.dumps({"action": "calibrate", "data": data}).encode() + b"\n")
+
+    reader = Thread(target=workspace.read_commands, args=(source, client.inbox))
+    reader.start()
+    try:
+        send("start", 1, input="Fixture", channel="1", wake=None)
+        client.receive(timeout=1, limit=1)
+        assert opened.wait(1)
+        trial = client.calibration.current
+        for stale in (2, True, 1.0, "1"):
+            send("stop" if op == "stop" else "cancel", stale)
+        lines.put(None)
+        assert checked.wait(1) and not trial.stop.is_set()
+        callback = devices.RawInputStream.call_args.kwargs["callback"]
+        block = b"\x00\x01" * 320
+        for _ in range(15):
+            callback(block, 320, None, None)
+        lost = op in ("disconnect", "redirect")
+        if lost:
+            # The launcher still has a writer and the input reader stays live.
+            assert not closed.wait(0.25)
+            if op == "disconnect":
+                worker_pipe.close()
+            else:
+                with open(os.devnull, "wb") as target:
+                    os.dup2(target.fileno(), worker_pipe.fileno())
+        else:
+            send(op, 1)
+        # No controller tick, dispatch or further audio callback is needed.
+        assert closed.wait(1)
+        callback(block, 320, None, None)
+        assert trial.cancelled.is_set() == (op != "stop")
+        if lost:
+            assert reader.is_alive()
+            client.receive(timeout=1)
+            assert client.closed
+            words.assert_not_called()
+            return
+        deadline = time.monotonic() + 2
+        while client.calibration.current:
+            assert time.monotonic() < deadline
+            client.calibration.poll(client)
+            time.sleep(0.005)
+        if op == "stop":
+            assert words.call_count == 3
+            assert all(call.args[1] == block * 15 for call in words.call_args_list)
+            assert events[-1][1]["stage"] == "done"
+        else:
+            words.assert_not_called()
+            assert events[-1][1]["stage"] == "cancelled"
+    finally:
+        lines.put(b"")
+        reader.join(2)
+        assert not reader.is_alive()
+
+
+@pytest.mark.parametrize("gap", ["synthesis", "playback"])
+def test_calibration_refuses_in_flight_speech_and_leaves_playback_alone(
+    room, monkeypatch, gap
+):
+    from brain.room_calibration import blocked
+
+    client, events = room
+    devices = Mock()
+    monkeypatch.setitem(sys.modules, "sounddevice", devices)
+    speaker = client.speaker
+    entered, release = Event(), Event()
+    model = Mock()
+    speaker.factory = lambda: model
+
+    def stall(value):
+        entered.set()
+        assert release.wait(3)
+        return value
+
+    if gap == "synthesis":
+        model.create.side_effect = lambda *a, **kw: stall(("sample", 24000))
+    else:
+        model.create.return_value = ("sample", 24000)
+        get = speaker.audio.get
+        monkeypatch.setattr(speaker.audio, "get", lambda **kw: stall(get(**kw)))
+    speaker.feed("A short reply.", True)
+    try:
+        assert entered.wait(1)
+        assert speaker.text.empty() and speaker.audio.empty()
+        assert not speaker.speaking.is_set()
+        client.dispatch("calibrate", {"op": "start", "request": 1, "wake": None})
+        assert "playback" in events[-1][1]["error"]
+        devices.RawInputStream.assert_not_called()
+    finally:
+        release.set()
+    deadline = time.monotonic() + 2
+    while blocked(client):
+        assert time.monotonic() < deadline
+        time.sleep(0.005)
+    speaker.output.assert_called_once_with("sample", 24000, speaker.stop)
 
 
 @pytest.mark.parametrize("kind", ["answer", "lookup", "context"])

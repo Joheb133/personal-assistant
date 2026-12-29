@@ -68,7 +68,7 @@ CHOICES = {
 }
 
 
-def test_open_only_lists_devices_and_retires_pending_approvals(room, tmp_path):
+def test_open_only_lists_devices_and_preserves_pending_approvals(room, tmp_path):
     client, sd, send = room
     result = send("audioOptions")
     assert result["choices"]["input"] == {
@@ -76,7 +76,7 @@ def test_open_only_lists_devices_and_retires_pending_approvals(room, tmp_path):
         "options": ["System default", "Demo <stereo>"],
     }
     assert result["session"] == {"preload": False, "terms": "", "cue": "Off"}
-    client.discard_proposals.assert_called_once()
+    client.discard_proposals.assert_not_called()
     sd.check_input_settings.assert_not_called()
     sd.check_output_settings.assert_not_called()
     client.stop_and_cancel.assert_not_called()

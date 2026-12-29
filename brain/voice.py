@@ -488,6 +488,15 @@ class Speaker:
             + "\n"
         )
 
+    def playback_pending(self):
+        # A dequeued item stays unfinished until the next stage owns it or
+        # it is discarded. Check in pipeline order so a handoff can't hide it.
+        for stage in (self.text, self.audio):
+            with stage.mutex:
+                if stage.unfinished_tasks:
+                    return True
+        return self.speaking.is_set()
+
     def replay(self, command):
         if command == "pause":
             self._stop_audio()
@@ -589,6 +598,7 @@ class Speaker:
             while True:
                 try:
                     q.get_nowait()
+                    q.task_done()
                 except Empty:
                     break
 
@@ -713,9 +723,9 @@ class Speaker:
                 self.stop.set()
                 self.error("Kokoro unavailable. Check local voice setup.")
                 return
-            if stop.is_set():
-                continue
             try:
+                if stop.is_set():
+                    continue
                 voice = self.voice
                 if voice != cached_voice:
                     cue = presence = None
@@ -755,6 +765,8 @@ class Speaker:
                 if not stop.is_set() and piece is not self._PREPARE_PRESENCE:
                     stop.set()
                     self.error("Speech synthesis paused. Try Resume or Repeat last.")
+            finally:
+                self.text.task_done()
 
     def _play(self):
         while not self.closed.is_set():
@@ -764,9 +776,10 @@ class Speaker:
                 )
             except Empty:
                 continue
-            if stop.is_set():
-                continue
-            if piece is self._WAIT and (track is not self.recording or track.pieces):
+            if stop.is_set() or (
+                piece is self._WAIT and (track is not self.recording or track.pieces)
+            ):
+                self.audio.task_done()
                 continue
             try:
                 self.speaking.set()
@@ -797,6 +810,7 @@ class Speaker:
                     )
             finally:
                 self.speaking.clear()
+                self.audio.task_done()
 
 
 PAUSES = {"Quick": 21, "Natural": 45, "Relaxed": 80}

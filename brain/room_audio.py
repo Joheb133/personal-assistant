@@ -86,7 +86,6 @@ class TurboSetup:
 
 
 def _options(client):
-    client.discard_proposals()
     session = {
         "terms": client.terms.get(),
         "cue": client.waiting_cue.get(),
