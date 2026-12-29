@@ -281,6 +281,44 @@ def test_conflict_leaves_room_alone(trial, reason):
     t.room.stop_and_cancel.assert_not_called()
 
 
+def test_hidden_model_verification_must_finish_before_recording(trial, monkeypatch):
+    room = trial.room
+    settings = room.model_settings
+    entered, finish = Event(), Event()
+
+    def verify(data):
+        entered.set()
+        assert finish.wait(3)
+        return {"message": "Verified"}
+
+    monkeypatch.setattr(settings, "handle", verify)
+    room.practice = False
+    room.dispatch(
+        "models", {"command": "enable", "account": "fake", "main": "test", "quick": ""}
+    )
+    try:
+        assert entered.wait(1)
+        # Closing the settings panel does not cancel its background request.
+        room.dispatch("calibrate", START)
+        assert settings.pending and room.calibration.current is None
+        assert "model settings" in trial.events[-1][1]["error"]
+        trial.sd.RawInputStream.assert_not_called()
+    finally:
+        finish.set()
+    deadline = time.monotonic() + 2
+    while settings.pending:
+        assert time.monotonic() < deadline
+        room.push_state()
+        time.sleep(0.005)
+    assert ("models", {"message": "Verified"}) in trial.events
+    trial.start(request=2)
+    room.dispatch("calibrate", {"op": "cancel", "request": 1})
+    assert not room.calibration.current.cancelled.is_set()
+    room.dispatch("calibrate", {"op": "cancel", "request": 2})
+    assert trial.results()[-1] == {"request": 2, "stage": "cancelled"}
+    trial.sd.RawInputStream.assert_called_once()
+
+
 @pytest.mark.parametrize("reason", ["missing", "changed", "failed", "silence", "gap"])
 def test_no_fallback_to_default_or_damaged_sample(trial, reason):
     t = trial

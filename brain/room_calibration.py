@@ -18,6 +18,8 @@ def blocked(room):
     listener = room.listener
     if room.turbo_setup.worker is not None:
         return "Finish or cancel Turbo setup before recording."
+    if room.model_settings.pending:
+        return "Wait for model settings to finish before recording."
     if room.dictating or room.mic_mode != "off" or not listener.stop.is_set():
         return "Stop the study room microphone before recording."
     if room.heard_origin or room.append_draft or room.dictated:
