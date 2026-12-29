@@ -80,3 +80,27 @@ Five ordinary course replies reached the silent output in a median 1,270 ms and 
 ### Optional human samples
 
 With permission to use a recording, add `--fixtures PATH` to a real voice trial. Choose a directory of 1–12 paired WAV and UTF-8 text files, such as `clip01.wav` and `clip01.txt`. Each WAV must contain one 0.2–30 second mono 16 kHz, 16-bit PCM utterance and stay under 1 MB. Each reference transcript is limited to 4,096 bytes and 200 words. The worker scores recognition only. It never submits these utterances as commands. The report excludes audio, transcripts and original filenames. Temporary copies are removed with the sandbox.
+
+## Streamed openings
+
+On 29 December 2026 the [read-aloud queue](../brain/voice.py) was compared with `e846392` on a Ryzen 7 9700X. Both used the same warm full Kokoro model on CPU, Heart at 1.05× and 24 kHz. Each pair streamed the same synthetic answer through `Speaker.feed`, alternating order between pairs. A silent sink received complete clips in memory. The joined text matched each answer. Every clip had at least ten active 10 ms frames above −50 dBFS.
+
+Times in milliseconds start at the stream clock, before the first delta. Ready means the first clip reached the sink. The margin is the least time left before a playing clip would end when the next arrived, assuming instant playback. A negative margin predicts a gap.
+
+| Delivery | Pairs | Previous median ready | New median ready | Minimum new margin |
+| --- | ---: | ---: | ---: | ---: |
+| 72 chars at 60 chars/s | 5 | 1908 | 964 | 438 |
+| 72 chars at 160 chars/s | 5 | 1143 | 578 | 711 |
+| 72 chars in one batch | 3 | 696 | 334 | 740 |
+| 72 chars, uneven | 3 | 1773 | 809 | 448 |
+| 139 chars at 60 chars/s | 3 | 3528 | 953 | 457 |
+| Cache, uneven | 3 | 2004 | 1240 | 1286 |
+| Pressure, uneven | 3 | 1875 | 895 | 550 |
+| “But only if” at 60 chars/s | 2 | 1578 | 1579 | One clip |
+| 72 chars at 60 chars/s, 1 s stall | 2 | 2861 | 941 | -523 |
+
+The 72-character sentence was “The distance doubles, so the trip takes twice as long at the same speed.” With four characters per delta, the [opening rule](../tests/test_streaming_speech.py) waited for 36 characters and sent “The distance doubles,” to Kokoro. Its first active frame started 40 ms into the clip. A separate prototype that released the same clause after 24 characters gave median readiness of 620 and 371 ms at 60 and 160 characters/s. It knew the sentence in advance. Looking ahead helps keep “but only if” and other qualifications attached.
+
+The uneven 72-character run cycled through 3, 13, 1, 6, 17, 2 and 9 characters at 85 characters/s with a 250 ms pause after character 40. Two other uneven runs at 80 characters/s explained caching and gas pressure with 220 and 300 ms pauses. The stall added one second after character 40 to the regular 60 characters/s run. The 139-character version extended the trip through the mountains and queued a second clip before the sentence ended.
+
+These are small, warm samples. A long provider stall or a continuation without a useful break can exhaust the first clip. The English rules can miss a good opening or misread a clause. Live generation, device buffering, listening quality and perceived pauses remain untested.
