@@ -63,7 +63,35 @@ def _words(name, pcm, hints, cancelled):
         model.close()
 
 
-def _wake(rows, pcm, recognizer, hints):
+def _recovery(phrase, pcm, words):
+    """Distinguish a transcript veto from an actual acoustic decision."""
+    try:
+        gate = voice.wake_detector(phrase, experimental=True)
+        verify = gate.verifier
+        if not callable(verify):
+            return "unavailable"
+        checked = False
+
+        def observe(audio, hey):
+            nonlocal checked
+            result = verify(audio, hey)
+            checked = True
+            return result
+
+        # This gate belongs only to this trial. Let it decide eligibility and
+        # which form to score, without duplicating its transcript rules here.
+        gate.verifier = observe
+        matched = gate.matches_clip(pcm, words)
+        if gate.verifier is None:  # Inference failed inside matches_clip.
+            return "unavailable"
+        if not checked:
+            return "skipped"
+        return "recovered" if matched else "miss"
+    except Exception:  # noqa: BLE001 - keep the exact result and no native details
+        return "unavailable"
+
+
+def _wake(rows, pcm, recognizer, hints, phrase, experimental):
     if recognizer == "Automatic":
         name = BASE if hints or PARAKEET not in rows else PARAKEET
     elif recognizer == "Whisper":
@@ -74,13 +102,15 @@ def _wake(rows, pcm, recognizer, hints):
         return None
     if name not in rows:
         return None
+    words = rows[name]
     try:
-        check = getattr(voice.wake_detector("Athena"), "matches_clip", None)
-        if callable(check):
-            return {"model": name, "matched": bool(check(pcm, rows[name]))}
-    except Exception:  # noqa: BLE001 - optional wake check is independent
+        exact = voice.wake_detector(phrase).matches_clip(pcm, words)
+    except Exception:  # noqa: BLE001 - a missing wake runtime doesn't invalidate ASR
         return None
-    return None
+    result = {"model": name, "exact": exact}
+    if experimental and not exact:
+        result["recovery"] = _recovery(phrase, pcm, words)
+    return result
 
 
 def _mono(raw, channels, channel):
@@ -168,12 +198,12 @@ class Trial:
         finally:
             raw.clear()
 
-    def run(self, listener, expected, hints, athena):
+    def run(self, listener, expected, hints, phrase, experimental):
         try:
             if not listener.lock.acquire(blocking=False):
                 raise ValueError
             try:
-                pcm, recognizer = self._capture(expected, 3 if athena else SECONDS)
+                pcm, recognizer = self._capture(expected, 3 if phrase else SECONDS)
             finally:
                 listener.lock.release()
             if not pcm:
@@ -200,10 +230,9 @@ class Trial:
                 except Exception:  # noqa: BLE001 - no native diagnostics in IPC or logs
                     row["unavailable"] = True
                 self.events.put({"stage": "result", "row": row})
-            if athena and not self.cancelled.is_set():
-                self.events.put(
-                    {"stage": "wake", "wake": _wake(rows, pcm, recognizer, hints)}
-                )
+            if phrase and not self.cancelled.is_set():
+                wake = _wake(rows, pcm, recognizer, hints, phrase, experimental)
+                self.events.put({"stage": "wake", "wake": wake})
         except Exception:  # noqa: BLE001 - driver errors can contain private details
             self.events.put(
                 {"error": "Check the saved microphone and channel, then try again."}
@@ -234,6 +263,18 @@ class Calibration:
             return
         if op != "start":
             return
+        # The prompt shown at Record owns the time limit. Saved preferences
+        # and the idle listener can disagree after another client saves.
+        phrase = data.get("wake")
+        experimental = data.get("experimental", False)
+        if (
+            "wake" not in data
+            or phrase not in (None, "Athena", "Hey Athena")
+            or type(experimental) is not bool
+            or (experimental and phrase is None)
+        ):
+            room.emit("calibration", request=request, error="Choose a test phrase.")
+            return
         self.poll(room)
         problem = blocked(room)
         if self.current:
@@ -254,7 +295,8 @@ class Calibration:
             listener,
             (data.get("input"), data.get("channel")),
             listener.engine.hotwords,
-            data.get("wake") is True and listener.wake_phrase.casefold() == "athena",
+            phrase,
+            experimental,
         )
         self.current = trial
         Thread(target=trial.run, args=args, daemon=True).start()

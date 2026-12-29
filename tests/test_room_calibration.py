@@ -11,12 +11,18 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
-from brain import course_audio, speech_models, voice, workspace
+from brain import athena_wake, course_audio, speech_models, voice, workspace
 from brain import room_calibration as calibration
 from brain.coordinator import Job
 from brain.memory import MemoryService
 
-START = {"request": 1, "op": "start", "input": "Fixture", "channel": "2", "wake": True}
+START = {
+    "request": 1,
+    "op": "start",
+    "input": "Fixture",
+    "channel": "2",
+    "wake": "Athena",
+}
 BLOCK = b"\xff\x7f\x00\x02" * 320
 
 
@@ -55,13 +61,12 @@ def trial(tmp_path, monkeypatch):
     turbo = Mock()
     turbo.words.return_value = "Yes, delete the private note."
     monkeypatch.setattr(speech_models, "load_turbo", lambda *, stop: turbo)
-    detector = Mock()
-    detector.matches_clip.return_value = True
-    monkeypatch.setattr(voice, "wake_detector", Mock(return_value=detector))
+    verifier = Mock(return_value=True)
+    monkeypatch.setattr(athena_wake, "load", Mock(return_value=verifier))
     service = MemoryService(tmp_path / "vault", tmp_path / "test.db", {})
     chat = SimpleNamespace(model="fixture", cloud=True, stream=Mock())
     room = workspace.Workspace(service, chat, [])
-    room.listener.wake_phrase = "Athena"
+    room.listener.wake_phrase = "Hey Jarvis"
     room.listener.set_terms(["Europa", "Io"])
     room.listener.engine.words = Mock()
     room.listener.start = Mock()
@@ -92,7 +97,7 @@ def trial(tmp_path, monkeypatch):
             parakeet=parakeet,
             base=base,
             turbo=turbo,
-            detector=detector,
+            verifier=verifier,
             prefs=prefs,
             events=events,
             start=start,
@@ -139,8 +144,9 @@ def test_identical_audio_spelling_hints_and_no_submission(trial, tmp_path, capsy
     assert t.base.hotwords == "Europa, Io"
     t.turbo.words.assert_called_once_with(pcm, hotwords="Europa, Io")
     t.turbo.close.assert_called_once()
-    t.detector.matches_clip.assert_called_once_with(pcm, "Athena!")
-    assert packets[-2]["wake"] == {"model": "Whisper Base", "matched": True}
+    athena_wake.load.assert_not_called()
+    assert packets[-2]["wake"] == {"model": "Whisper Base", "exact": True}
+    assert t.room.listener.wake_phrase == "Hey Jarvis"
     assert [p["row"]["text"] for p in packets[2:5]] == [
         "A Tina",
         "Athena!",
@@ -164,8 +170,8 @@ def test_absent_optional_models_and_no_silent_fallback(trial, monkeypatch):
         speech_models, "load_turbo", Mock(side_effect=FileNotFoundError)
     )
     t.parakeet.recognize.side_effect = RuntimeError("private path")
-    monkeypatch.setattr(voice, "wake_detector", lambda phrase: object())
-    callback = t.start()
+    t.prefs["recognizer"] = calibration.TURBO
+    callback = t.start(experimental=True)
     for _ in range(160):
         callback(BLOCK, 320, None, None)
     packets = t.results()
@@ -174,20 +180,33 @@ def test_absent_optional_models_and_no_silent_fallback(trial, monkeypatch):
     assert packets[3]["row"]["text"] == "Athena!"
     assert packets[4]["row"]["unavailable"]
     assert packets[5]["wake"] is None
+    athena_wake.load.assert_not_called()
     assert "private path" not in repr(packets)
     t.base.words.assert_called_once()
+
+
+def test_missing_wake_runtime_preserves_transcripts(trial, monkeypatch):
+    monkeypatch.setattr(voice, "wake_detector", Mock(side_effect=ImportError))
+    callback = trial.start(experimental=True)
+    for _ in range(150):
+        callback(BLOCK, 320, None, None)
+    packets = trial.results()
+    assert packets[3]["row"]["text"] == "Athena!"
+    assert packets[-2]["wake"] is None
+    assert packets[-1]["stage"] == "done"
 
 
 def test_normal_prompt_bound_and_auto_channel(trial):
     t = trial
     t.prefs["channel"] = "Auto"
-    callback = t.start(channel="Auto", wake=False)
+    callback = t.start(channel="Auto", wake=None)
     for _ in range(405):
         callback(BLOCK, 320, None, None)
     packets = t.results()
     assert packets[1]["seconds"] == 8
     assert t.base.words.call_args.args[0] == b"\xff\x7f" * (8 * 16000)
-    voice.wake_detector.assert_not_called()
+    assert all("wake" not in p for p in packets)
+    athena_wake.load.assert_not_called()
 
 
 def test_turbo_receives_cancellation_and_closes_on_failure(trial, monkeypatch):
@@ -213,7 +232,7 @@ def test_turbo_receives_cancellation_and_closes_on_failure(trial, monkeypatch):
 
 def test_stalled_driver_has_wall_clock_limit(trial, monkeypatch):
     monkeypatch.setattr(calibration, "SECONDS", 0.1)
-    trial.start(wake=False)
+    trial.start(wake=None)
     assert trial.closed.wait(1)
     assert any(p.get("error") for p in trial.results())
     trial.base.words.assert_not_called()
@@ -376,12 +395,143 @@ def test_ipc_reader_can_revoke_while_controller_is_busy(trial, end):
     ],
 )
 def test_offline_wake_match_uses_configured_transcript(trial, choice, expected):
-    rows = {
-        name: name + " text" for name in ("Parakeet", "Whisper Base", calibration.TURBO)
-    }
-    trial.detector.matches_clip.return_value = False
-    assert calibration._wake(rows, b"sample", choice, None) == {
+    rows = dict.fromkeys(("Parakeet", "Whisper Base", calibration.TURBO), "Athena")
+    rows[expected] = "Asina!"
+    pcm = BLOCK * 10
+    assert calibration._wake(rows, pcm, choice, None, "Athena", True) == {
         "model": expected,
-        "matched": False,
+        "exact": False,
+        "recovery": "recovered",
     }
-    trial.detector.matches_clip.assert_called_once_with(b"sample", rows[expected])
+    trial.verifier.assert_called_once_with(pcm, False)
+
+
+@pytest.mark.parametrize("phrase", ["Athena", "Hey Athena"])
+def test_explicit_trial_compares_same_clip_without_changing_live_wake(trial, phrase):
+    trial.room.listener.wake_phrase = "Blue Moon"
+    trial.base.words.return_value = phrase.replace("Athena", "Asina")
+    callback = trial.start(wake=phrase, experimental=True)
+    for _ in range(160):
+        callback(BLOCK, 320, None, None)
+    packets = trial.results()
+    pcm = b"\x00\x02" * (3 * calibration.RATE)
+    assert packets[0]["seconds"] == packets[1]["seconds"] == 3
+    trial.base.words.assert_called_once_with(pcm)
+    trial.verifier.assert_called_once_with(pcm, phrase == "Hey Athena")
+    assert packets[-2]["wake"] == {
+        "model": "Whisper Base",
+        "exact": False,
+        "recovery": "recovered",
+    }
+    assert trial.room.listener.wake_phrase == "Blue Moon"
+    assert trial.room.voice_events.empty() and trial.room.messages.empty()
+    trial.room.listener.start.assert_not_called()
+    trial.chat.stream.assert_not_called()
+
+
+@pytest.mark.parametrize("enabled", [None, False])
+def test_no_experiment_without_explicit_opt_in(trial, enabled):
+    trial.base.words.return_value = "Asina"
+    callback = trial.start(**({} if enabled is None else {"experimental": enabled}))
+    for _ in range(150):
+        callback(BLOCK, 320, None, None)
+    assert trial.results()[-2]["wake"] == {"model": "Whisper Base", "exact": False}
+    athena_wake.load.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("phrase", "words", "exact"),
+    [
+        ("Athena", "HEY, Athena!", True),
+        ("Hey Athena", "Hey, Athena.", True),
+        ("Hey Athena", "Athena", False),
+        ("Hey Athena", "Asina", False),
+        ("Athena", "Athena yes", False),
+        ("Athena", "", False),
+    ],
+)
+def test_exact_or_veto_never_claims_acoustic_recovery(trial, phrase, words, exact):
+    rows = {calibration.BASE: words}
+    result = calibration._wake(rows, BLOCK * 10, "Automatic", None, phrase, True)
+    assert result == {
+        "model": calibration.BASE,
+        "exact": exact,
+        **({} if exact else {"recovery": "skipped"}),
+    }
+    if exact:
+        athena_wake.load.assert_not_called()
+    trial.verifier.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", ["missing", "load", "inference", "negative"])
+def test_unavailable_experiment_is_distinct_from_a_negative_check(trial, failure):
+    if failure == "missing":
+        athena_wake.load.return_value = None
+    elif failure == "load":
+        athena_wake.load.side_effect = RuntimeError("private path")
+    elif failure == "inference":
+        trial.verifier.side_effect = RuntimeError("private audio")
+    else:
+        trial.verifier.return_value = False
+    rows = {calibration.TURBO: "Hey Asina", calibration.BASE: "Athena"}
+    assert calibration._wake(
+        rows, BLOCK * 10, calibration.TURBO, "Europa", "Hey Athena", True
+    ) == {
+        "model": calibration.TURBO,
+        "exact": False,
+        "recovery": "miss" if failure == "negative" else "unavailable",
+    }
+
+
+def test_blur_during_recovery_suppresses_result(trial):
+    entered, finish = Event(), Event()
+
+    def verify(*_):
+        entered.set()
+        return finish.wait(2)
+
+    trial.verifier.side_effect = verify
+    trial.base.words.return_value = "Asina"
+    callback = trial.start(experimental=True)
+    for _ in range(150):
+        callback(BLOCK, 320, None, None)
+    assert entered.wait(1)
+    assert trial.closed.is_set()
+    trial.room.dispatch("toolsBlur", {})
+    finish.set()
+    packets = trial.results()
+    assert packets[-1]["stage"] == "cancelled"
+    assert all("wake" not in p for p in packets)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {},
+        {"wake": "Blue Moon"},
+        {"wake": True},
+        {"wake": ["Hey Athena"]},
+        {"wake": None, "experimental": True},
+        {"wake": "Athena", "experimental": 1},
+        {"wake": "Athena", "experimental": "true"},
+    ],
+)
+def test_invalid_wake_test_refused_before_capture(trial, fields):
+    start = START.copy()
+    del start["wake"]
+    trial.room.dispatch("calibrate", start | fields)
+    assert trial.results()[0]["error"]
+    trial.sd.RawInputStream.assert_not_called()
+
+
+@pytest.mark.parametrize("phrase", ["Athena", "Hey Athena"])
+def test_displayed_wake_limits_capture_after_shared_preference_change(trial, phrase):
+    assert trial.room.listener.wake_phrase == "Hey Jarvis"
+    trial.prefs["wake"] = phrase
+    callback = trial.start(wake=phrase)
+    for _ in range(401):
+        callback(BLOCK, 320, None, None)
+    packets = trial.results()
+    assert packets[0]["seconds"] == packets[1]["seconds"] == 3
+    trial.base.words.assert_called_once_with(b"\x00\x02" * (3 * calibration.RATE))
+    assert trial.room.listener.wake_phrase == "Hey Jarvis"

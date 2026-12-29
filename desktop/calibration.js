@@ -11,13 +11,19 @@ function installCalibration(dialog) {
       <select id="samplePrompt" aria-describedby="sampleHelp"></select>
     </label>
     <small id="sampleHelp"></small>
+    <div id="sampleExperiment" hidden>
+      <label><input id="sampleRecovery" type="checkbox" aria-describedby="sampleCaution">
+        Try experimental recovery if the words don’t match</label>
+      <small id="sampleCaution">Offline only. Similar names can give false matches.
+        This test can’t activate Athena.</small>
+    </div>
     <div class="row">
       <span role="status" id="sampleStatus"></span>
       <button id="sampleCancel" hidden>Cancel</button>
       <button id="sampleRecord" class="primary">Record</button>
     </div>
     <div id="sampleRows"></div>
-    <p id="sampleWake"></p>
+    <p id="sampleWake" role="status"></p>
     <small id="sampleKey" hidden>Word edits ignore case and punctuation. Times include loading each
       model locally. Applied spellings go to Whisper.</small>
     <small>All models use the same local clip. Audio and transcripts stay out of chat and are never saved.
@@ -25,6 +31,9 @@ function installCalibration(dialog) {
   dialog.querySelector(".audioBody").append(panel);
   $("audioCompare").prepend(glyph("audio-lines"));
   const prompt = $("samplePrompt");
+  const phrases = ["Athena", "Hey Athena"];
+  const wakeTarget = () => phrases.includes(prompt.value) ? prompt.value : null;
+  const recovery = $("sampleRecovery");
   const record = $("sampleRecord");
   const cancel = $("sampleCancel");
   const status = $("sampleStatus");
@@ -50,7 +59,7 @@ function installCalibration(dialog) {
     request = null;
     status.textContent = message;
     status.classList.remove("recording");
-    prompt.disabled = record.disabled = false;
+    prompt.disabled = recovery.disabled = record.disabled = false;
     record.hidden = false;
     record.textContent = message ? "Try again" : "Record";
     cancel.hidden = true;
@@ -71,15 +80,19 @@ function installCalibration(dialog) {
     if (document.hidden) leave();
   });
   cancel.onclick = () => clear("Cancelled.");
+  recovery.onchange = () => clear();
   prompt.onchange = () => {
     clear();
-    const wake = prompt.selectedIndex === 0;
-    const athena = wake && saved.wake.toLowerCase() === "athena";
-    $("sampleHelp").textContent =
-      "Up to " + (athena ? 3 : 8) + " seconds. " +
-      (wake
-        ? "Say it alone, then stop. A transcript match doesn’t test live activation."
-        : "Speak naturally, then stop to compare.");
+    const phrase = wakeTarget();
+    $("sampleExperiment").hidden = !phrase;
+    if (!phrase) recovery.checked = false;
+    $("sampleHelp").textContent = phrase
+      ? "Up to 3 seconds. Say it alone, then stop. " +
+        (phrase === "Athena" ? "The Athena preset also accepts “Hey Athena”." : "This check requires “Hey”.")
+      : "Up to 8 seconds. " +
+        (prompt.value === saved.wake
+          ? "Say it alone. This compares transcripts only."
+          : "Speak naturally, then stop to compare.");
   };
   record.onclick = () => {
     if (request) {
@@ -91,7 +104,7 @@ function installCalibration(dialog) {
     clear();
     if (pending || $("question").value.trim()) return finish("Finish your draft first.");
     request = ++sequence;
-    prompt.disabled = true;
+    prompt.disabled = recovery.disabled = true;
     record.hidden = true;
     cancel.hidden = false;
     status.textContent = "Opening microphone…";
@@ -100,7 +113,8 @@ function installCalibration(dialog) {
       request,
       input: saved.input,
       channel: saved.channel,
-      wake: prompt.selectedIndex === 0,
+      wake: wakeTarget(),
+      experimental: recovery.checked,
     });
   };
   function receive(packet) {
@@ -138,9 +152,18 @@ function installCalibration(dialog) {
       rows.append(row);
       $("sampleKey").hidden = false;
     } else if (packet.stage === "wake") {
-      $("sampleWake").textContent = packet.wake
-        ? "Offline wake check with " + packet.wake.model + " · " + (packet.wake.matched ? "Match" : "No match")
-        : "Offline wake check unavailable.";
+      const wake = packet.wake;
+      const outcome = {
+        unavailable: "Experimental check unavailable.",
+        skipped: "Transcript ineligible for experimental recovery.",
+        recovered: "Experimental check recovered a match.",
+        miss: "Experimental check found no match.",
+      };
+      $("sampleWake").textContent = wake
+        ? "Offline wake check · " + wake.model + " · " +
+          (wake.exact ? "Exact match." : "No exact match.") +
+          (wake.recovery ? " " + outcome[wake.recovery] : "")
+        : "Offline wake check unavailable for the selected recogniser.";
     } else if (packet.stage === "done") {
       finish("Mic off · " + duration);
     }
@@ -154,13 +177,16 @@ function installCalibration(dialog) {
       $("audioCompare").setAttribute("aria-pressed", String(visible));
       if (visible === !panel.hidden) return;
       clear();
+      recovery.checked = false;
       panel.hidden = !visible;
       prompt.replaceChildren();
       $("sampleInput").textContent = "";
       if (!visible) return;
       $("sampleInput").textContent = "Saved input · " + saved.input + " · Channel " + saved.channel;
+      const current = phrases.find((phrase) => phrase.toLowerCase() === saved.wake.toLowerCase());
       for (const line of [
-        saved.wake,
+        current || saved.wake,
+        ...phrases.filter((phrase) => phrase !== current),
         "Can you explain why the Moon has phases?",
         "Pause the lesson and quiz me on photosynthesis.",
         "How does angular momentum change when a skater spins faster?",
