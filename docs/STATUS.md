@@ -4,6 +4,8 @@ The current release is a personal assistant with a T3 MCP interface, a Windows c
 
 ## Handoff for the next session
 
+**Speech replay and desktop replies · 29 December 2026.** [Streamed speech](VOICE-TRIALS.md#streamed-openings) can start at selected clause breaks. Replay keeps spaced initials together and separates them from preceding lesson labels. A three-word lead-in plays through a paragraph break. The [desktop validator](../brain/desktop_turn.py) checks formatted text separately because speech can omit arguments next to a web link. Six failures reproduced before the fix. All 33 reply tests and 167 streaming speech tests passed offline at `6bf1c4b`. The reply tests ran after the activity tests because running them alone exposed an existing circular import. Physical playback and live providers were outside this check.
+
 **Whisper Turbo · 29 December 2026.** [Audio settings](LIVE.md#voice-modes) offers optional local Vulkan transcription. Automatic remains the default. The [synthetic GPU trial](VOICE-TRIALS.md#whisper-large-v3-turbo) reproduced the benchmark transcripts with and without session spellings. After a GPU check fails, cancelling a retry keeps Save and Test disabled until verification succeeds. The controller also rejects the save and preserves prior settings. All 41 focused tests and both hidden Electron checks passed with simulated setup. The live download and physical microphone remain untested.
 
 **Clearing a dictated reply · 29 December 2026.** Clearing an earlier draft while a second dictation starts now preserves the new recording’s original approval context. A fresh reply worked after refocus and an old recording could not approve deletion. All 271 desktop turn and workspace tests passed with simulated input.
