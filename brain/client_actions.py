@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from . import research
 from .availability import session_checks
 from .capabilities import Dispatcher, Result
+from .guide import display as display_help
 from .intents import split_requests
 from .live_session import Chat, new_id
 from .suggestions import (
@@ -185,4 +186,4 @@ def show_result(ui, completed):
             ui.editor.delete("1.0", "end")
             ui.draft = None
         return "Saved " + result.data["ref"]
-    return result.text
+    return display_help(result, ui)

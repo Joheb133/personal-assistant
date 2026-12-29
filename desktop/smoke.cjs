@@ -109,6 +109,10 @@ async function smoke() {
       await page.keyboard.press("Enter");
       await wait("#messages .assistant");
       assert.equal(await get("#messages .user").textContent(), "What can you do?");
+      await page.getByText("How do you work?", { exact: false }).waitFor();
+      await get("#question").fill("How do I start a lesson?");
+      await page.keyboard.press("Enter");
+      await page.getByText("Sharing the preview", { exact: false }).waitFor();
       await click("#new");
       await click("#confirmNew");
       await wait("#welcome");

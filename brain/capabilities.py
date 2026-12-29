@@ -11,7 +11,7 @@ from datetime import timedelta
 from time import monotonic
 from uuid import uuid4
 
-from . import memory_controls
+from . import guide, memory_controls
 from .availability import Availability
 from .intents import intent, review_reply, split_requests
 from .inventory import CAPABILITIES, MEMORY, REVIEWABLE, TEACHING
@@ -162,7 +162,7 @@ class Dispatcher:
                 )
             return "\n".join(lines)
         examples = [f"“{i['example']}”" for i in ready if i["brief"]]
-        details = "Ask “List capabilities” for details."
+        details = "Ask “List capabilities” for details or “How do you work?” for my local guide."
         if not examples:
             return details
         prompt = "Type"
@@ -472,6 +472,8 @@ class Dispatcher:
         if name == "memory_control":
             return memory_controls.control(self, **a)
         if name == "help":
+            if topic := a["topic"]:
+                return done(guide.answer(topic, self.client), {"topic": topic})
             return done(self.describe(a["all"]))
         if name == "read_aloud":
             self.read_aloud = a["enabled"]

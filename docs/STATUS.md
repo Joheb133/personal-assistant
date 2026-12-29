@@ -1,8 +1,10 @@
-# Implementation checkpoint · 28 December 2026
+# Implementation checkpoint · 29 December 2026
 
 The current release is a personal assistant with a T3 MCP interface, a Windows client and [Study Along](STUDY.md) for Chromium browsers. Use [the quick start](../README.md) on this machine. The original nine teaching tools are preserved. An explicit request can save a note directly from speech or text. Invited activities checkpoint automatically. In T3, conversational capture and initiative depend on the chosen model calling the tools.
 
 ## Handoff for the next session
+
+**Ask Luna about the app · 29 December 2026.** [Local help](LIVE.md#ask-luna-about-the-app) now covers 16 topics in the desktop and Study Along. Keep the [bundled guide](../brain/guide.md) in sync with changes to controls and sharing behaviour. Direct lookups use topic matching and selected session fields. Unrecognised phrasing can still reach ordinary discussion. All 16 topics loaded from a built wheel for both clients. The 242 focused Python checks, 65 browser tests, Electron smoke test and offline Study Along exercise passed. Six simulated spoken questions reached local help without a provider call or discussion history. No physical microphone, signed-in provider or live course was tested.
 
 **Luna study room · 28 December 2026.** [Start Assistant](../Start%20Assistant.cmd) and [Try Assistant](../Try%20Assistant.cmd) use the [Electron window](LIVE.md#luna-study-room) when installed. [Start Classic](../Start%20Classic.cmd) keeps the original interface. The Windows smoke test passed with a disposable vault, including local lesson activation, clearing, compact layout and simulated plan counters. Study Along's updated panel passed the offline `scripts.study_session --here` exercise and restored 1.5× playback. The full Windows run passed 1,998 tests with the optional Pydantic AI comparison skipped. The browser suite passed 65 tests. New launcher cases were also checked separately. No fresh signed-in, physical audio or live course trial was run for this change. Portable Ollama was absent here. Practice opens with local tools and lesson previews in that case.
 
