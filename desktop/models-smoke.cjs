@@ -7,7 +7,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
-const { _electron } = require("playwright-core");
+const { smokeEnvironment, launchHidden, assertHidden } = require("./smoke-app.cjs");
 
 const fixture = `
 import os
@@ -53,32 +53,18 @@ async function modelsSmoke(python) {
   const root = path.dirname(__dirname);
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "luna-models-"));
   const env = {
-    ...process.env,
-    LOCALAPPDATA: temp,
-    APPDATA: temp,
+    ...smokeEnvironment(temp),
     PYTHONPATH: [temp, root].join(path.delimiter),
-    AI_TEACHER_UI_PYTHON: python || process.env.AI_TEACHER_UI_PYTHON || path.join(root, ".venv", "Scripts", "python.exe"),
     AI_TEACHER_UI_ARGS: "invalid session configuration",
-    AI_TEACHER_LOCAL_ONLY: "1",
     AI_TEACHER_MAX_REQUESTS: "3",
-    AI_TEACHER_VAULT_PATH: path.join(temp, "vault"),
-    AI_TEACHER_DB_PATH: path.join(temp, "unused.db"),
   };
-  delete env.AI_TEACHER_PRACTICE;
-  delete env.AI_TEACHER_MAX_INPUT_BYTES;
-  delete env.AI_TEACHER_MAX_SPEND_CENTS;
-  delete env.ELECTRON_RUN_AS_NODE;
+  if (python) env.AI_TEACHER_UI_PYTHON = python;
   let app;
   try {
     fs.writeFileSync(path.join(temp, "sitecustomize.py"), fixture);
-    app = await _electron.launch({
-      executablePath: require("electron"),
-      cwd: root,
-      env,
-      args: [__dirname, "--assistant-models", "--user-data-dir=" + path.join(temp, "profile"), "--mute-audio"],
-      timeout: 15000,
-    });
+    app = await launchHidden(temp, env, "--assistant-models");
     const page = await app.firstWindow({ timeout: 12000 });
+    await assertHidden(app);
     page.setDefaultTimeout(7500);
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
@@ -118,6 +104,7 @@ async function modelsSmoke(python) {
     await app.evaluate(({ BrowserWindow }) =>
       BrowserWindow.getAllWindows()[0].setContentSize(850, 620),
     );
+    await page.waitForFunction(() => innerWidth === 850 && innerHeight === 620);
     await at("Signout").click();
     await status("Remote revocation unconfirmed");
     await at("Local").click();
@@ -126,6 +113,7 @@ async function modelsSmoke(python) {
     assert.ok(await at("Settings").evaluate((el) => el.scrollWidth <= el.clientWidth));
     assert.equal(fs.existsSync(env.AI_TEACHER_VAULT_PATH), false);
     assert.equal(fs.existsSync(env.AI_TEACHER_DB_PATH), false);
+    await assertHidden(app);
     assert.deepEqual(errors, []);
     console.log("Assistant Models passed offline with a simulated account and responses.");
   } finally {
