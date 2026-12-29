@@ -7,17 +7,23 @@ from typing import Literal
 
 from .live_session import LOCAL_TEXT_MODEL, LOCAL_VISION_MODEL
 
-# High-specificity terms win over broader ones (e.g. "model usage").
+# Aliases for the offline reader only. The model never sees its prediction.
 TOPICS = {
+    "streaming": r"t\s*t\s*s|stream(?:ing)?|text[ -]to[ -]speech|start speaking|whole (?:answer|output|reply)",
+    "latency": r"latency|delay|time to first|take so long",
+    "interruptions": r"interrupt(?:ions?)?|cancell?ing|cancel|pause playback",
+    "drafts": r"drafts?|continue speaking|unfinished",
+    "practice": r"quick practice|guided practice|quiz me on this part",
+    "budget": r"input limit|context limit|reservations?",
     "usage": r"usage|quota|tokens?|requests? (?:cap|limit)|cost",
     "t3": r"t3(?: code)?|mcp",
     "evidence": r"lesson (?:evidence|history|context)|last discussion|change my mind",
     "privacy": r"private|privacy|shar(?:e|ing)|sent|send(?:ing)?|leaves? my|cloud|data|openai",
     "architecture": r"architecture|built|implemented|written in|electron|python|under the hood|internally",
-    "voice": r"mic|microphone|voice|speech|hands[ -]?free|read aloud|listening|wake word|hey jarvis",
+    "voice": r"mic|microphone|voice|speech|hands[ -]?free|read aloud|listening|(?:wake|detection) (?:word|phrase)|hey jarvis",
     "models": r"models?|llm|provider|ollama|chatgpt|gpt|running on|offline",
     "vault": r"vault|search|retriev\w*|look up|find|index\w*",
-    "memory": r"memor(?:y|ies)|remember\w*|forget|stor(?:e|ing)|sav(?:e|ing)|notes?|chats?|conversations?",
+    "memory": r"memor(?:y|ies)|remember\w*|forget|stor(?:e|ing)|sav(?:e|ing)|notes?",
     "study": r"study along|follow along|bookmarks?|detours?|back to (?:it|lesson)",
     "lessons": r"lessons?|subjects?|start learning",
     "teaching": r"teach\w*|tutor\w*|quizz?\w*|feedback|learning",
@@ -79,26 +85,44 @@ _SESSION = re.compile(
 )
 
 
-def _lookup(phrase, *, prefix=False):
-    match = re.match if prefix else re.search
-    if match(r"\b(?:tools|capabilities|commands)\b", phrase):
+def _lookup(phrase):
+    if re.fullmatch(
+        r"(?:(?:what|which) )?(?:(?:are )?your )?(?:tools|capabilities|commands)(?: are available(?: here)?| work)?",
+        phrase,
+    ):
         return "tools"
     for topic, words in TOPICS.items():
-        if match(rf"\b(?:{words})\b", phrase):
+        if re.search(rf"\b(?:{words})\b", phrase):
             return topic
     return "unknown"
 
 
+def local_only(phrase):
+    """Direct lookups and live readouts don't need a provider."""
+    return bool(_GUIDE.match(phrase)) or bool(
+        re.fullmatch(
+            r"(?:(?:what|which) (?:model|llm|provider) (?:are you using|do you use)|"
+            r"(?:what is|what's|what are|show me) (?:my|your|the) (?:current |active |selected )?"
+            r"(?:settings|model|provider|usage|quota|memory settings|voice settings|(?:wake|detection) (?:word|phrase))|"
+            r"is (?:my|the) (?:mic|microphone|voice|read aloud) (?:on|off)|"
+            r"how (?:many tokens|much (?:of my )?quota) have (?:you|i) used)",
+            phrase,
+        )
+    )
+
+
 def topic_for(phrase):
     """Match one direct question. Never turn examples or mixed requests into help."""
-    if len(phrase) > 240 or re.search(
+    explicit = _GUIDE.match(phrase)
+    if len(phrase) > 2000 or re.search(
         r'[;?!\n"“”]|[.] |\b(?:and|then) (?:please |can you )?'
         r"(?:save|find|tell|explain|show|teach|what|how)\b",
         phrase,
     ):
-        return None
+        return "unknown" if explicit else None
+    phrase = re.sub(r"^(?:(?:so|well|um+|uh+|hey)[, ]+)+", "", phrase)
     phrase = re.sub(r"^what's ", "what is ", phrase)
-    if explicit := _GUIDE.match(phrase):
+    if explicit:
         query = phrase[explicit.end() :]
         topic = _lookup(query)
         if topic == "unknown" and len(query) >= 3:
@@ -109,14 +133,25 @@ def topic_for(phrase):
             if len(found) == 1 and found[0] in TOPICS:
                 return found[0]
         return topic
+    if re.fullmatch(
+        r"(?:explain|describe|tell me about) (?:how you work|yourself)", phrase
+    ):
+        return "overview"
+    if re.fullmatch(
+        r"(?:what is|show me|how (?:do|can) i (?:set|change)) (?:my|your|the) "
+        r"(?:current )?(?:wake|detection) (?:word|phrase)",
+        phrase,
+    ):
+        return "voice"
     if _CONTROL.fullmatch(phrase) or _SESSION.match(phrase):
         return _lookup(phrase)
-    if question := _ABOUT_YOU.match(phrase):
-        subject = phrase[question.end() :]
-        if _BEHAVIOUR.match(subject) or _CONTEXT.match(subject):
-            return _lookup(phrase)
+    # A product reference can identify the scope even when none of the
+    # offline topics match. "When do you use the chain rule?" cannot.
+    if re.match(r"about luna[, ]+", phrase):
+        return _lookup(phrase)
     if not re.match(
-        r"^(?:how|what|where|why|which|do|does|are|is|who|explain|describe|tell me about|show me)\b",
+        r"(?:how|what|when|where|why|which|do|does|are|is|who|can i|could i|"
+        r"tell me about|describe|explain|show me)\b",
         phrase,
     ):
         return None
@@ -125,22 +160,24 @@ def topic_for(phrase):
         or phrase == "how does the app work"
     ):
         return _lookup(phrase)
-    if re.fullmatch(
-        r"(?:explain|describe|tell me about) (?:how you work|yourself)", phrase
-    ):
-        return "overview"
-    if re.match(
-        r"(?:how (?:do|does)|what (?:is|are)|which (?:is|are)|is|are|explain|describe|tell me about|show me) your ",
+    if re.search(
+        r"\b(?:your (?!reasoning|answer|explanation|opinion|example|solution|argument)|"
+        r"you (?:start speaking|read aloud|speak|stream|stop listening)|"
+        r"interrupt you|my (?:notes|vault|microphone|settings))\b",
+        phrase,
+    ) and not re.match(
+        r".{0,14}\byou (?:think|know|agree|remember about|believe|mean|understand)\b",
         phrase,
     ):
-        subject = re.sub(
-            r"^(?:current|active|available|own|default|quick|main|language) ",
-            "",
-            phrase.split("your ", 1)[1],
-        )
-        topic = _lookup(subject, prefix=True)
-        if topic not in ("unknown", "overview"):
-            return topic
+        return _lookup(phrase)
+    if question := _ABOUT_YOU.match(phrase):
+        subject = phrase[question.end() :]
+        if (
+            _BEHAVIOUR.match(subject)
+            or _CONTEXT.match(subject)
+            or re.match(r"stream\b", subject)
+        ):
+            return _lookup(phrase)
     return None
 
 
@@ -183,10 +220,8 @@ def _models(ui, study):
     return text
 
 
-def display(result, ui, *, study=False):
-    """Add only the requested live fields on the client thread, after dispatch."""
-    if result.name != "help" or not (topic := result.data.get("topic")):
-        return result.text
+def details(topic, ui, *, study=False, local=True):
+    """Read settings on the client thread. Keep private flags and counters local."""
     facts = []
     if topic in ("models", "settings", "privacy"):
         facts.append(_models(ui, study))
@@ -198,18 +233,22 @@ def display(result, ui, *, study=False):
         read = ui.read_aloud if study else ui.speak.get()
         mode = {
             "chat": "hands-free",
-            "wake": "Hey Jarvis",
-            "conversation": "Jarvis with follow-ups",
+            "wake": "wake phrase",
+            "conversation": "wake phrase with follow-ups",
             "once": "one question",
         }.get(ui.mic_mode, "off")
         facts.append(
             f"The microphone is set to {mode}. Read aloud is {'on' if read else 'off'}."
         )
+        if local and (
+            phrase := getattr(getattr(ui, "listener", None), "wake_phrase", None)
+        ):
+            facts.append(f"The wake phrase is “{phrase}”.")
         if study:
             facts.append(f"Lesson mode is {ui.selected_mode or ui.activity.mode}.")
         else:
             facts.append(f"Review speech is {'on' if ui.review.get() else 'off'}.")
-    if not study and topic in ("memory", "settings", "privacy"):
+    if local and not study and topic in ("memory", "settings", "privacy"):
         if ui.actions.private:
             facts.append("This desktop session is private.")
         if ui.memory_paused:
@@ -217,11 +256,17 @@ def display(result, ui, *, study=False):
         facts.append(
             f"Discuss with related notes is {'on' if ui.add_memories.get() else 'off'}."
         )
-    if topic == "usage":
+    if local and topic == "usage":
         meter = getattr(ui.budget, "usage", None) if study else ui.plan_usage
         if not ui.cloud:
             meter = None
         facts.append(
             meter.display()[0] if meter else "No plan counters are available here."
         )
-    return " ".join([*facts, result.text])
+    return " ".join(facts)
+
+
+def display(result, ui, *, study=False):
+    if result.name != "help" or not (topic := result.data.get("topic")):
+        return result.text
+    return (details(topic, ui, study=study) + " " + result.text).strip()

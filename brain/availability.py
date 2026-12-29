@@ -65,6 +65,7 @@ def session_checks(ui, client):
         "voice_input": lambda: ui.listener is not None,
         "mic": lambda: ui.mic_mode in ("wake", "chat", "conversation"),
         "wake": lambda: ui.mic_mode in ("wake", "conversation"),
+        "wake_phrase": lambda: ui.listener.wake_phrase,
         "reply": lambda: bool(ui.speaker.reply and ui.speaker.reply.pieces),
         "idle": lambda: not ui.coordinator.work or ui.coordinator.work.finished,
         "work": lambda: bool(ui.coordinator.work),

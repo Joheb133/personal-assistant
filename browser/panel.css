@@ -1,8 +1,10 @@
 * {
   box-sizing: border-box;
 }
-#audioSettings select {
+#audioSettings select,
+#wakePhrase {
   width: 100%;
+  height: auto;
 }
 #bookmarks {
   flex: 1;
@@ -96,6 +98,7 @@ details {
 }
 button,
 select,
+#wakePhrase,
 textarea {
   font: inherit;
   color: inherit;

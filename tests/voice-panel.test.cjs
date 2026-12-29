@@ -570,6 +570,19 @@ test("public lookups require explicit review and tasks clear on seek", () => {
   assert.equal(host.log.at(-1).action, "pair");
 });
 
+test("a save crossing a new listen changes the wake label without disarming the new mic", () => {
+  const view = panel(null, { wakePhrase: "Blue Moon" });
+  const { host, get } = view;
+  get("wakePhrase").value = "Luna";
+  get("saveAudio").onclick();
+  const save = host.log.at(-1);
+  arm(view, "wake");
+  host.receive({ op: "audio_saved", commandId: save.commandId, listenerId: 0, wakePhrase: "Luna" });
+  host.receive({ op: "mic", key: "ready", commandId: host.log.at(-1).commandId, mode: "wake", text: "wake", utterance: 0 });
+  assert.equal(get("listening").value, "wake");
+  assert.match(get("micState").textContent, /waiting for Luna/);
+});
+
 test("the audio panel shares the selected voice and transcriber with the host", () => {
   const { host, get } = panel("model");
   host.receive({
@@ -579,7 +592,10 @@ test("the audio panel shares the selected voice and transcriber with the host", 
     channel: "1",
     voice: "Heart (US)", voices: ["Heart (US)", "Emma (UK)"],
     recognizer: "Automatic", recognizers: ["Automatic", "Whisper"],
+    wake: "Luna",
   });
+  assert.equal(get("wakePhrase").value, "Luna");
+  get("wakePhrase").value = "Blue Moon";
   assert.equal(get("speechVoice").items.length, 2);
   assert.equal(get("recognizer").value, "Automatic");
   get("speechVoice").value = "Emma (UK)";
@@ -587,6 +603,12 @@ test("the audio panel shares the selected voice and transcriber with the host", 
   assert.equal(host.log.at(-1).op, "save_audio");
   assert.equal(host.log.at(-1).voice, "Emma (UK)");
   assert.equal(host.log.at(-1).recognizer, "Automatic");
+  assert.equal(host.log.at(-1).wake, "Blue Moon");
+  host.receive({ op: "audio_saved", commandId: host.log.at(-1).commandId, wakePhrase: "Blue Moon" });
+  assert.equal(get("listening").value, "off");
+  arm({ host, get }, "wake");
+  host.receive({ op: "mic", key: "ready", commandId: host.log.at(-1).commandId, mode: "wake", text: "wake", utterance: 0 });
+  assert.match(get("micState").textContent, /waiting for Blue Moon/);
 });
 
 test("speech navigation needs no turn or frame and a disconnect keeps read aloud enabled", () => {
@@ -887,6 +909,21 @@ function startCard({ host, get }, action) {
   assert.equal(event.epoch, 0);
   return event.request;
 }
+
+test("guide answers stream without source evidence or a saved discussion label", () => {
+  const view = panel("main", { coordination: true });
+  const { host, get } = view;
+  const { id } = submit(view, "How does Luna handle a long silence?");
+  host.receive({ op: "ordinary", id, local: true });
+  assert.equal(host.log.at(-1).op, "ask");
+  assert.equal(host.log.at(-1).useFrame, undefined);
+  host.receive({ op: "context", id, text: "Luna guide" });
+  host.receive({ op: "token", id, text: "You can review" });
+  assert.equal(get("answer").textContent, "You can review");
+  host.receive({ op: "answer", id, guide: true, preference: true, text: "You can review a draft." });
+  assert.equal(get("status").textContent, "Luna guide · session only");
+  assert.equal(get("answer").textContent, "You can review a draft.");
+});
 
 test("superseded practice and experiment streams cannot overwrite help or cancel its reply", () => {
   for (const action of ["practice", "develop"]) {

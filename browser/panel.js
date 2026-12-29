@@ -22,6 +22,7 @@ let info,
   closed = false,
   serial = 0,
   commandId = 0,
+  audioSaveId = null,
   playerRequest = null,
   submission = null,
   visibleReview = null,
@@ -361,6 +362,7 @@ function post(event) {
       // the matching player command is still waiting for its destination.
       if (event.op !== "cancel") playerRequest = null;
       event = { ...event, commandId: ++commandId };
+      if (event.op === "save_audio") audioSaveId = commandId;
       if (event.op === "guided") guided.commandId = event.commandId;
       if (event.op === "mic_mode" || event.op === "dictate") {
         listenerId = commandId;
@@ -470,10 +472,17 @@ function applyMicState(msg) {
       (msg.text === micMode || (micMode === "conversation" && msg.text === "follow")))
     showMicIdle(msg.text === "follow");
 }
+let wakePhrase = "Hey Jarvis";
+function setWakePhrase(phrase) {
+  if (!phrase) return;
+  wakePhrase = phrase;
+  $("listening").querySelector('[value="wake"]').textContent = phrase + " · mic on";
+  $("listening").querySelector('[value="conversation"]').textContent = phrase + " + follow-ups";
+}
 function showMicIdle(follow) {
   $("micState").textContent = {
-    wake: "Mic on - waiting for Hey Jarvis",
-    conversation: follow ? "Mic on · follow-ups (30s)" : "Waiting for Hey Jarvis",
+    wake: "Mic on - waiting for " + wakePhrase,
+    conversation: follow ? "Mic on · follow-ups (30s)" : "Waiting for " + wakePhrase,
     chat: "Mic on - hands-free",
     once: "Mic on - speak once",
   }[micMode];
@@ -507,6 +516,7 @@ function saveAudio(test) {
     pause: $("pauseLength").value,
     voice: $("speechVoice").value,
     recognizer: $("recognizer").value,
+    ...(!$("wakePhrase").disabled && { wake: $("wakePhrase").value }),
     test,
   });
 }
@@ -1160,6 +1170,7 @@ function startSession(msg) {
   ) return finish(upgradeNotice);
   clearTimeout(connectTimer);
   session = msg.session;
+  setWakePhrase(msg.wakePhrase);
   $("lookup").hidden = !msg.lookup;
   $("pair").hidden = !msg.paired;
   $("provider").textContent = msg.planModel
@@ -1259,6 +1270,12 @@ $("follow").onclick = () => {
       $("planUsage").hidden = false;
       return;
     }
+    // Saving can cross a new mic command. The new listener uses the saved
+    // phrase, but only its own command may change the listening indicator.
+    if (msg.op === "audio_saved" && audioSaveId && msg.commandId === audioSaveId) {
+      setWakePhrase(msg.wakePhrase);
+      audioSaveId = null;
+    }
     if (msg.op === "mic" || msg.op === "audio_saved") {
       if (msg.listenerId != null && msg.listenerId !== listenerId) return;
       if (msg.signalId != null && (msg.key === "ready" || msg.key === "onset")) {
@@ -1339,9 +1356,12 @@ $("follow").onclick = () => {
         $(id).value = msg[key] || "";
       }
       $("pauseLength").value = msg.pause || "Natural";
+      $("wakePhrase").disabled = !msg.wake;
+      $("wakePhrase").value = msg.wake || wakePhrase;
       $("audioStatus").textContent = "Shared with desktop. Saving stops this turn and mic.";
     }
     if (msg.op === "audio_saved") {
+      $("wakePhrase").value = wakePhrase;
       clearGuided();
       micOff();
       retireSubmission();
@@ -1413,7 +1433,9 @@ $("follow").onclick = () => {
       if (current) submission = null;
       if (!submission && $("question").value.trim() === question) $("question").value = "";
       show(
-        msg.preference
+        msg.guide
+          ? "Luna guide · session only"
+          : msg.preference
           ? (msg.instant ? "Answered locally" : "Conversation settings")
           : msg.draft
             ? saved?.planModel

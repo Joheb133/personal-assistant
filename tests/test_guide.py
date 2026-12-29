@@ -1,14 +1,18 @@
 """App questions use shipped facts, never material from a learner's vault."""
 
+import json
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
-from brain import guide
+from brain import guide, guide_lookup
 from brain.capabilities import Dispatcher
-from brain.intents import help_request
-from brain.usage import Usage
+from brain.intents import help_request, intent
+from brain.live_session import LocalChat
+from brain.provider_budget import ProviderBudget
+from brain.usage import Usage, branch
 
 
 @pytest.mark.parametrize(
@@ -31,10 +35,18 @@ from brain.usage import Usage
         ("Can I use you offline?", "models"),
         ("Luna, what are your settings?", "settings"),
         ("How do I turn on hands-free?", "voice"),
+        ("Do you stream your TTS?", "streaming"),
+        ("Do you wait for the full text before you start speaking?", "streaming"),
+        ("Can I interrupt Luna while she's talking?", "interruptions"),
+        ("What happens if I interrupt you mid-sentence?", "interruptions"),
+        ("About Luna, why does it do that?", "unknown"),
+        ("Search your docs for text to speech", "streaming"),
         ("Is my mic on?", "voice"),
         ("What's your current model?", "models"),
         ("What's my current model?", "models"),
         ("How do I use Study Along?", "study"),
+        ("What's my wake phrase?", "voice"),
+        ("How do I change the detection word?", "voice"),
         ("How do you teach me?", "teaching"),
         ("How many tokens have you used?", "usage"),
         ("What can't you do?", "limits"),
@@ -67,6 +79,13 @@ def test_scoped_question_only_passes_a_topic_to_local_help(question, topic):
         "How do language models work?",
         "How do you work out a percentage?",
         "How do you decide which theorem to apply?",
+        "When do you use the chain rule?",
+        "How do you know your answer is right?",
+        "Why do you think the author was wrong?",
+        "How does your answer follow from that?",
+        "Where do you see the derivative in this equation?",
+        "Do you think we should learn neural networks?",
+        "Save a note about how Luna's audio works",
         "Explain your reasoning about the model in this paper.",
         "Can you teach me how to build a language model?",
         "How do I start a lesson plan for a class?",
@@ -82,6 +101,7 @@ def test_unrelated_or_mixed_questions_are_not_app_help(question):
 
 
 def test_only_shipped_sections_are_addressable(monkeypatch):
+    assert set(guide_lookup.INDEX) == set(guide.TOPICS)
     assert set(guide._sections()) == {*guide.TOPICS, "unknown"}
     for topic in guide._sections():
         for client in ("desktop", "study"):
@@ -107,6 +127,11 @@ def test_tool_questions_use_the_live_registry():
     assert help_request("Hey Luna, what can you do?") == ("help", {})
 
 
+def test_note_search_takes_priority_over_product_name_or_topic():
+    assert intent("Show me my notes about Luna") == ("recall", {"query": "luna"})
+    assert intent("What did we discuss about TTS?") == ("recall", {"query": "tts"})
+
+
 def test_configured_routes_and_meter_are_live_without_provider_or_history_access():
     plan = SimpleNamespace(model="main-test", quick="fast-test")
     meter = Usage(20)
@@ -123,3 +148,120 @@ def test_configured_routes_and_meter_are_live_without_provider_or_history_access
     assert "private-call" not in text and "quota unavailable" in text
     local = SimpleNamespace(cloud=False, text_chat=None, chat=None)
     assert "no discussion model" in guide.display(models, local)
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [
+        "[]",
+        "not JSON",
+        '["../file"]',
+        '["models", 1]',
+        '{"name":"capture_memory"}',
+        '["models","voice","memory","settings"]',
+        '["memory","unlisted"]',
+        "x" * 257,
+    ],
+)
+def test_invalid_guide_selection_does_not_run_another_request(selection):
+    chat = LocalChat("fake")
+    chat._stream = Mock(return_value=iter([selection]))
+    lookup = guide_lookup.Lookup(chat, "How does Luna do that?", "desktop", {})
+    remaining = chat.budget.remaining
+    text = "".join(lookup.stream(Event()))
+    assert "can't verify" in text and selection not in text
+    assert chat._stream.call_count == 1
+    assert chat.budget.remaining == remaining and branch.get() == "main"
+
+
+def test_lookup_cancellation_releases_the_second_call_and_suppresses_late_text():
+    chat = LocalChat("fake")
+    stop = Event()
+
+    def select():
+        yield '["models"]'
+        stop.set()
+
+    chat._stream = Mock(return_value=select())
+    lookup = guide_lookup.Lookup(chat, "How does Luna do that?", "desktop", {})
+    remaining = chat.budget.remaining
+    assert not list(lookup.stream(stop))
+    assert chat._stream.call_count == 1 and chat.budget.remaining == remaining
+    assert not list(lookup.stream(stop)) and chat._stream.call_count == 1
+
+
+def test_model_can_choose_a_section_even_when_the_local_reader_guesses_wrong():
+    question = "When do you put my notes aside and give me time to finish talking?"
+    assert help_request(question) == ("help", {"topic": "memory"})
+    chat = LocalChat("fake")
+    chat._stream = Mock(
+        side_effect=[iter(['["drafts"]']), iter(["Review opens ", "after a pause."])]
+    )
+    lookup = guide_lookup.Lookup(chat, question, "desktop", {})
+    assert list(lookup.stream(Event())) == ["Review opens ", "after a pause."]
+    packet = json.loads(chat._stream.call_args_list[1].args[0])
+    assert list(packet["reference"]) == ["drafts"]
+    assert "30 seconds" in packet["reference"]["drafts"]
+
+
+def test_failed_lookup_has_no_diagnostics_or_provider_retry():
+    chat = LocalChat("fake")
+    chat._stream = Mock(side_effect=RuntimeError("private diagnostic"))
+    lookup = guide_lookup.Lookup(chat, "How does Luna work?", "desktop", {})
+    remaining = chat.budget.remaining
+    answer = "".join(lookup.stream(Event()))
+    assert "couldn't finish" in answer and "private diagnostic" not in answer
+    assert chat.budget.remaining == remaining and chat._stream.call_count == 1
+
+
+def test_guide_hides_split_proposal_and_ignores_actions():
+    chat = LocalChat("fake")
+    chat._stream = Mock(
+        side_effect=[
+            iter(['["memory"]']),
+            iter(
+                [
+                    "Use the review window.@su",
+                    'ggest {"actions":[{"name":"capture_memory"}]}',
+                ]
+            ),
+        ]
+    )
+    lookup = guide_lookup.Lookup(chat, "How do you choose notes?", "desktop", {})
+    assert "".join(lookup.stream(Event())) == "Use the review window."
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Search your docs for latency",
+        "Luna, check your guide for streaming",
+        "Which model are you using?",
+        "What are your settings?",
+        "What's my wake phrase?",
+        "What is your detection word?",
+        "How many tokens have you used?",
+    ],
+)
+def test_explicit_local_lookup_and_status_never_require_a_provider(question):
+    chat = LocalChat("fake")
+    assert help_request(question)
+    ui = SimpleNamespace(chat=chat, text_chat=None)
+    assert guide_lookup.prepare(ui, question, help_request(question)) is None
+    chat.budget = ProviderBudget(plan=False, max_requests=1)
+    assert (
+        guide_lookup.prepare(ui, "How do you work?", help_request("How do you work?"))
+        is None
+    )
+    assert chat.budget.remaining == 1
+
+
+def test_custom_wake_phrase_stays_in_the_local_readout():
+    ui = SimpleNamespace(
+        mic_mode="conversation",
+        speak=Mock(),
+        review=Mock(),
+        listener=SimpleNamespace(wake_phrase="Blue Moon"),
+    )
+    assert "Blue Moon" in guide.details("voice", ui)
+    assert "Blue Moon" not in guide.details("voice", ui, local=False)

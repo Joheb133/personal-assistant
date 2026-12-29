@@ -2,7 +2,7 @@
 
 Windows prototype. Install the dependencies described below before running the launchers. Keep vaults, recordings and credentials outside this public checkout. Use synthetic data for issues and pull requests.
 
-Open [Start Assistant.cmd](Start%20Assistant.cmd) and ask **“What can you do right now?”** Type and press Enter, or choose **Jarvis + follow-ups** to speak. Try “List capabilities” for a longer list with examples. The assistant keeps your Markdown vault and learning history on this computer.
+Open [Start Assistant.cmd](Start%20Assistant.cmd) and ask **“What can you do right now?”** Type and press Enter, or choose a listening mode under **Voice**. To call the assistant “Luna”, open **Settings → Wake phrase → Use Luna**. Try “List capabilities” for a longer list with examples. The assistant keeps your Markdown vault and learning history on this computer.
 
 **Check it automatically.** [Test Assistant.cmd](Test%20Assistant.cmd) runs a short offline check with disposable users. The [testing guide](docs/SIMULATION.md) covers longer conversations, simulated months of vault changes and [voice trials](docs/VOICE-TRIALS.md). No account, microphone or personal notes are needed for the default check.
 
@@ -46,7 +46,7 @@ The ChatGPT option uses your plan allowance or credits. Discussion sends the sub
 
 ## Talk to the assistant
 
-Open **Start Assistant.cmd** or an invited Study Along session. Use headphones, turn on **Read aloud** and choose **Jarvis + follow-ups**. In the study room click the microphone to start. Say “Hey Jarvis”, wait for “Yes?” and ask your question. You can interrupt or follow up without repeating the wake phrase during the conversation window. On desktop, **Interrupt** cancels the current turn. Say “Stop listening” or press **Ctrl+Shift+M** in the main window to turn off the microphone. In Study Along, use **Interrupt**.
+Open **Start Assistant.cmd** or an invited Study Along session. Use headphones, turn on **Read aloud** and choose the mode ending in **+ follow-ups**. In the study room click the microphone to start. Say your [wake phrase](docs/LIVE.md#voice-modes) (“Hey Jarvis” by default), wait for “Yes?” and ask your question. You can interrupt or follow up without repeating the wake phrase during the conversation window. On desktop, **Interrupt** cancels the current turn. Say “Stop listening” or press **Ctrl+Shift+M** in the main window to turn off the microphone. In Study Along, use **Interrupt**.
 
 Try “How does compound interest work?” Jarvis starts with the explanation. If it pauses before a separate example, say “Go on” for the next part or “Read the rest” to finish. The full answer stays on screen. “I’m tired, no questions tonight” skips check-ins. “Conversation mode” keeps discussion continuous. [Conversation settings and examples](docs/LIVE.md#conversation-settings)
 

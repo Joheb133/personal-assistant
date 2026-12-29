@@ -245,7 +245,7 @@
           <select id="listening" aria-label="Microphone mode">
             <option value="off">Push to talk</option>
             <option value="wake">Hey Jarvis · mic on</option>
-            <option value="conversation">Jarvis + follow-ups</option>
+            <option value="conversation">Hey Jarvis + follow-ups</option>
             <option value="chat">Hands-free · mic on</option>
           </select>
           <small id="micState" role="status">Microphone off</small>
@@ -325,6 +325,11 @@
           <select id="speechVoice"></select>
           <label for="recognizer">Transcription · Automatic prefers Parakeet</label>
           <select id="recognizer"></select>
+          <label for="wakePhrase">Wake phrase · one to four words</label>
+          <input type="text" id="wakePhrase" list="wakeChoices" maxlength="32" autocomplete="off" disabled>
+          <datalist id="wakeChoices"><option value="Luna"></option><option value="Hey Jarvis"></option></datalist>
+          <small>Custom phrases use local transcription of short speech clips.
+            Say the phrase alone and wait for “Yes?”.</small>
           <label for="pauseLength">Pause before sending</label>
           <select id="pauseLength">
             <option value="Quick">Quick · 0.42 s</option>

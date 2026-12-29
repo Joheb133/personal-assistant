@@ -14,6 +14,7 @@ from .capabilities import PlayerChoice
 from .lesson import SUBJECTS, Lesson
 from .live import Client
 from .spoken_draft import QUESTION_CHARS, RECOVERY_CHARS
+from .voice import save_wake, wake_name
 
 MODES = ("off", "wake", "chat", "conversation")
 
@@ -162,6 +163,7 @@ class Workspace(Client):
             "dictating": self.append_draft is not None,
             "mic": self.mic_label.get(),
             "mode": self.mic_mode,
+            "wakePhrase": self.listener.wake_phrase,
             "level": round(float(self.meter["value"])),
             "read": self.speak.get(),
             "review": self.review.get(),
@@ -332,6 +334,15 @@ class Workspace(Client):
             elif not self.heard_origin:
                 self.mode.current(MODES.index(mode))
                 self.change_mode(True)
+        elif action == "wakePhrase":
+            phrase = wake_name(data.get("phrase"))
+            if not self.practice:
+                save_wake(phrase)
+            if self.mic_mode != "off" or not self.listener.stop.is_set():
+                self.mode.current(0)
+                self.change_mode(True)
+            self.apply_wake(phrase)
+            self.status.set(f"Wake phrase set to “{phrase}” · mic off")
         elif action == "speak":
             self.speak.set(_flag(data))
             self.toggle_speech()

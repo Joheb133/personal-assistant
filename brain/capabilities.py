@@ -169,7 +169,8 @@ class Dispatcher:
         if any(i["name"] == "listen" for i in ready):
             prompt = "Type or say"
             if not Availability(self).check("wake"):
-                prompt = "Type, or say “Hey Jarvis” first. Try"
+                phrase = self.available.get("wake_phrase", lambda: "Hey Jarvis")()
+                prompt = f"Type, or say “{phrase}” first. Try"
         last = examples.pop()
         options = ", ".join(examples) + " or " + last if examples else last
         end = "" if last.endswith("?”") else "."

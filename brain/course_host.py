@@ -16,7 +16,7 @@ from queue import Empty, Queue
 from threading import Event, Lock, Thread
 from uuid import uuid4
 
-from . import coordinator, detour, experiments, guide, handoff, research
+from . import coordinator, detour, experiments, guide, guide_lookup, handoff, research
 from .activity import Activity, seconds
 from .client_actions import new_dispatcher
 from .conversation import Conversation
@@ -37,7 +37,14 @@ from .provider_budget import BudgetError, ProviderBudget
 from .spoken_draft import QUESTION_CHARS
 from .study_bridge import ORIGIN, register, setup
 from .study_practice import Practice
-from .voice import Listener, Speaker, audio_options, save_audio
+from .voice import (
+    Listener,
+    Speaker,
+    audio_options,
+    configured_wake,
+    save_audio,
+    wake_name,
+)
 
 IDLE = 15 * 60
 # Prefer the stronger language model for lecture questions. The panel can
@@ -932,6 +939,8 @@ class Host:
             # divert a lecture question to an unrelated desktop capture.
             if name in ("screen", "media_control"):
                 return None
+            if lookup := guide_lookup.prepare(self, question, request, study=True):
+                return lookup
             if name == "capture_memory" and not args.get("shared"):
                 args["locator"] = self.activity.ref + " @ " + self.activity.location()
             result = self.actions.execute(name, args, confirmed)
@@ -942,6 +951,16 @@ class Host:
             self.read_aloud = self.actions.read_aloud
             self.send({"op": "read_aloud", "enabled": self.read_aloud})
         return guide.display(result, self, study=True)
+
+    def _guide(self, lookup, turn, stop):
+        answer = ""
+        for part in lookup.stream(stop):
+            if stop.is_set():
+                return
+            answer += part
+            self.queue.put({"op": "_token", "text": part, "turn": turn})
+        if not stop.is_set():
+            self.queue.put({"op": "_guide", "text": answer, "turn": turn})
 
     def lesson_plan(self, conversation, question, mode, image):
         nearby = (
@@ -1002,6 +1021,24 @@ class Host:
             if answer is not None:
                 self.next_context = ""
                 a.touch()
+                if isinstance(answer, guide_lookup.Lookup):
+                    self.speaker.begin_reply("Luna guide")
+                    self.send_reply(
+                        {"op": "context", "text": "Luna guide · no lesson material"}
+                    )
+                    self.send_reply(
+                        {
+                            "op": "status",
+                            "text": "Checking Luna’s guide · up to two model requests",
+                        }
+                    )
+                    self.inference = Thread(
+                        target=self._guide,
+                        args=(answer, self.turn, self.stopped),
+                        daemon=True,
+                    )
+                    self.inference.start()
+                    return
                 reply = {
                     "op": "answer",
                     "text": answer,
@@ -1163,6 +1200,7 @@ class Host:
             self.send(
                 {
                     "op": "ready",
+                    "wakePhrase": self.listener.wake_phrase,
                     "planModel": self.cloud.model if self.cloud else None,
                     "lookup": research.available(),
                     "coordination": True,
@@ -1221,6 +1259,17 @@ class Host:
                     self.ask(request, retry=True)
                 return
             if event["turn"] != self.turn:
+                return
+            if op == "_guide":
+                self.speaker.feed("", True, silent=not self.read_aloud)
+                self.send_reply(
+                    {
+                        "op": "answer",
+                        "text": event["text"],
+                        "preference": True,
+                        "guide": True,
+                    }
+                )
                 return
             if op == "_token":
                 if self.read_aloud:
@@ -1528,6 +1577,7 @@ class Host:
                 if op == "audio_options":
                     self.send({"op": op, **audio_options()})
                 else:
+                    phrase = wake_name(event["wake"]) if "wake" in event else None
                     selected_voice = save_audio(
                         event["input"],
                         event["output"],
@@ -1535,14 +1585,21 @@ class Host:
                         event.get("pause"),
                         voice=event.get("voice"),
                         recognizer=event.get("recognizer"),
+                        wake=phrase,
                     )
                     self.cancel()
                     self.speaker.voice = selected_voice
                     self.stop_mic()
+                    if phrase:
+                        self.listener.wake_phrase = phrase
                     if event.get("test"):
                         self.speaker.feed("This is your selected audio output.", True)
                     self.send_control(
-                        {"op": "audio_saved", "listenerId": self.listener_id}
+                        {
+                            "op": "audio_saved",
+                            "listenerId": self.listener_id,
+                            "wakePhrase": self.listener.wake_phrase,
+                        }
                     )
             except Exception as exc:  # noqa: BLE001 - handle native audio errors in the panel
                 self.send_control({"op": "audio_error", "text": str(exc)[:160]})
@@ -1710,6 +1767,7 @@ def main():
     from .plan_chat import selected
 
     host = Host(service, cloud=selected())
+    host.listener.wake_phrase = configured_wake()
     # Keep the native message reader independent of Python's buffered stdin
     # lock, including during local model imports and interpreter shutdown.
     reader = os.fdopen(os.dup(sys.stdin.fileno()), "rb")

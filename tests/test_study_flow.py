@@ -72,6 +72,23 @@ def test_study_native_handshake_precedes_the_invitation(tmp_path):
     assert sent[1]["coordination"] is True and sent[1]["session"]
 
 
+def test_study_audio_save_updates_phrase_and_disarms_the_listener(lesson):
+    host, send, sent, _ = lesson
+    assert sent[0]["wakePhrase"] == host.listener.wake_phrase
+    host.mic_mode = "wake"
+    tag = host.listener.stop = Event()
+    settings = {"input": "USB", "output": "Phones", "channel": "1"}
+    with patch("brain.course_host.save_audio", return_value="af_heart") as save:
+        send("save_audio", **settings, wake="!")
+        assert sent[-1]["op"] == "audio_error" and not tag.is_set()
+        save.assert_not_called()
+        send("save_audio", **settings, wake=" Luna ")
+        assert save.call_args.kwargs["wake"] == "Luna"
+    assert tag.is_set() and host.mic_mode == "off"
+    assert sent[-1]["op"] == "audio_saved"
+    assert sent[-1]["wakePhrase"] == host.listener.wake_phrase == "Luna"
+
+
 def test_followup_interrupts_without_repeating_cue_and_video_rearms(lesson):
     h, send, _sent, _ = lesson
     tag = h.listener.stop = Event()
@@ -893,6 +910,37 @@ def test_study_guide_uses_panel_state_without_evidence_or_detour(lesson):
             assert sent[-1]["preference"] and expected in sent[-1]["text"]
     assert not host.activity.state["questions"]
     assert not host.activity.state.get("detour") and not host.last_user
+    generate.assert_not_called()
+
+
+def test_study_lookup_uses_selected_sections_without_captions_or_review(lesson):
+    host, send, sent, generate = lesson
+    host.models = ["qwen3:8b"]
+    with (
+        patch.object(host.activity, "prompt", side_effect=AssertionError),
+        patch(
+            "brain.course_host.LocalChat._stream",
+            side_effect=[
+                iter(['["voice","drafts"]']),
+                iter(["You can review a draft."]),
+            ],
+        ) as model,
+    ):
+        _panel_ask(
+            send, sent, "How does Luna handle a long silence?", local=True, mode="teach"
+        )
+        host.inference.join(3)
+        while not host.queue.empty():
+            host.dispatch(host.queue.get_nowait())
+    assert sent[-1]["op"] == "answer" and sent[-1]["preference"]
+    assert sent[-1]["text"] == "You can review a draft."
+    assert all("Multiplying" not in str(call) for call in model.call_args_list)
+    packet = model.call_args_list[1].args[0]
+    assert "Lesson mode is teach" in packet and "30 seconds" in packet
+    assert "Ctrl+Shift+M" not in packet and "Choose Speak" in packet
+    assert not host.activity.state["questions"] and not host.activity.state.get(
+        "detour"
+    )
     generate.assert_not_called()
 
 

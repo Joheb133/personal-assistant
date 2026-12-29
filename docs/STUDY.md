@@ -18,13 +18,13 @@ Use the extension and [local host](#setup-and-removal) from the same checkout. I
 
 ## Talking while watching
 
-Ask “How do you work?” for the [built-in guide](LIVE.md#ask-luna-about-the-app). “What are your settings?” checks this invitation's model selection, voice and lesson mode. A guide answer uses no lesson excerpt, frame or model request. It stays out of saved questions and practice records.
+Ask “How do you work?” for the [built-in guide](LIVE.md#ask-luna-about-the-app). Open-ended questions can use up to two model requests. “What are your settings?” checks this invitation's model selection, voice and lesson mode locally. “Search your docs for TTS” also stays local. Both kinds of guide answer skip lesson excerpts and frames and stay out of saved questions and practice records.
 
 Ask “What can you do right now?” for examples in the selected mode. “List capabilities” includes the controls available here and a first step for anything missing. Both work locally without requesting a frame or passage. “Bookmark this part” saves a label even on an article heading without a section ID. **Jump** lists video positions and headings with a section ID. A closed microphone still lets you type.
 
 Answer a confirmation while its preview is visible. A new question, a separate task or a cancellation replaces that preview. If it has changed, ask again before confirming. A one-use frame choice ends with that submission, including a local answer, cancellation or error. Select a frame again if the next question needs one.
 
-Choose **Hey Jarvis** for a course. Say the wake phrase, wait for the player to pause and the listening indicator to appear, then ask. **Hands-free** also lets you interrupt a reply by speaking. Use headphones. Nearby people, speakers or the video can trigger the open mic and create discussion excerpts. **Interrupt**, “Microphone off” and “Stop listening” disarm the mic and cancel pending action approvals while leaving the course attached. **Stop** ends the invitation. Voice mode never grants access to a new tab.
+In **Audio settings**, choose or type a [wake phrase](LIVE.md#voice-modes) and save. This setting is shared with desktop. Custom phrases use local recognition of short speech clips. Select the listening mode named for your phrase (“Hey Jarvis” by default). Say the phrase alone, wait for the player to pause and the listening indicator to appear, then ask. **Hands-free** also lets you interrupt a reply by speaking. Use headphones. Nearby people, speakers or the video can trigger the open mic and create discussion excerpts. **Interrupt**, “Microphone off” and “Stop listening” disarm the mic and cancel pending action approvals while leaving the course attached. **Stop** ends the invitation. Voice mode never grants access to a new tab.
 
 For a longer question or practice answer, say **“Let me think out loud”** by itself. Wait for **Still listening**, then explain your idea. Say **“I'm done, go ahead”** when you want feedback. **“Discard that draft”** clears it. **“Privacy pause”** ends the invitation. The assistant uses the lesson position where you started speaking, even when the player takes a moment to pause.
 
@@ -32,7 +32,7 @@ For a longer question or practice answer, say **“Let me think out loud”** by
 
 Interrupting, switching the microphone or submitting another request discards any speech still being recognized, including buffered audio. For example, choosing **Bookmark** ends a single dictation and leaves hands-free mode ready for new speech. If the microphone stops delivering audio, the panel switches to **Microphone off**. You can still type or select a listening mode to try again. Restarting the microphone cannot bring back discarded speech.
 
-In **Jarvis + follow-ups**, choosing **Bookmark** discards the pending words but can leave the microphone listening for follow-ups. While the panel shows **Mic on · follow-ups (30s)** you can speak without a wake phrase. **Waiting for Hey Jarvis** means the wake phrase is required again. Turn the microphone off to stop listening entirely.
+In the **+ follow-ups** mode, choosing **Bookmark** discards the pending words but can leave the microphone listening for follow-ups. While the panel shows **Mic on · follow-ups (30s)** you can speak without a wake phrase. When the panel says **Waiting for** your phrase, say it again before your next question. Turn the microphone off to stop listening entirely.
 
 Wait for the approval prompt to appear before you start speaking. Earlier speech cannot approve it, even if recognition finishes later or you edit the transcript. “Yes”, “No” and “Cancel” work without a frame and stay on this device. A different question or action, even a recap or a request that fails to find a frame, cancels the approval. Ask for the action again to get a new prompt.
 

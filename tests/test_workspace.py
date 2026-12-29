@@ -1,6 +1,7 @@
 """Study room lifecycle, with a disposable vault and no real devices or provider."""
 
 import io
+import json
 import time
 from queue import Queue
 from unittest.mock import Mock
@@ -11,17 +12,21 @@ from brain import voice, workspace
 from brain.live import _SpeechOrigin
 from brain.live_session import LocalChat
 from brain.memory import MemoryService
+from brain.provider_budget import ProviderBudget
 from brain.spoken_draft import QUESTION_CHARS
 from brain.usage import Usage
 
 
 @pytest.fixture
-def room(tmp_path, desktop, monkeypatch):
+def room(tmp_path, desktop, monkeypatch, request):
     import tkinter as tk
 
     monkeypatch.setenv("AI_TEACHER_EMBEDDINGS", "off")
     monkeypatch.setenv("AI_TEACHER_PRACTICE", "1")
     monkeypatch.setattr(voice, "ROOT", tmp_path)
+    if phrase := getattr(request, "param", None):
+        voice.save_wake(phrase)
+        monkeypatch.setenv("AI_TEACHER_PRACTICE", "0")
     monkeypatch.setattr(workspace.Workspace, "connect", lambda _: None)
     events = []
     monkeypatch.setattr(
@@ -62,6 +67,59 @@ def test_bad_command_closes_the_channel(invalid):
     assert inbox.get_nowait() == ("review", {"on": True})
     assert inbox.get_nowait() is None
     assert inbox.empty()
+
+
+@pytest.mark.parametrize("room", ["Blue Moon"], indirect=True)
+def test_room_opens_with_saved_phrase_and_classic_can_change_it(room, monkeypatch):
+    import tkinter as tk
+    from tkinter import ttk
+
+    import sounddevice as sd
+
+    client, events = room
+    assert events[1][1]["wakePhrase"] == "Blue Moon"
+    assert client.mode.current() == 0
+    monkeypatch.setattr(sd, "query_hostapis", list)
+    monkeypatch.setattr(sd, "query_devices", list)
+    monkeypatch.setattr(sd, "check_input_settings", Mock())
+    monkeypatch.setattr(sd, "check_output_settings", Mock())
+    client.audio_settings()
+    dialog = next(
+        w
+        for w in client.root.winfo_children()
+        if isinstance(w, tk.Toplevel) and w.title() == "Audio settings"
+    )
+    controls = dialog.winfo_children()[0].winfo_children()
+    field = next(
+        w for w in controls if isinstance(w, ttk.Combobox) and w.get() == "Blue Moon"
+    )
+    field.set("Luna")
+    next(
+        w for w in controls if isinstance(w, ttk.Button) and w["text"] == "Save"
+    ).invoke()
+    assert voice.configured_wake() == client.listener.wake_phrase == "Luna"
+    assert (
+        client.mode.current() == 0 and client.mode["values"][3] == "Luna + follow-ups"
+    )
+
+
+def test_room_wake_setting_is_shared_only_outside_practice(room):
+    client, events = room
+    client.dispatch("wakePhrase", {"phrase": "Luna"})
+    assert "Luna" in client.mode["values"][1]
+    assert voice.configured_wake() == "Hey Jarvis"
+    client.practice = False
+    client.mode.current(3)
+    client.mic_mode = "conversation"
+    with pytest.raises(ValueError):
+        client.dispatch("wakePhrase", {"phrase": "!"})
+    assert client.mic_mode == "conversation"
+    client.dispatch("wakePhrase", {"phrase": "Blue Moon"})
+    client.listener.start.assert_called_once_with("off")
+    client.push_state()
+    assert events[-1][1]["wakePhrase"] == "Blue Moon"
+    assert events[-1][1]["mode"] == "off"
+    assert voice.configured_wake() == "Blue Moon"
 
 
 def test_room_rejects_bad_commands_and_never_opens_the_microphone_on_load(room):
@@ -243,6 +301,8 @@ def test_launcher_can_open_with_or_without_electron_or_ollama(
 
 def test_room_guide_reads_current_settings_without_starting_discussion(room):
     client, events = room
+    # Leave only one call for the subsequent subject question.
+    client.chat.budget = ProviderBudget(plan=False, max_requests=1)
 
     def ask(question):
         events.clear()
@@ -268,6 +328,41 @@ def test_room_guide_reads_current_settings_without_starting_discussion(room):
     client.chat._stream.assert_not_called()
     assert ask("How does human memory work?") == "An eclipse."
     client.chat._stream.assert_called_once()
+
+
+def test_spoken_question_uses_model_selected_evidence_and_no_lesson_material(room):
+    client, events = room
+    client.session.history.append({"role": "user", "content": "private prior turn"})
+    client.dispatch("notes", {"on": True})
+    client.chat._stream.side_effect = [
+        iter(['["stream', 'ing","latency"]']),
+        iter(["I queue each sentence ", "while the model is still writing."]),
+    ]
+    question = (
+        "Do you stream um your TTS as soon as I guess the chats, the L L M, Luna's "
+        "output comes through or do you wait for the whole output to finish?"
+    )
+    client.send(spoken=question)
+    deadline = time.monotonic() + 4
+    while client.running_turn:
+        client.root.update()
+        time.sleep(0.01)
+        assert time.monotonic() < deadline
+    select, answer = client.chat._stream.call_args_list
+    assert select.args[0] == question and "170 characters" not in select.args[4]
+    for call in (select, answer):
+        assert call.args[1:3] == ((), None)
+        assert "private prior turn" not in str(call)
+    packet = json.loads(answer.args[0])
+    assert packet["question"] == question
+    assert set(packet["reference"]) == {"streaming", "latency"}
+    assert "170 characters" in packet["reference"]["streaming"]
+    assert "related notes" not in answer.args[0]
+    assert not packet["session"]
+    assert len(client.session.history) == 1
+    assert not client.actions.pending and not client.lesson_exchange
+    reply = "".join(item["text"] for kind, item in events if kind == "answer")
+    assert reply == "I queue each sentence while the model is still writing."
 
 
 def test_discussion_stream_uses_the_existing_session_and_can_be_cleared(room):

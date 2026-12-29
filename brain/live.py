@@ -10,7 +10,7 @@ from dataclasses import dataclass, replace
 from datetime import timedelta
 from threading import Event, Thread
 
-from . import client_actions, coordinator, research
+from . import client_actions, coordinator, guide_lookup, research
 from . import windows as win
 from .capabilities import PlayerChoice
 from .conversation import Conversation, Plan
@@ -40,7 +40,15 @@ from .memory_controls import MODE_CHANGES
 from .playback import playback_command
 from .provider_budget import BudgetError
 from .spoken_draft import QUESTION_CHARS, RECOVERY_CHARS
-from .voice import Listener, Speaker, audio_options, save_audio
+from .voice import (
+    DEFAULT_WAKE,
+    Listener,
+    Speaker,
+    audio_options,
+    configured_wake,
+    save_audio,
+    wake_name,
+)
 
 
 @dataclass(frozen=True)
@@ -223,6 +231,8 @@ class Client:
         self.choices = []
         practice = os.getenv("AI_TEACHER_PRACTICE") == "1"
         self.practice = practice
+        if not practice:
+            self.listener.wake_phrase = configured_wake()
         root.title(
             "Practice · Temporary vault"
             if practice
@@ -503,12 +513,7 @@ class Client:
         self.mode = ttk.Combobox(
             bar,
             state="readonly",
-            values=(
-                "Push to talk",
-                "Hey Jarvis (mic on)",
-                "Hands-free (mic on)",
-                "Jarvis + follow-ups",
-            ),
+            values=self.listening_modes(),
             width=23,
         )
         self.mode.current(0)
@@ -1031,6 +1036,19 @@ class Client:
         self.coordinator.listening = False
         self.playback_status.set(self.speaker.replay(command))
 
+    def listening_modes(self):
+        phrase = self.listener.wake_phrase
+        return (
+            "Push to talk",
+            f"{phrase} (mic on)",
+            "Hands-free (mic on)",
+            f"{phrase} + follow-ups",
+        )
+
+    def apply_wake(self, phrase):
+        self.listener.wake_phrase = phrase
+        self.mode.configure(values=self.listening_modes())
+
     def audio_settings(self):
         self.discard_proposals()
         import tkinter as tk
@@ -1078,15 +1096,32 @@ class Client:
             ["Quick", "Natural", "Relaxed"],
             options["pause"],
         )
+        wake = choice(
+            "Wake phrase · choose or type up to four words",
+            ["Luna", DEFAULT_WAKE],
+            self.listener.wake_phrase if self.practice else options["wake"],
+        )
+        wake.configure(state="normal")
+        ttk.Label(
+            box,
+            text="Custom phrases use local transcription of short speech clips. "
+            "Say the phrase on its own and wait for “Yes?”.",
+            wraplength=405,
+        ).pack(anchor="w", pady=(5, 0))
         status = ttk.Label(
             box,
-            text="Shared with Study Along. Saving switches this mic off.",
+            text=(
+                "The wake phrase is temporary in practice. Saving switches this mic off."
+                if self.practice
+                else "Shared with Study Along. Saving switches this mic off."
+            ),
             wraplength=405,
         )
         status.pack(anchor="w", pady=12)
 
         def apply(test=False):
             try:
+                phrase = wake_name(wake.get())
                 selected_voice = save_audio(
                     mic.get(),
                     output.get(),
@@ -1094,11 +1129,13 @@ class Client:
                     pause.get(),
                     voice=voice.get(),
                     recognizer=recognizer.get(),
+                    wake=None if self.practice else phrase,
                 )
             except Exception as exc:  # noqa: BLE001 - report driver errors in the dialog
                 status.configure(text=str(exc))
                 return
             self.stop()
+            self.apply_wake(phrase)
             self.speaker.voice = selected_voice
             self.status.set("Audio saved · mic off")
             if test:
@@ -1708,8 +1745,8 @@ class Client:
         elif key == "ready":
             self.mic_label.set(
                 {
-                    "wake": "Waiting for Hey Jarvis",
-                    "conversation": "Waiting for Hey Jarvis",
+                    "wake": f"Waiting for {self.listener.wake_phrase}",
+                    "conversation": f"Waiting for {self.listener.wake_phrase}",
                     "follow": "Mic on · follow-ups (30s)",
                     "chat": "Mic on",
                     "once": "Speak once",
@@ -2106,7 +2143,8 @@ class Client:
                         self.status.set(answer.text)
                         return
                     request = self.actions.execute(*request)
-                client_actions.run_action(self, request)
+                lookup = None if trial else guide_lookup.prepare(self, text, request)
+                client_actions.run_action(self, request, lookup=lookup)
                 return
         if (
             action == "Discuss"
