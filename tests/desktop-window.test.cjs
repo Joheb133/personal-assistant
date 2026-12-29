@@ -98,7 +98,17 @@ test("regular launches show on ready and require both visibility and focus for s
   assert.equal(commands.length, 5);
 });
 
-test("standalone models never forwards room commands on blur or minimise", async () => {
+test("late capture updates stop capture even after the room is destroyed", async () => {
+  const { win, host, commands } = await launch();
+  win.emit("ready-to-show");
+  win.emit("hide");
+  win.destroyed = true;
+  win.isVisible = () => assert.fail("queried a destroyed window");
+  host.stdout.write(JSON.stringify({ event: "tools", active: true }) + "\n");
+  assert.deepEqual(commands, ["tools", "tools"]);
+});
+
+test("the standalone model picker never forwards room commands on blur or minimise", async () => {
   const { win, send, commands } = await launch("--hidden-smoke-test", "--assistant-models");
   win.emit("blur");
   win.emit("minimize");

@@ -146,6 +146,8 @@ class Workspace(Client):
     def push_state(self):
         if result := self.model_settings.poll():
             publish("models", **result)
+        # A revoked capture can close its review. Reflect that in this same update.
+        self.room_tools.push(publish)
         review = self.native_dialog
         task = None
         if review:
@@ -195,7 +197,6 @@ class Workspace(Client):
             "offer": bool(self.offer_id),
             "weekly": self.weekly_title.get() if self.weekly_id else "",
         }
-        self.room_tools.push(publish)
         if state != self.previous_state:
             publish("state", **state)
             self.previous_state = state
@@ -238,7 +239,7 @@ class Workspace(Client):
         self.lessons()
         panel = self.lesson_panel
         request = data.get("request")
-        panel.on_close = lambda: publish("lessonClosed", request=request)
+        panel.on_close = lambda: self.emit("lessonClosed", request=request)
         try:
             publish("preview", request=request, **panel.open(ref))
         except (KeyError, ValueError, OSError, sqlite3.Error):

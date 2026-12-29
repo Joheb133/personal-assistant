@@ -175,7 +175,7 @@ function installAudioSettings() {
         else notice(packet.speech);
       } else if (packet.busy || packet.mode !== "off") testing = false;
     }
-    if (packet.event === "reset" || packet.event === "returned") {
+    if (packet.event === "reset" || packet.event === "offline") {
       testing = false;
       dialog.close();
     }

@@ -319,10 +319,13 @@ def test_room_stays_attached_during_capture_and_reviews_then_clears_on_eof(room)
 
 def test_failed_output_pipe_cancels_pending_work_and_closes(room, monkeypatch):
     client, _ = room
+    client.dispatch("preview", {"options": True, "request": 1})
+    assert client.lesson_panel is not None
     client.running_turn = turn = client.session.begin()
     monkeypatch.setattr(workspace, "publish", Mock(side_effect=BrokenPipeError))
     client.serve()
     assert turn.stopped.is_set() and client.closed and not client.attached
+    assert client.lesson_panel is None
     assert client.speaker.closed.is_set() and client.listener.stop.is_set()
     client.close()
 
