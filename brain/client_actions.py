@@ -75,6 +75,11 @@ def contextual_turn(source, dispatcher, original, stopped, *, suggestions=True):
             raise ValueError("The model's action preview was too long. Try again.")
     if stopped.is_set():
         return
+    if dispatcher is None:
+        # A read-only answer has no local requests or allowed proposals.
+        if not structured and buffer:
+            yield buffer
+        return
     local, _ = split_requests(original)
     proposals = []
     if structured:
@@ -121,18 +126,22 @@ def new_dispatcher(service, client="desktop", *, session=None, **kwargs):
     return Dispatcher(service, client=client, available=available, **kwargs)
 
 
-def run_action(ui, request, *, event_id=None, manual=False):
+def run_action(ui, request, *, event_id=None, manual=False, lookup=None):
     """UI starts a turn, worker executes, UI adopts state only for the live turn."""
     ui.interrupt()
     turn = ui.session.begin()
     ui.control_reply = True
     ui.reply = ""
     ui.status.set("Working…")
-    ui.speaker.begin_reply("Local action")
+    ui.speaker.begin_reply("Luna guide" if lookup else "Local action")
     state = copy(ui.actions)
     # prepare() can synchronously create a multi-action preview. It becomes
     # eligible for an answer only once the UI adopts the displayed result.
     ui.actions.pending = ui.actions.players = None
+    if lookup:
+        ui.status.set("Checking Luna’s guide · up to two model requests")
+        ui.run("Guide", lookup.stream(turn.stopped))
+        return
     if isinstance(request, tuple) and request[0] == "media_control":
         state.handlers = {
             **state.handlers,

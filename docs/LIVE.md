@@ -18,7 +18,9 @@ Run `npm --prefix desktop test` after installation for the [Windows smoke test](
 
 In Discuss, type or say “How do you work?”, “How do I start a lesson?” or “How do you decide what to remember?” Try “Which model are you using?” to check the session selection. “What tools can you use?” checks availability again in the current client.
 
-For a direct lookup, try “Search your docs for lesson evidence”. Luna searches a [short guide bundled with the app](../brain/guide.md) and can add current settings or reported usage. These answers work without a model request. The guide covers selected topics. It can't inspect source code or confirm that a configured model is online. If a question goes to ordinary chat, try the explicit lookup with one topic.
+For a question like “Does Luna start speaking before the reply is finished?”, Luna can use **up to two model requests**. First the configured discussion model sees the question and a short index. It selects up to three sections of the [bundled guide](../brain/guide.md). Then it answers from the question, selected passages and relevant model or voice settings. Only the answer is read aloud. In a plan session these requests go to ChatGPT and appear under `guide` in usage. The lookup excludes previous turns, personal notes, frames and course material.
+
+If an app question goes to ordinary chat, start it with “About Luna,”. For a local lookup, try “Search your docs for TTS”. This and direct readouts like “What are your settings?” use no model calls. The local reader also works when there is no configured model or fewer than two requests remain. It matches words and can miss the intended topic. The guide covers selected topics and can't inspect source code or confirm a configured model is online.
 
 ## ChatGPT plan
 

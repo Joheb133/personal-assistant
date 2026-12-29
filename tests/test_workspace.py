@@ -1,6 +1,7 @@
 """Study room lifecycle, with a disposable vault and no real devices or provider."""
 
 import io
+import json
 import time
 from queue import Queue
 from unittest.mock import Mock
@@ -11,6 +12,7 @@ from brain import voice, workspace
 from brain.live import _SpeechOrigin
 from brain.live_session import LocalChat
 from brain.memory import MemoryService
+from brain.provider_budget import ProviderBudget
 from brain.spoken_draft import QUESTION_CHARS
 from brain.usage import Usage
 
@@ -243,6 +245,8 @@ def test_launcher_can_open_with_or_without_electron_or_ollama(
 
 def test_room_guide_reads_current_settings_without_starting_discussion(room):
     client, events = room
+    # Leave only one call for the subsequent subject question.
+    client.chat.budget = ProviderBudget(plan=False, max_requests=1)
 
     def ask(question):
         events.clear()
@@ -268,6 +272,41 @@ def test_room_guide_reads_current_settings_without_starting_discussion(room):
     client.chat._stream.assert_not_called()
     assert ask("How does human memory work?") == "An eclipse."
     client.chat._stream.assert_called_once()
+
+
+def test_spoken_question_uses_model_selected_evidence_and_no_lesson_material(room):
+    client, events = room
+    client.session.history.append({"role": "user", "content": "private prior turn"})
+    client.dispatch("notes", {"on": True})
+    client.chat._stream.side_effect = [
+        iter(['["stream', 'ing","latency"]']),
+        iter(["I queue each sentence ", "while the model is still writing."]),
+    ]
+    question = (
+        "Do you stream um your TTS as soon as I guess the chats, the L L M, Luna's "
+        "output comes through or do you wait for the whole output to finish?"
+    )
+    client.send(spoken=question)
+    deadline = time.monotonic() + 4
+    while client.running_turn:
+        client.root.update()
+        time.sleep(0.01)
+        assert time.monotonic() < deadline
+    select, answer = client.chat._stream.call_args_list
+    assert select.args[0] == question and "170 characters" not in select.args[4]
+    for call in (select, answer):
+        assert call.args[1:3] == ((), None)
+        assert "private prior turn" not in str(call)
+    packet = json.loads(answer.args[0])
+    assert packet["question"] == question
+    assert set(packet["reference"]) == {"streaming", "latency"}
+    assert "170 characters" in packet["reference"]["streaming"]
+    assert "related notes" not in answer.args[0]
+    assert not packet["session"]
+    assert len(client.session.history) == 1
+    assert not client.actions.pending and not client.lesson_exchange
+    reply = "".join(item["text"] for kind, item in events if kind == "answer")
+    assert reply == "I queue each sentence while the model is still writing."
 
 
 def test_discussion_stream_uses_the_existing_session_and_can_be_cleared(room):

@@ -10,7 +10,7 @@ from dataclasses import dataclass, replace
 from datetime import timedelta
 from threading import Event, Thread
 
-from . import client_actions, coordinator, research
+from . import client_actions, coordinator, guide_lookup, research
 from . import windows as win
 from .capabilities import PlayerChoice
 from .conversation import Conversation, Plan
@@ -2106,7 +2106,8 @@ class Client:
                         self.status.set(answer.text)
                         return
                     request = self.actions.execute(*request)
-                client_actions.run_action(self, request)
+                lookup = None if trial else guide_lookup.prepare(self, text, request)
+                client_actions.run_action(self, request, lookup=lookup)
                 return
         if (
             action == "Discuss"

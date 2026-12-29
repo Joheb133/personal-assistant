@@ -126,6 +126,12 @@ Simple rules can miss paraphrases or misread a confidence statement. Keep labels
 
 The sandboxed renderer loads bundled assets from an allowlist, has no direct Node or network access and uses a narrow preload interface. The host resolves short-lived lesson selections locally. A speech decision requires the current proposal to become visible in a focused room or the classic review. No HTTP listener or new browser registration is needed. Revisit the split if maintaining hidden widgets starts to constrain the teaching workflow.
 
+## 16. Let the discussion model select app documentation
+
+**29 December 2026.** A spoken question about when speech starts included an incidental reference to chat. The local reader answered about memory. For open-ended questions about Luna, the [guide lookup](../brain/guide_lookup.py) gives the configured model a short index and validates the returned section identifiers. A second call receives only the question, the selected reference material and relevant session settings. This adds latency and can consume two requests. It keeps reference material out of ordinary lessons and gives the model no filesystem or action permissions.
+
+Explicit local searches and live status controls remain available without inference. The initial distinction between app questions and ordinary discussion still depends on phrasing. Revisit that boundary with examples of missed questions and false matches in actual lessons.
+
 ## Maintaining the record
 
 When a choice changes, add the reason, alternatives considered, evidence and consequences. Mark the earlier entry as superseded and link to its replacement. Keep experimental results and open checks in [status](STATUS.md). Record a proposal as tentative until it has actually been adopted.

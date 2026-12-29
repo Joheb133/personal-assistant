@@ -163,10 +163,14 @@ def isolated_control(text):
     )
 
 
-def help_request(text):
-    phrase = control_phrase(
+def help_phrase(text):
+    return control_phrase(
         re.sub(r"^(?:hey )?luna[, ]+", "", text.strip(), flags=re.IGNORECASE)
     )
+
+
+def help_request(text):
+    phrase = help_phrase(text)
     if phrase in (
         "help",
         "what can you do",
@@ -187,6 +191,7 @@ def help_request(text):
         "show me everything you can do",
         "what tools do you have",
         "what tools can you use",
+        "how do your tools work",
     ):
         return "help", {"all": True}
     if topic := topic_for(phrase):
@@ -318,8 +323,6 @@ def intent(text, previous=""):
         "text only",
     ):
         return "read_aloud", {"enabled": False}
-    if request := help_request(text):
-        return request
     if re.fullmatch(
         r"(?:(?:give|show|read|tell) me )?(?:(?:a|my|the|today's|morning|daily) )*(briefing|brief me|daily brief|what's on my plate|what should i work on(?: today)?)",
         phrase,
@@ -431,6 +434,9 @@ def intent(text, previous=""):
         phrase,
     ):
         return "recall", {"query": m[1]}
+    # A note query can name Luna or a feature without asking for app help.
+    if request := help_request(text):
+        return request
     if m := re.fullmatch(
         r"(?:save|remember|store|keep) (?:our|your|that|this|the last) (?:discussion|answer|explanation|scene|exchange|conversation)(?: as (?:a |an )?(?:video |game |app )?(idea|note|discussion|resource|decision))?",
         phrase,

@@ -888,6 +888,21 @@ function startCard({ host, get }, action) {
   return event.request;
 }
 
+test("guide answers stream without source evidence or a saved discussion label", () => {
+  const view = panel("main", { coordination: true });
+  const { host, get } = view;
+  const { id } = submit(view, "How does Luna handle a long silence?");
+  host.receive({ op: "ordinary", id, local: true });
+  assert.equal(host.log.at(-1).op, "ask");
+  assert.equal(host.log.at(-1).useFrame, undefined);
+  host.receive({ op: "context", id, text: "Luna guide" });
+  host.receive({ op: "token", id, text: "You can review" });
+  assert.equal(get("answer").textContent, "You can review");
+  host.receive({ op: "answer", id, guide: true, preference: true, text: "You can review a draft." });
+  assert.equal(get("status").textContent, "Luna guide · session only");
+  assert.equal(get("answer").textContent, "You can review a draft.");
+});
+
 test("superseded practice and experiment streams cannot overwrite help or cancel its reply", () => {
   for (const action of ["practice", "develop"]) {
     for (const phase of ["interpret", "answer", "done"]) {

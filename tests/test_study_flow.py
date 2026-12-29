@@ -896,6 +896,37 @@ def test_study_guide_uses_panel_state_without_evidence_or_detour(lesson):
     generate.assert_not_called()
 
 
+def test_study_lookup_uses_selected_sections_without_captions_or_review(lesson):
+    host, send, sent, generate = lesson
+    host.models = ["qwen3:8b"]
+    with (
+        patch.object(host.activity, "prompt", side_effect=AssertionError),
+        patch(
+            "brain.course_host.LocalChat._stream",
+            side_effect=[
+                iter(['["voice","drafts"]']),
+                iter(["You can review a draft."]),
+            ],
+        ) as model,
+    ):
+        _panel_ask(
+            send, sent, "How does Luna handle a long silence?", local=True, mode="teach"
+        )
+        host.inference.join(3)
+        while not host.queue.empty():
+            host.dispatch(host.queue.get_nowait())
+    assert sent[-1]["op"] == "answer" and sent[-1]["preference"]
+    assert sent[-1]["text"] == "You can review a draft."
+    assert all("Multiplying" not in str(call) for call in model.call_args_list)
+    packet = model.call_args_list[1].args[0]
+    assert "Lesson mode is teach" in packet and "30 seconds" in packet
+    assert "Ctrl+Shift+M" not in packet and "Choose Speak" in packet
+    assert not host.activity.state["questions"] and not host.activity.state.get(
+        "detour"
+    )
+    generate.assert_not_called()
+
+
 def test_study_help_sizes_examples_in_selected_mode_without_starting_a_detour(
     monkeypatch, request
 ):

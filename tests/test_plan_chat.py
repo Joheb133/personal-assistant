@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 import httpx
 import pytest
 
-from brain import desktop, model_settings, plan_chat
+from brain import desktop, guide_lookup, model_settings, plan_chat
 from brain.conversation import Conversation
 from brain.course_host import Host
 from brain.memory import MemoryService
@@ -46,6 +46,40 @@ def chat():
     store = Mock()
     store.token.return_value = "fixture"
     return PlanChat(store, "test", "model")
+
+
+def test_guide_uses_two_metered_requests_with_only_selected_reference(monkeypatch):
+    c = chat()
+    real = httpx.AsyncClient
+    requests = []
+
+    def handler(request):
+        requests.append(json.loads(request.content))
+        text = '["interruptions"]' if len(requests) == 1 else "You can pause playback."
+        return httpx.Response(
+            200, text=event("output_text.delta", text) + event("completed")
+        )
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kw: real(transport=httpx.MockTransport(handler), **kw),
+    )
+    lookup = guide_lookup.Lookup(
+        c,
+        "What happens if I change my mind mid-answer?",
+        "desktop",
+        {"voice": "unselected"},
+    )
+    assert "".join(lookup.stream(Event())) == "You can pause playback."
+    assert c.budget.requests == 2
+    assert [row["branch"] for row in c.budget.usage.snapshot()["calls"]] == [
+        "guide",
+        "guide",
+    ]
+    first, second = [str(request["input"]) for request in requests]
+    assert "late results" not in first and "late results" in second
+    assert "unselected" not in second and "Ctrl+K" not in second
 
 
 def test_model_settings_shares_failed_attempts_across_changes_and_retries(

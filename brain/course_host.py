@@ -16,7 +16,7 @@ from queue import Empty, Queue
 from threading import Event, Lock, Thread
 from uuid import uuid4
 
-from . import coordinator, detour, experiments, guide, handoff, research
+from . import coordinator, detour, experiments, guide, guide_lookup, handoff, research
 from .activity import Activity, seconds
 from .client_actions import new_dispatcher
 from .conversation import Conversation
@@ -932,6 +932,8 @@ class Host:
             # divert a lecture question to an unrelated desktop capture.
             if name in ("screen", "media_control"):
                 return None
+            if lookup := guide_lookup.prepare(self, question, request, study=True):
+                return lookup
             if name == "capture_memory" and not args.get("shared"):
                 args["locator"] = self.activity.ref + " @ " + self.activity.location()
             result = self.actions.execute(name, args, confirmed)
@@ -942,6 +944,16 @@ class Host:
             self.read_aloud = self.actions.read_aloud
             self.send({"op": "read_aloud", "enabled": self.read_aloud})
         return guide.display(result, self, study=True)
+
+    def _guide(self, lookup, turn, stop):
+        answer = ""
+        for part in lookup.stream(stop):
+            if stop.is_set():
+                return
+            answer += part
+            self.queue.put({"op": "_token", "text": part, "turn": turn})
+        if not stop.is_set():
+            self.queue.put({"op": "_guide", "text": answer, "turn": turn})
 
     def lesson_plan(self, conversation, question, mode, image):
         nearby = (
@@ -1002,6 +1014,24 @@ class Host:
             if answer is not None:
                 self.next_context = ""
                 a.touch()
+                if isinstance(answer, guide_lookup.Lookup):
+                    self.speaker.begin_reply("Luna guide")
+                    self.send_reply(
+                        {"op": "context", "text": "Luna guide · no lesson material"}
+                    )
+                    self.send_reply(
+                        {
+                            "op": "status",
+                            "text": "Checking Luna’s guide · up to two model requests",
+                        }
+                    )
+                    self.inference = Thread(
+                        target=self._guide,
+                        args=(answer, self.turn, self.stopped),
+                        daemon=True,
+                    )
+                    self.inference.start()
+                    return
                 reply = {
                     "op": "answer",
                     "text": answer,
@@ -1221,6 +1251,17 @@ class Host:
                     self.ask(request, retry=True)
                 return
             if event["turn"] != self.turn:
+                return
+            if op == "_guide":
+                self.speaker.feed("", True, silent=not self.read_aloud)
+                self.send_reply(
+                    {
+                        "op": "answer",
+                        "text": event["text"],
+                        "preference": True,
+                        "guide": True,
+                    }
+                )
                 return
             if op == "_token":
                 if self.read_aloud:

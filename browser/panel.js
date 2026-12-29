@@ -1413,7 +1413,9 @@ $("follow").onclick = () => {
       if (current) submission = null;
       if (!submission && $("question").value.trim() === question) $("question").value = "";
       show(
-        msg.preference
+        msg.guide
+          ? "Luna guide · session only"
+          : msg.preference
           ? (msg.instant ? "Answered locally" : "Conversation settings")
           : msg.draft
             ? saved?.planModel
